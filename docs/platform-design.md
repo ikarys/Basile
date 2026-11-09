@@ -19,7 +19,7 @@ Requirements given by the user:
 | LLM | **llm-providers-connector** | Generic OpenAI-compatible client. Base URL, key and model aliases per task come from config, so changing gateway is a config change. |
 | MCP | `rmcp` (official Rust SDK), streamable HTTP | A list of MCP servers in config, not LiteLLM-specific. |
 | DB | **Postgres + rango-orm**, **pgvector** for similarity | Dev: shared `devpg`, base `opsplatform`. Prod: the company's managed Postgres. pgvector support in rango-orm to be checked; raw SQL as fallback, stated in an ADR. |
-| UI | Server-side rendering (askama) + htmx | No SPA or JS build. Enough for internal tooling. |
+| UI | **React + Vite + Tailwind** SPA in `web/` | Modern UI, chosen by the user. Talks to a JSON API under `/api`. In prod the Axum binary serves the built assets (same origin, so the session cookie and CSRF token work unchanged); in dev Vite proxies `/api` to Axum. |
 | ML | Explainable statistics + `linfa` (logistic regression / trees) once labels exist; embeddings through the gateway | Modest needs. A Python worker only if one turns out necessary, plugged in as an external tool over HTTP. |
 
 ## Security and operations (cross-cutting, from day 1)
@@ -52,10 +52,10 @@ crates/
 ## Phases (each tool gets its own short spec before coding)
 
 **P0: Foundation** (this plan, in detail)
-1. Cargo workspace, Justfile (`just dev` = Postgres check + `cargo watch` on serve + worker), CI (fmt, clippy, test).
-2. Migrations: users/sessions, audit_events, usage, jobs, tool_registry.
+1. Cargo workspace, Justfile (`just dev` = Postgres check + migrations + server; Vite dev server added with the UI), CI (fmt, clippy, test).
+2. Store crate and migrations (rango CLI): users/sessions, audit_event (append-only by trigger), usage_record, job queue. No tool_registry table: `tools.yaml` is config.
 3. OIDC + sessions + roles + policy + extractor, `dev-auth` feature.
-4. Portal: home page with tool cards (internal + `tools.yaml`), admin audit page.
+4. Portal: React SPA (`web/`) with tool cards (internal + `tools.yaml`) and the admin audit page, backed by `/api` JSON endpoints.
 5. Connectors: LLM (one `chat_json` call + embeddings) and MCP (list/call tools), with usage recorded.
 6. Dockerfile + Helm chart, `README.md`, `VERIFICATION.md`, `SECURITY.md` (threat model, what is not protected, each claim linked to a test).
 
