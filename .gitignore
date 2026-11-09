@@ -1,6 +1,3 @@
-dev.db
-aiops.db
+/target
 .env
-.venv/
-__pycache__/
-.pytest_cache/
+*.db
