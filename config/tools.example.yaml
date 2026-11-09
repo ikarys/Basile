@@ -1,0 +1,27 @@
+# External tools shown on the portal home page (set TOOLS_FILE to a file like this one).
+# Each tool is a separate app; the portal links to it and shows its live status.
+#   id             lowercase letters, digits and dashes, unique
+#   url            where the card links to
+#   health_url     optional; polled by the server, 2xx = up
+#   required_role  viewer (default), operator or admin
+tools:
+  - id: portal-api
+    name: alert-sleuth API
+    description: This portal's own backend, as a sanity check.
+    url: http://127.0.0.1:8080/healthz
+    health_url: http://127.0.0.1:8080/healthz
+  - id: grafana
+    name: Grafana
+    description: Dashboards and metrics for every service.
+    url: https://grafana.example.com
+    health_url: http://127.0.0.1:3000/api/health
+  - id: argocd
+    name: Argo CD
+    description: Deployment status of the Kubernetes clusters.
+    url: https://argocd.example.com
+    required_role: operator
+  - id: runbooks
+    name: Runbooks
+    description: Team runbooks and technical architecture documents.
+    url: https://wiki.example.com/runbooks
+    health_url: http://127.0.0.1:8080/healthz

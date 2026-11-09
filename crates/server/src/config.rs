@@ -13,6 +13,10 @@ pub struct Config {
     pub cookie_secure: bool,
     pub oidc: Option<OidcConfig>,
     pub role_mapping: RoleMapping,
+    /// Path to the external tools file (`TOOLS_FILE`); no external tools when unset.
+    pub tools_file: Option<String>,
+    /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
+    pub web_dir: Option<String>,
 }
 
 /// OIDC provider configuration.
@@ -113,6 +117,8 @@ impl Config {
             cookie_secure,
             oidc,
             role_mapping,
+            tools_file: non_empty_var("TOOLS_FILE"),
+            web_dir: non_empty_var("WEB_DIR"),
         })
     }
 }
@@ -123,4 +129,8 @@ fn parse_comma_list(value: &str) -> Vec<String> {
         .map(|item| item.trim().to_string())
         .filter(|item| !item.is_empty())
         .collect()
+}
+
+fn non_empty_var(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.trim().is_empty())
 }

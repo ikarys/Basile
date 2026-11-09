@@ -1,5 +1,6 @@
 use alert_sleuth_domain::RoleMapping;
 use alert_sleuth_server::config::Config;
+use alert_sleuth_server::tools::Registry;
 use alert_sleuth_server::{AppState, app};
 use alert_sleuth_store::{audit, sessions, users};
 use axum::body::Body;
@@ -24,12 +25,15 @@ async fn state() -> AppState {
         cookie_secure: false,
         oidc: None,
         role_mapping: RoleMapping::default(),
+        tools_file: None,
+        web_dir: None,
     };
 
     AppState {
         pool,
         config: Arc::new(config),
         oidc: None,
+        tools: Arc::new(Registry::new(Vec::new()).expect("empty registry")),
     }
 }
 

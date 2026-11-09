@@ -111,6 +111,10 @@ pub fn routes() -> Router<AppState> {
 
 async fn login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
     let Some(oidc) = &state.oidc else {
+        // Without an IdP, a dev build sends the sign-in button to the fixed dev user.
+        #[cfg(feature = "dev-auth")]
+        return Ok(Redirect::to("/auth/dev-login").into_response());
+        #[cfg(not(feature = "dev-auth"))]
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
@@ -142,6 +146,10 @@ async fn callback(
     Query(params): Query<CallbackParams>,
 ) -> ApiResult<Response> {
     let Some(oidc) = &state.oidc else {
+        // Without an IdP, a dev build sends the sign-in button to the fixed dev user.
+        #[cfg(feature = "dev-auth")]
+        return Ok(Redirect::to("/auth/dev-login").into_response());
+        #[cfg(not(feature = "dev-auth"))]
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 

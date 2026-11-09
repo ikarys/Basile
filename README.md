@@ -24,7 +24,11 @@ Tools developed in other repositories can be listed in the portal as external to
 ## Development
 
 ```sh
-just dev    # run the server on http://127.0.0.1:8080
+just dev    # API on 127.0.0.1:8080 and the UI on http://127.0.0.1:5180 (dev login)
 just test
 just lint
 ```
+
+External tools shown in the portal come from a YAML file (`TOOLS_FILE`, see
+`config/tools.example.yaml`). In production the server also serves the built UI
+when `WEB_DIR` points at `web/dist` (`just web-build`).

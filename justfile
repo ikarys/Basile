@@ -16,15 +16,28 @@ db-check:
 migrate: db-check
   rango migrate -d {{db_url}} -m crates/store/migrations
 
-# run the server locally; without OIDC_* set, log in at /auth/dev-login (dev-auth feature, never in release)
-dev: migrate
+# run the server and the web UI with hot reload; open http://127.0.0.1:5180
+# without OIDC_* set, "Sign in" logs in a fixed dev admin (dev-auth feature, never in release)
+dev: migrate web-install
   #!/usr/bin/env bash
   set -euo pipefail
   export DATABASE_URL="{{db_url}}"
   export BIND_ADDR="${BIND_ADDR:-127.0.0.1:8080}"
-  export PUBLIC_URL="${PUBLIC_URL:-http://$BIND_ADDR}"
+  export PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:5180}"
+  export TOOLS_FILE="${TOOLS_FILE:-config/tools.example.yaml}"
   export RUST_LOG="${RUST_LOG:-info}"
-  cargo run -p alert-sleuth-server --features dev-auth
+  trap 'kill 0' EXIT
+  cargo run -p alert-sleuth-server --features dev-auth &
+  (cd web && BACKEND_URL="http://$BIND_ADDR" npm run dev) &
+  wait -n
+
+# install web dependencies when package-lock.json changed
+web-install:
+  @cd web && ([ node_modules/.package-lock.json -nt package-lock.json ] || npm ci)
+
+# build the web UI into web/dist (served by the server when WEB_DIR=web/dist)
+web-build: web-install
+  cd web && npm run build
 
 # run tests (migrates the test database first)
 test: db-check
@@ -41,6 +54,7 @@ lint:
   cargo clippy --workspace --all-targets -- -D warnings
   cargo clippy --workspace --all-targets --features alert-sleuth-server/dev-auth -- -D warnings
   cd crates/store && rango makemigrations --check
+  cd web && npm run typecheck
 
 # format code
 fmt:

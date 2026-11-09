@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/public-sans";
+
+/* Night-shift palette: deep petrol, never pure black; one warm signal colour. */
+@theme {
+  --color-harbor: #13232b;   /* page background */
+  --color-deck: #1a2e37;     /* raised surfaces */
+  --color-deck-2: #213843;   /* hover / selected */
+  --color-rule: #2b434e;     /* borders */
+  --color-fog: #e4ecee;      /* primary text */
+  --color-drift: #93a9b2;    /* secondary text */
+  --color-signal: #f4b54a;   /* accent: actions, focus */
+  --color-up: #59c9a5;
+  --color-down: #ef6f5c;
+  --color-unknown: #6e8791;
+
+  --font-display: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+html {
+  background: var(--color-harbor);
+  color: var(--color-fog);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
