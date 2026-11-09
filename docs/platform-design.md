@@ -18,13 +18,13 @@ Requirements given by the user:
 | Language | **Rust** (Axum, Tokio) | Integration-heavy core. The user's own crates exist. Single binary, small image. |
 | LLM | **llm-providers-connector** | Generic OpenAI-compatible client. Base URL, key and model aliases per task come from config, so changing gateway is a config change. |
 | MCP | `rmcp` (official Rust SDK), streamable HTTP | A list of MCP servers in config, not LiteLLM-specific. |
-| DB | **Postgres + rango-orm**, **pgvector** for similarity | Dev: shared `devpg`, base `opsplatform`. Prod: the company's managed Postgres. pgvector support in rango-orm to be checked; raw SQL as fallback, stated in an ADR. |
+| DB | **Postgres + rango-orm**, **pgvector** for similarity | Dev: shared `devpg`, base `alert_sleuth`. Prod: any managed Postgres. pgvector support in rango-orm to be checked; raw SQL as fallback, stated in an ADR. |
 | UI | **React + Vite + Tailwind** SPA in `web/` | Modern UI, chosen by the user. Talks to a JSON API under `/api`. In prod the Axum binary serves the built assets (same origin, so the session cookie and CSRF token work unchanged); in dev Vite proxies `/api` to Axum. |
 | ML | Explainable statistics + `linfa` (logistic regression / trees) once labels exist; embeddings through the gateway | Modest needs. A Python worker only if one turns out necessary, plugged in as an external tool over HTTP. |
 
 ## Security and operations (cross-cutting, from day 1)
 
-- **SSO**: OIDC authorization code + PKCE implemented in the app (`openidconnect` crate), generic IdP (Entra ID or other). Server-side sessions in Postgres, cookie `HttpOnly; Secure; SameSite=Lax`, CSRF token on POSTs. No route without login, except `/healthz` and `/metrics`.
+- **SSO**: OIDC authorization code + PKCE implemented in the app (`openidconnect` crate), any standards-compliant IdP (Keycloak, Okta, Entra ID, Google, Authentik, Dex...): no vendor-specific code, the groups claim name and the group-to-role mapping are configuration (`OIDC_GROUPS_CLAIM`, `ROLE_*_GROUPS`, `DEFAULT_ROLE`). The product is generic, for any company or SRE/ops team. Server-side sessions in Postgres, cookie `HttpOnly; Secure; SameSite=Lax`, CSRF token on POSTs. No route without login, except `/healthz` and `/metrics`.
   - Dev: a `dev-auth` mode with a fixed user, compiled only behind a Cargo feature that is absent from the release image.
 - **Authorization**: roles mapped from IdP groups (`viewer`, `operator`, `admin`). A pure `policy::can(user, action, resource)` function, unit-tested, called by a single Axum extractor. No checks scattered through handlers.
 - **Audit**: an append-only `audit_events` table (actor, time, action, target, outcome, details), written in the **same transaction** as the action. The app's DB role has no `UPDATE`/`DELETE` on that table. Each event is also emitted as a JSON log line for the SIEM. An admin page lists and filters events.
@@ -89,4 +89,4 @@ crates/
 - `cargo clippy -D warnings`, `cargo fmt --check` in CI.
 - `just dev` → login with `dev-auth` → portal → audit page shows the login.
 - LLM connector test against the local endpoint (`127.0.0.1:8000/v1`); changing gateway = changing `LLM_BASE_URL` only.
-- `helm template` + `kubectl apply --dry-run=server` on a test cluster. Real SSO tested against the company's IdP (needs a client registration from you).
+- `helm template` + `kubectl apply --dry-run=server` on a test cluster. Real SSO tested against a local Keycloak (any OIDC IdP works the same way).

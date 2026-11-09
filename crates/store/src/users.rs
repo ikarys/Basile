@@ -41,3 +41,8 @@ pub async fn upsert_on_login(
         .ok_or_else(|| Error::abort("upsert_on_login returned no row"))?;
     Ok(row)
 }
+
+/// Get a user by id.
+pub async fn get(conn: &mut PgConnection, id: uuid::Uuid) -> Result<Option<AppUser>> {
+    rango::get::<_, AppUser>(conn, &SqlValue::Uuid(id)).await
+}
