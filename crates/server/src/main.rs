@@ -1,16 +1,48 @@
-use tracing_subscriber::EnvFilter;
+use alert_sleuth_server::config::Config;
+use alert_sleuth_server::oidc::Oidc;
+use alert_sleuth_server::{AppState, app};
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .json()
-        .with_env_filter(filter)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
         .init();
 
-    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!(bind_addr = %addr, "listening");
+    let cfg = Config::from_env()?;
+    let pool = alert_sleuth_store::connect(&cfg.database_url).await?;
+
+    #[cfg(feature = "dev-auth")]
+    tracing::warn!("dev-auth login is enabled");
+
+    let oidc = if let Some(oidc_cfg) = cfg.oidc.as_ref() {
+        Some(Arc::new(
+            Oidc::discover(oidc_cfg, format!("{}/auth/callback", cfg.public_url)).await?,
+        ))
+    } else {
+        None
+    };
+
+    if oidc.is_none() {
+        #[cfg(feature = "dev-auth")]
+        tracing::warn!("OIDC not configured: dev-auth login only");
+
+        #[cfg(not(feature = "dev-auth"))]
+        anyhow::bail!("OIDC_ISSUER_URL is required");
+    }
+
+    let state = AppState {
+        pool,
+        config: Arc::new(cfg),
+        oidc,
+    };
+
+    let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
+    tracing::info!(bind_addr = %state.config.bind_addr, "listening");
 
     let ctrl_c = tokio::signal::ctrl_c();
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -21,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    axum::serve(listener, alert_sleuth_server::app())
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(shutdown)
         .await?;
 

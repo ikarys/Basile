@@ -1,0 +1,296 @@
+//! Authentication routes, session extraction, and CSRF enforcement.
+
+use alert_sleuth_domain::policy::{self, Action};
+use alert_sleuth_domain::{Principal, Role};
+use alert_sleuth_store::audit::{self, NewAuditEvent, Outcome};
+use alert_sleuth_store::{sessions, users};
+use axum::Router;
+use axum::extract::{FromRequestParts, Query, State};
+use axum::http::request::Parts;
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use serde::Deserialize;
+use serde_json::json;
+use time::Duration as CookieDuration;
+
+use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+use crate::oidc::LoginState;
+
+pub const SESSION_COOKIE: &str = "as_session";
+pub const LOGIN_COOKIE: &str = "as_login";
+pub const CSRF_HEADER: &str = "x-csrf-token";
+
+/// Authenticated user with session metadata.
+#[derive(Clone, Debug)]
+pub struct CurrentUser {
+    pub principal: Principal,
+    pub token: String,
+    pub csrf_token: String,
+}
+
+impl CurrentUser {
+    /// Check whether the current user may perform an action.
+    pub fn require(&self, action: Action) -> ApiResult<()> {
+        if policy::can(&self.principal, action) {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden)
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for CurrentUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let session_cookie = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthenticated)?;
+        let token = session_cookie.value().to_string();
+
+        let mut conn = state.pool.acquire().await?;
+        let session = sessions::find_valid(&mut conn, &token)
+            .await?
+            .ok_or(ApiError::Unauthenticated)?;
+        let user = users::get(&mut conn, session.user_id.0)
+            .await?
+            .ok_or(ApiError::Unauthenticated)?;
+
+        let roles = session
+            .roles
+            .0
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().and_then(Role::parse))
+            .collect();
+
+        let principal = Principal {
+            subject: user.subject.to_string(),
+            name: user.name.0.clone(),
+            email: user.email.as_ref().map(|email| email.0.clone()),
+            roles,
+        };
+
+        if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            let csrf = parts
+                .headers
+                .get(CSRF_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if csrf != session.csrf_token.to_string() {
+                return Err(ApiError::Forbidden);
+            }
+        }
+
+        Ok(Self {
+            principal,
+            token,
+            csrf_token: session.csrf_token.to_string(),
+        })
+    }
+}
+
+/// Authentication routes.
+pub fn routes() -> Router<AppState> {
+    let router = Router::new()
+        .route("/auth/login", get(login))
+        .route("/auth/callback", get(callback))
+        .route("/auth/logout", post(logout));
+
+    #[cfg(feature = "dev-auth")]
+    let router = router.route("/auth/dev-login", get(dev_login));
+
+    router
+}
+
+async fn login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
+    let Some(oidc) = &state.oidc else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    let (auth_url, login_state) = oidc.start();
+
+    let mut cookie = Cookie::new(LOGIN_COOKIE, login_state.encode());
+    cookie.set_http_only(true);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_path("/auth");
+    cookie.set_max_age(CookieDuration::minutes(10));
+    if state.config.cookie_secure {
+        cookie.set_secure(true);
+    }
+
+    let jar = jar.add(cookie);
+    Ok((jar, Redirect::to(auth_url.as_str())).into_response())
+}
+
+#[derive(Deserialize)]
+struct CallbackParams {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+async fn callback(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Query(params): Query<CallbackParams>,
+) -> ApiResult<Response> {
+    let Some(oidc) = &state.oidc else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+
+    if params.error.is_some() {
+        return Err(ApiError::BadRequest("login failed".to_string()));
+    }
+
+    let (code, state_param) = match (params.code, params.state) {
+        (Some(code), Some(state)) => (code, state),
+        _ => return Err(ApiError::BadRequest("invalid login state".to_string())),
+    };
+
+    let login_cookie = jar
+        .get(LOGIN_COOKIE)
+        .ok_or_else(|| ApiError::BadRequest("invalid login state".to_string()))?;
+    let login = LoginState::decode(login_cookie.value())
+        .ok_or_else(|| ApiError::BadRequest("invalid login state".to_string()))?;
+
+    if state_param != login.state {
+        return Err(ApiError::BadRequest("invalid login state".to_string()));
+    }
+
+    let identity = match oidc.finish(code, &login).await {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::warn!(error = %error, "OIDC login failed");
+            return Err(ApiError::BadRequest("login failed".to_string()));
+        }
+    };
+
+    let roles = state.config.role_mapping.roles_for(&identity.groups);
+    let mut jar = jar.remove(Cookie::build((LOGIN_COOKIE, "")).path("/auth"));
+
+    if roles.is_empty() {
+        let mut conn = state.pool.acquire().await?;
+        audit::record(
+            &mut conn,
+            NewAuditEvent {
+                actor: &identity.subject,
+                actor_name: &identity.name,
+                action: "auth.login",
+                target: "platform",
+                outcome: Outcome::Denied,
+                details: json!({ "reason": "no role mapped from groups" }),
+            },
+        )
+        .await?;
+        return Err(ApiError::Forbidden);
+    }
+
+    let role_strings: Vec<String> = roles.iter().map(|role| role.as_str().to_string()).collect();
+    jar = start_session(
+        &state,
+        jar,
+        &identity.subject,
+        identity.email.as_deref(),
+        &identity.name,
+        &role_strings,
+        json!({}),
+    )
+    .await?;
+
+    Ok((jar, Redirect::to("/")).into_response())
+}
+
+async fn logout(
+    user: CurrentUser,
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> ApiResult<Response> {
+    let mut tx = state.pool.begin().await?;
+
+    sessions::delete(&mut tx, &user.token).await?;
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: "auth.logout",
+            target: "platform",
+            outcome: Outcome::Ok,
+            details: json!({}),
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    let jar = jar.remove(Cookie::build((SESSION_COOKIE, "")).path("/"));
+    Ok((jar, StatusCode::NO_CONTENT).into_response())
+}
+
+#[cfg(feature = "dev-auth")]
+async fn dev_login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
+    let roles = vec![Role::Admin.as_str().to_string()];
+    let jar = start_session(
+        &state,
+        jar,
+        "dev-user",
+        Some("dev@example.invalid"),
+        "Dev User",
+        &roles,
+        json!({ "dev_auth": true }),
+    )
+    .await?;
+
+    Ok((jar, Redirect::to("/")).into_response())
+}
+
+async fn start_session(
+    state: &AppState,
+    jar: CookieJar,
+    subject: &str,
+    email: Option<&str>,
+    name: &str,
+    roles: &[String],
+    details: serde_json::Value,
+) -> ApiResult<CookieJar> {
+    let mut tx = state.pool.begin().await?;
+
+    let user = users::upsert_on_login(&mut tx, subject, email, name).await?;
+    let (token, _session) =
+        sessions::create(&mut tx, user.id.0, roles, state.config.session_ttl).await?;
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: subject,
+            actor_name: name,
+            action: "auth.login",
+            target: "platform",
+            outcome: Outcome::Ok,
+            details,
+        },
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    let ttl_seconds = state.config.session_ttl.num_seconds().max(0);
+    let max_age = CookieDuration::seconds(ttl_seconds);
+
+    let mut cookie = Cookie::new(SESSION_COOKIE, token);
+    cookie.set_http_only(true);
+    cookie.set_same_site(SameSite::Lax);
+    cookie.set_path("/");
+    cookie.set_max_age(max_age);
+    if state.config.cookie_secure {
+        cookie.set_secure(true);
+    }
+
+    Ok(jar.add(cookie))
+}
