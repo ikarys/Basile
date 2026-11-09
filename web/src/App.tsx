@@ -5,24 +5,14 @@ import {
   useState,
   type RefObject,
 } from "react";
-import {
-  fetchMe,
-  logout,
-  isAdmin,
-  HttpError,
-  type Me,
-} from "./api";
+import { fetchMe, logout, isAdmin, HttpError, type Me } from "./api";
 import SignIn from "./SignIn";
 import Home from "./Home";
 import Audit from "./Audit";
+import Connections from "./Connections";
 
 type Status =
-  | "loading"
-  | "unauthenticated"
-  | "signedOut"
-  | "noAccess"
-  | "error"
-  | "ready";
+  "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
 
 function BrandMark({ size = 28 }: { size?: number }) {
   return (
@@ -67,6 +57,26 @@ function GridIcon() {
       <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" />
       <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" />
       <rect x="9" y="9" width="5" height="5" rx="1" stroke="currentColor" />
+    </svg>
+  );
+}
+
+function PlugIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0V5ZM8 11v3"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -308,7 +318,12 @@ export default function App() {
 
   const navItems = [
     { label: "Tools", href: "/", icon: <GridIcon /> },
-    ...(admin ? [{ label: "Audit log", href: "/audit", icon: <ListIcon /> }] : []),
+    ...(admin
+      ? [
+          { label: "Audit log", href: "/audit", icon: <ListIcon /> },
+          { label: "Connections", href: "/connections", icon: <PlugIcon /> },
+        ]
+      : []),
   ];
 
   const renderNav = (mobile: boolean) =>
@@ -348,6 +363,14 @@ export default function App() {
           The audit log is visible to administrators only.
         </div>
       )
+    ) : path === "/connections" ? (
+      admin ? (
+        <Connections me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          Connections are visible to administrators only.
+        </div>
+      )
     ) : (
       <Home me={me} />
     );
@@ -367,7 +390,9 @@ export default function App() {
             </span>
           </button>
 
-          <nav className="flex items-center gap-1 whitespace-nowrap">{renderNav(true)}</nav>
+          <nav className="flex items-center gap-1 whitespace-nowrap">
+            {renderNav(true)}
+          </nav>
 
           <UserButton
             me={me}

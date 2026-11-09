@@ -1,6 +1,8 @@
 # alert-sleuth dev workflow. Needs the shared dev Postgres (~/workspace/dev-postgres)
 # and the rango CLI (cargo install --git https://github.com/ikarys/rango-orm --tag v0.1.1 rango-orm-cli).
 
+set dotenv-load
+
 db_url := env_var_or_default("DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/alert_sleuth")
 test_db_url := env_var_or_default("TEST_DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test")
 
@@ -25,11 +27,20 @@ dev: migrate web-install
   export BIND_ADDR="${BIND_ADDR:-127.0.0.1:8080}"
   export PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:5180}"
   export TOOLS_FILE="${TOOLS_FILE:-config/tools.example.yaml}"
+  export MCP_FILE="${MCP_FILE:-config/mcp.example.yaml}"
   export RUST_LOG="${RUST_LOG:-info}"
   trap 'kill 0' EXIT
   cargo run -p alert-sleuth-server --features dev-auth &
   (cd web && BACKEND_URL="http://$BIND_ADDR" npm run dev) &
   wait -n
+
+# start local stand-ins for Grafana, Prometheus and Grafana's MCP server (dev/compose.yaml)
+sim-up:
+  docker compose -f dev/compose.yaml up -d
+
+# stop the local stand-ins
+sim-down:
+  docker compose -f dev/compose.yaml down
 
 # install web dependencies when package-lock.json changed
 web-install:

@@ -56,7 +56,7 @@ crates/
 2. Store crate and migrations (rango CLI): users/sessions, audit_event (append-only by trigger), usage_record, job queue. No tool_registry table: `tools.yaml` is config.
 3. OIDC + sessions + roles + policy + extractor, `dev-auth` feature.
 4. Portal: React SPA (`web/`) with tool cards (internal + `tools.yaml`) and the admin audit page, backed by `/api` JSON endpoints.
-5. Connectors: LLM (one `chat_json` call + embeddings) and MCP (list/call tools), with usage recorded.
+5. Connectors: LLM (one `chat_json` call) and MCP (list/call tools, per-server on/off and tool allowlist), with usage recorded. Embeddings and the OpenAI `user` field are deferred to P3/P4: llm-providers-connector does not offer them yet.
 6. Dockerfile + Helm chart, `README.md`, `VERIFICATION.md`, `SECURITY.md` (threat model, what is not protected, each claim linked to a test).
 
 **P1: Incidents**: ingest alerts (Opsgenie, read-only API) → group → collect evidence through MCP (metrics, logs, deploys) → LLM report with cited evidence, remediation, prevention, confidence capped when evidence is missing → user feedback (labels).

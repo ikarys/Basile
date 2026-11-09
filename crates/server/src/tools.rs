@@ -98,6 +98,11 @@ impl Registry {
                 )
             })?;
 
+            // Disabled tools are still validated, so switching one on cannot break startup.
+            if !tool.enabled {
+                continue;
+            }
+
             tools.push(ExternalTool {
                 id: tool.id,
                 name: tool.name,
@@ -204,6 +209,12 @@ struct RawTool {
     health_url: Option<String>,
     #[serde(default = "default_required_role")]
     required_role: String,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_required_role() -> String {
@@ -243,6 +254,30 @@ mod tests {
         assert_eq!(tool.url, "https://grafana.example.com");
         assert_eq!(tool.health_url, None);
         assert_eq!(tool.required_role, Role::Viewer);
+    }
+
+    #[test]
+    fn disabled_tool_is_validated_then_hidden() {
+        let text = "tools:
+  - id: loki
+    name: Loki
+    url: https://loki.example.com
+    enabled: false
+  - id: grafana
+    name: Grafana
+    url: https://grafana.example.com
+";
+        let registry = Registry::from_yaml(text).expect("parse yaml");
+        assert_eq!(registry.tools.len(), 1);
+        assert_eq!(registry.tools[0].id, "grafana");
+
+        let broken = "tools:
+  - id: loki
+    name: Loki
+    url: ftp://loki.example.com
+    enabled: false
+";
+        assert!(Registry::from_yaml(broken).is_err());
     }
 
     #[test]

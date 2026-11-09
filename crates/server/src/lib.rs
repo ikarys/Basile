@@ -1,7 +1,9 @@
 //! alert-sleuth HTTP server: auth, API and portal.
 
+pub mod ai;
 pub mod auth;
 pub mod config;
+mod connections;
 pub mod error;
 pub mod oidc;
 pub mod tools;
@@ -14,7 +16,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Json;
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
@@ -36,6 +38,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub oidc: Option<Arc<Oidc>>,
     pub tools: Arc<tools::Registry>,
+    pub llm: Option<Arc<alert_sleuth_connectors::llm::Llm>>,
+    pub mcp: Arc<Vec<alert_sleuth_connectors::mcp::McpServer>>,
 }
 
 /// Build the HTTP application.
@@ -48,7 +52,10 @@ pub fn app(state: AppState) -> Router {
         .merge(auth::routes())
         .route("/api/me", get(me))
         .route("/api/tools", get(tools_handler))
-        .route("/api/audit", get(audit_handler));
+        .route("/api/audit", get(audit_handler))
+        .route("/api/connections", get(connections::status))
+        .route("/api/connections/llm-test", post(connections::llm_test))
+        .route("/api/usage", get(connections::usage));
 
     if let Some(dir) = web_dir {
         let dir = std::path::PathBuf::from(dir);

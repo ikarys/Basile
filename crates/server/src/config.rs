@@ -17,6 +17,10 @@ pub struct Config {
     pub tools_file: Option<String>,
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
     pub web_dir: Option<String>,
+    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`); AI features are off when unset.
+    pub llm: Option<alert_sleuth_connectors::llm::LlmConfig>,
+    /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
+    pub mcp_file: Option<String>,
 }
 
 /// OIDC provider configuration.
@@ -109,6 +113,28 @@ impl Config {
             default_role,
         };
 
+        let llm = match non_empty_var("LLM_BASE_URL") {
+            Some(base_url) => {
+                let base_url = base_url.trim_end_matches('/').to_string();
+                let model = non_empty_var("LLM_MODEL").ok_or_else(|| {
+                    anyhow::anyhow!("LLM_MODEL is required when LLM_BASE_URL is set")
+                })?;
+                let api_key = non_empty_var("LLM_API_KEY");
+                let max_tokens: u32 = env::var("LLM_MAX_TOKENS")
+                    .unwrap_or_else(|_| "4096".to_string())
+                    .parse()
+                    .map_err(|e| anyhow::anyhow!("LLM_MAX_TOKENS must be an integer: {e}"))?;
+
+                Some(alert_sleuth_connectors::llm::LlmConfig {
+                    base_url,
+                    api_key,
+                    model,
+                    max_tokens,
+                })
+            }
+            None => None,
+        };
+
         Ok(Config {
             database_url,
             bind_addr,
@@ -119,6 +145,8 @@ impl Config {
             role_mapping,
             tools_file: non_empty_var("TOOLS_FILE"),
             web_dir: non_empty_var("WEB_DIR"),
+            llm,
+            mcp_file: non_empty_var("MCP_FILE"),
         })
     }
 }

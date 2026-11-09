@@ -1,0 +1,171 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use llm_providers_connector::{ChatRequest, Delta, Endpoint, list_models, stream};
+
+pub use llm_providers_connector::Completion;
+
+/// Settings of the `OpenAI`-compatible gateway.
+#[derive(Clone)]
+pub struct LlmConfig {
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub max_tokens: u32,
+}
+
+impl std::fmt::Debug for LlmConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmConfig")
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &self.api_key.as_ref().map(|_| "<redacted>".to_string()),
+            )
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .finish()
+    }
+}
+
+/// A client for one `OpenAI`-compatible gateway.
+#[derive(Clone, Debug)]
+pub struct Llm {
+    config: LlmConfig,
+}
+
+impl Llm {
+    /// Create a client from gateway settings.
+    pub fn new(config: LlmConfig) -> Llm {
+        Llm { config }
+    }
+
+    /// The gateway base URL.
+    pub fn base_url(&self) -> &str {
+        &self.config.base_url
+    }
+
+    /// The configured model id.
+    pub fn model(&self) -> &str {
+        &self.config.model
+    }
+
+    /// Model ids served by the gateway.
+    pub async fn models(&self) -> anyhow::Result<Vec<String>> {
+        let config = self.config.clone();
+        let endpoint = Endpoint {
+            base_url: config.base_url,
+            api_key: config.api_key,
+        };
+
+        tokio::task::spawn_blocking(move || list_models(&endpoint))
+            .await
+            .map_err(|e| anyhow::anyhow!("model list task failed: {e}"))?
+            .map_err(|e| anyhow::anyhow!("list models: {e}"))
+            .map(|models| models.into_iter().map(|m| m.id).collect())
+    }
+
+    /// One chat completion. Fails after `timeout`.
+    pub async fn chat(
+        &self,
+        system: &str,
+        messages: Vec<serde_json::Value>,
+        tools: serde_json::Value,
+        timeout: Duration,
+    ) -> anyhow::Result<Completion> {
+        let config = self.config.clone();
+        let system = system.to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_task = stop.clone();
+
+        let handle = tokio::task::spawn_blocking(move || {
+            let endpoint = Endpoint {
+                base_url: config.base_url,
+                api_key: config.api_key,
+            };
+            let req = ChatRequest {
+                model: config.model.as_str(),
+                system_prompt: system.as_str(),
+                messages: &messages,
+                tools: &tools,
+                max_tokens: config.max_tokens,
+                reasoning_effort: None,
+            };
+            stream(&endpoint, &req, &stop_task, &mut |_: Delta| {})
+        });
+
+        let completion = tokio::time::timeout(timeout, handle)
+            .await
+            .map_err(|_| {
+                stop.store(true, Ordering::SeqCst);
+                anyhow::anyhow!("model did not answer within {} s", timeout.as_secs())
+            })?
+            .map_err(|e| anyhow::anyhow!("model task failed: {e}"))?
+            .map_err(|e| anyhow::anyhow!("model: {e}"))?;
+
+        Ok(completion)
+    }
+}
+
+/// Extract a JSON object from model text.
+pub fn extract_json(text: &str) -> Option<serde_json::Value> {
+    let object = |s: &str| {
+        serde_json::from_str::<serde_json::Value>(s.trim())
+            .ok()
+            .filter(serde_json::Value::is_object)
+    };
+    let fenced = || {
+        let after = &text[text.find("```")? + 3..];
+        let body = after.strip_prefix("json").unwrap_or(after);
+        object(&body[..body.find("```")?])
+    };
+    let braces = || object(text.get(text.find('{')?..=text.rfind('}')?)?);
+    object(text).or_else(fenced).or_else(braces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_plain_object() {
+        assert_eq!(extract_json(r#"{"a":1}"#), Some(json!({ "a": 1 })));
+    }
+
+    #[test]
+    fn extract_fenced_json_block() {
+        let text = "Here is the answer:\n```json\n{\"a\":1}\n```\nDone.";
+        assert_eq!(extract_json(text), Some(json!({ "a": 1 })));
+    }
+
+    #[test]
+    fn extract_prose_then_object() {
+        let text = "Result: {\"a\":1} end";
+        assert_eq!(extract_json(text), Some(json!({ "a": 1 })));
+    }
+
+    #[test]
+    fn extract_invalid_text_returns_none() {
+        assert_eq!(extract_json("no json"), None);
+    }
+
+    #[test]
+    fn extract_json_array_alone_returns_none() {
+        assert_eq!(extract_json("[1,2]"), None);
+    }
+
+    #[test]
+    fn config_debug_redacts_api_key() {
+        let config = LlmConfig {
+            base_url: "http://example.test".into(),
+            api_key: Some("secret-key".into()),
+            model: "model".into(),
+            max_tokens: 10,
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("secret-key"));
+        assert!(debug.contains("<redacted>"));
+    }
+}

@@ -1,3 +1,4 @@
+use alert_sleuth_connectors::llm::Llm;
 use alert_sleuth_server::config::Config;
 use alert_sleuth_server::oidc::Oidc;
 use alert_sleuth_server::tools::Registry;
@@ -38,11 +39,26 @@ async fn main() -> anyhow::Result<()> {
 
     let tools = Arc::new(Registry::load(cfg.tools_file.as_deref())?);
 
+    let llm = cfg
+        .llm
+        .clone()
+        .map(|llm_config| Arc::new(Llm::new(llm_config)));
+
+    let mcp = Arc::new(alert_sleuth_connectors::mcp::load(cfg.mcp_file.as_deref())?);
+
+    tracing::info!(
+        llm_enabled = llm.is_some(),
+        mcp_servers = mcp.len(),
+        "connection configuration loaded"
+    );
+
     let state = AppState {
         pool,
         tools,
         config: Arc::new(cfg),
         oidc,
+        llm,
+        mcp,
     };
 
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;

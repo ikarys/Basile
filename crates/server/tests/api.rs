@@ -32,6 +32,8 @@ async fn state_with(tools: Registry, web_dir: Option<String>) -> AppState {
         role_mapping: RoleMapping::default(),
         tools_file: None,
         web_dir,
+        llm: None,
+        mcp_file: None,
     };
 
     AppState {
@@ -39,6 +41,8 @@ async fn state_with(tools: Registry, web_dir: Option<String>) -> AppState {
         config: Arc::new(config),
         oidc: None,
         tools: Arc::new(tools),
+        llm: None,
+        mcp: Arc::new(Vec::new()),
     }
 }
 

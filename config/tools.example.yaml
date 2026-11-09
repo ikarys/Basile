@@ -4,24 +4,54 @@
 #   url            where the card links to
 #   health_url     optional; polled by the server, 2xx = up
 #   required_role  viewer (default), operator or admin
+#   enabled        optional, default true; disabled entries are still validated, then hidden
 tools:
   - id: portal-api
     name: alert-sleuth API
     description: This portal's own backend, as a sanity check.
     url: http://127.0.0.1:8080/healthz
     health_url: http://127.0.0.1:8080/healthz
+  # Started by `just sim-up` (dev/compose.yaml).
   - id: grafana
     name: Grafana
     description: Dashboards and metrics for every service.
-    url: https://grafana.example.com
-    health_url: http://127.0.0.1:3000/api/health
+    url: http://127.0.0.1:3300
+    health_url: http://127.0.0.1:3300/api/health
+  - id: prometheus
+    name: Prometheus
+    description: Raw metrics and alert rules.
+    url: http://127.0.0.1:9090
+    health_url: http://127.0.0.1:9090/-/healthy
+
+  # Examples: turn on the ones your company uses.
   - id: argocd
     name: Argo CD
     description: Deployment status of the Kubernetes clusters.
     url: https://argocd.example.com
     required_role: operator
+    enabled: false
+  - id: kibana
+    name: Kibana
+    description: Search application logs in Elasticsearch.
+    url: https://kibana.example.com
+    enabled: false
+  - id: dynatrace
+    name: Dynatrace
+    description: Traces and service health.
+    url: https://example.live.dynatrace.com
+    enabled: false
+  - id: opsgenie
+    name: Opsgenie
+    description: Alerts and on-call schedules.
+    url: https://example.app.opsgenie.com
+    enabled: false
+  - id: pagerduty
+    name: PagerDuty
+    description: Incidents and on-call schedules.
+    url: https://example.pagerduty.com
+    enabled: false
   - id: runbooks
     name: Runbooks
     description: Team runbooks and technical architecture documents.
     url: https://wiki.example.com/runbooks
-    health_url: http://127.0.0.1:8080/healthz
+    enabled: false
