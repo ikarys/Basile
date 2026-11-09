@@ -8,12 +8,27 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: alert_sleuth_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked --git https://github.com/ikarys/rango-orm --tag v0.1.1 rango-orm-cli
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cd crates/store && rango makemigrations --check
+      - run: rango migrate -d "$TEST_DATABASE_URL" -m crates/store/migrations
       - run: cargo test --workspace
