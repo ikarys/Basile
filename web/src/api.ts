@@ -130,3 +130,93 @@ export function actionLabel(action: string, outcome: string): string {
 
   return action;
 }
+
+export interface LlmStatus {
+  base_url: string;
+  model: string;
+  ok: boolean;
+  latency_ms: number;
+  models: string[];
+  model_listed: boolean;
+  error: string | null;
+}
+
+export interface McpStatus {
+  id: string;
+  name: string;
+  url: string;
+  ok: boolean;
+  latency_ms: number;
+  tools: { name: string; description: string }[];
+  error: string | null;
+}
+
+export interface Connections {
+  llm: LlmStatus | null;
+  mcp: McpStatus[];
+}
+
+export interface LlmTestResult {
+  ok: true;
+  reply: unknown;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  latency_ms: number;
+}
+
+export interface UsageTotal {
+  actor: string;
+  tool: string;
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface Usage {
+  days: number;
+  since: string;
+  totals: UsageTotal[];
+  prompt_tokens: number;
+  completion_tokens: number;
+  calls: number;
+}
+
+export async function fetchConnections(
+  signal?: AbortSignal,
+): Promise<Connections> {
+  return getJson<Connections>("/api/connections", signal);
+}
+
+export async function fetchUsage(
+  days: number,
+  signal?: AbortSignal,
+): Promise<Usage> {
+  return getJson<Usage>(`/api/usage?days=${days}`, signal);
+}
+
+export async function testLlm(csrf: string): Promise<LlmTestResult> {
+  const response = await fetch("/api/connections/llm-test", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "x-csrf-token": csrf },
+    body: "",
+  });
+
+  if (!response.ok) {
+    let message: string | undefined;
+
+    try {
+      const data = (await response.json()) as { error?: string };
+      if (data && typeof data.error === "string") {
+        message = data.error;
+      }
+    } catch {
+      // The response body was not JSON.
+    }
+
+    throw new HttpError(response.status, message);
+  }
+
+  return (await response.json()) as LlmTestResult;
+}

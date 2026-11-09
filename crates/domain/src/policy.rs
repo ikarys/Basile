@@ -8,6 +8,7 @@ pub enum Action {
     ViewPortal,
     RunTool,
     ViewAudit,
+    ManagePlatform,
 }
 
 /// Minimum role required for an action.
@@ -16,6 +17,7 @@ pub fn min_role(action: Action) -> Role {
         Action::ViewPortal => Role::Viewer,
         Action::RunTool => Role::Operator,
         Action::ViewAudit => Role::Admin,
+        Action::ManagePlatform => Role::Admin,
     }
 }
 
@@ -45,6 +47,7 @@ mod tests {
         assert!(can(&principal, Action::ViewPortal));
         assert!(!can(&principal, Action::RunTool));
         assert!(!can(&principal, Action::ViewAudit));
+        assert!(!can(&principal, Action::ManagePlatform));
     }
 
     #[test]
@@ -54,6 +57,7 @@ mod tests {
         assert!(can(&principal, Action::ViewPortal));
         assert!(can(&principal, Action::RunTool));
         assert!(!can(&principal, Action::ViewAudit));
+        assert!(!can(&principal, Action::ManagePlatform));
     }
 
     #[test]
@@ -63,6 +67,7 @@ mod tests {
         assert!(can(&principal, Action::ViewPortal));
         assert!(can(&principal, Action::RunTool));
         assert!(can(&principal, Action::ViewAudit));
+        assert!(can(&principal, Action::ManagePlatform));
     }
 
     #[test]
@@ -72,5 +77,6 @@ mod tests {
         assert!(!can(&principal, Action::ViewPortal));
         assert!(!can(&principal, Action::RunTool));
         assert!(!can(&principal, Action::ViewAudit));
+        assert!(!can(&principal, Action::ManagePlatform));
     }
 }

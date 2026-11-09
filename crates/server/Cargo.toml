@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 alert-sleuth-domain = { path = "../domain" }
+alert-sleuth-connectors = { path = "../connectors" }
 alert-sleuth-store = { path = "../store" }
 anyhow.workspace = true
 axum.workspace = true

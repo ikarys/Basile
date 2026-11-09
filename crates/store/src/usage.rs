@@ -1,5 +1,6 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rango::prelude::*;
+use serde::Serialize;
 use sqlx::PgConnection;
 
 use crate::models::UsageRecord;
@@ -22,5 +23,46 @@ pub async fn record(
         prompt_tokens: FieldBigInt::from(prompt_tokens),
         completion_tokens: FieldBigInt::from(completion_tokens),
     };
+
     insert(conn, row).await
+}
+
+/// Usage totals per actor and tool since a point in time, most tokens first.
+#[derive(Clone, Debug, Serialize)]
+pub struct UsageTotal {
+    pub actor: String,
+    pub tool: String,
+    pub calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// Usage totals per actor and tool since a point in time, most tokens first.
+pub async fn totals_since(
+    conn: &mut PgConnection,
+    since: DateTime<Utc>,
+) -> sqlx::Result<Vec<UsageTotal>> {
+    let rows = sqlx::query_as::<_, (String, String, i64, i64, i64)>(
+        "SELECT actor, tool, COUNT(*)::bigint, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint \
+         FROM usage_record \
+         WHERE at >= $1 \
+         GROUP BY actor, tool \
+         ORDER BY SUM(prompt_tokens) + SUM(completion_tokens) DESC, actor, tool",
+    )
+    .bind(since)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(actor, tool, calls, prompt_tokens, completion_tokens)| UsageTotal {
+                actor,
+                tool,
+                calls,
+                prompt_tokens,
+                completion_tokens,
+            },
+        )
+        .collect())
 }

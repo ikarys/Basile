@@ -24,11 +24,18 @@ Tools developed in other repositories can be listed in the portal as external to
 ## Development
 
 ```sh
+just sim-up # optional: local Grafana (:3300), Prometheus (:9090) and Grafana's MCP server (:8790)
 just dev    # API on 127.0.0.1:8080 and the UI on http://127.0.0.1:5180 (dev login)
 just test
 just lint
+just sim-down
 ```
 
-External tools shown in the portal come from a YAML file (`TOOLS_FILE`, see
-`config/tools.example.yaml`). In production the server also serves the built UI
-when `WEB_DIR` points at `web/dist` (`just web-build`).
+`just` reads a local `.env` (copy `.env.example`). Configuration:
+
+- `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI). AI features are off when unset.
+- `MCP_FILE`: the MCP servers the AI may query (`config/mcp.example.yaml`). Each entry can be turned on or off, restricted to an allowlist of tools, and given a token through an environment variable.
+- `TOOLS_FILE`: external tools shown in the portal (`config/tools.example.yaml`), each one can be turned on or off.
+
+Administrators see live connection health, a model test and AI usage per person and tool on the Connections page.
+In production the server also serves the built UI when `WEB_DIR` points at `web/dist` (`just web-build`).
