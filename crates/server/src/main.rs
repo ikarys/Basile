@@ -1,5 +1,6 @@
 use alert_sleuth_server::config::Config;
 use alert_sleuth_server::oidc::Oidc;
+use alert_sleuth_server::tools::Registry;
 use alert_sleuth_server::{AppState, app};
 use std::sync::Arc;
 
@@ -35,8 +36,11 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("OIDC_ISSUER_URL is required");
     }
 
+    let tools = Arc::new(Registry::load(cfg.tools_file.as_deref())?);
+
     let state = AppState {
         pool,
+        tools,
         config: Arc::new(cfg),
         oidc,
     };

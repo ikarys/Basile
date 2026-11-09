@@ -16,11 +16,14 @@ axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.22"
 chrono = "0.4"
 openidconnect = "4.1.0"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_norway = "0.9"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 time = "0.3"
 tokio.workspace = true
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid = "1"
