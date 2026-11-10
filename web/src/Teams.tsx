@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   TEAM_ROLES,
   createAccount,
+  deleteAccount,
   createTeam,
   deleteTeam,
   fetchAccounts,
@@ -260,10 +261,12 @@ function LinkNotice({ username, url, onDismiss }: { username: string; url: strin
 
 function Accounts({
   csrf,
+  self,
   accounts,
   onChanged,
 }: {
   csrf: string;
+  self: string;
   accounts: Account[];
   onChanged: () => void;
 }) {
@@ -302,6 +305,17 @@ function Accounts({
     try {
       const issued = await resetLink(csrf, account.id);
       setLink({ username: account.username, url: issued.set_password_url });
+      onChanged();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
+
+  const remove = async (account: Account) => {
+    if (!window.confirm(t.teams.confirmDeleteAccount(account.username))) return;
+    setError(null);
+    try {
+      await deleteAccount(csrf, account.id);
       onChanged();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -366,6 +380,15 @@ function Accounts({
                   <button type="button" className={SECONDARY} onClick={() => void reset(account)}>
                     {t.teams.resetLink}
                   </button>
+                  {self !== `local:${account.username}` && (
+                    <button
+                      type="button"
+                      className={`${SECONDARY} ml-2 border-down/50 text-down`}
+                      onClick={() => void remove(account)}
+                    >
+                      {t.teams.deleteAccount}
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -452,7 +475,7 @@ export default function Teams({ me }: { me: Me }) {
         ))}
       </div>
 
-      <Accounts csrf={me.csrf_token} accounts={accounts} onChanged={loadAccounts} />
+      <Accounts csrf={me.csrf_token} self={me.subject} accounts={accounts} onChanged={loadAccounts} />
     </div>
   );
 }
