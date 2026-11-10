@@ -11,6 +11,7 @@ pub mod error;
 pub mod local_auth;
 mod map_api;
 pub mod oidc;
+mod settings_api;
 pub mod tool_toggles;
 pub mod tools;
 
@@ -67,6 +68,7 @@ pub fn app(state: AppState) -> Router {
         .merge(admin::routes())
         .merge(tool_toggles::routes())
         .merge(map_api::routes())
+        .merge(settings_api::routes())
         .merge(detective::api::routes());
 
     if let Some(dir) = web_dir {

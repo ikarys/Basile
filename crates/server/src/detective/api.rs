@@ -10,10 +10,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use alert_sleuth_domain::policy::{self, Action, Scope};
-use alert_sleuth_domain::run::{Budget, RunStatus};
+use alert_sleuth_domain::run::RunStatus;
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use alert_sleuth_store::cases::{self, AddRun, Case, CaseSummary, Evidence, Run, Step};
-use alert_sleuth_store::{PgConnection, jobs, teams};
+use alert_sleuth_store::{PgConnection, jobs, settings, teams};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -142,6 +142,7 @@ async fn open(
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let budget = settings::load(&mut tx).await?.budget();
     let (case, run) = cases::create(
         &mut tx,
         body.team_id,
@@ -149,7 +150,7 @@ async fn open(
         &connectors,
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
-        serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+        serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
     )
     .await?;
@@ -213,13 +214,14 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let budget = settings::load(&mut tx).await?.budget();
     let run = match cases::add_run(
         &mut tx,
         id,
         question,
         &connectors,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
-        serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+        serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
     )
     .await?

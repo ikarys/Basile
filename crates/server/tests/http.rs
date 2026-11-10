@@ -235,6 +235,16 @@ async fn every_api_route_requires_a_session() {
                 .body(axum::body::Body::empty())
                 .expect("build request"),
         ),
+        ("/api/platform/settings", get("/api/platform/settings")),
+        (
+            "/api/platform/settings/x (PUT)",
+            axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/platform/settings/x")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{"value":null}"#))
+                .expect("build request"),
+        ),
         (
             "/api/me/locale",
             axum::http::Request::builder()
