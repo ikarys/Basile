@@ -31,6 +31,8 @@ pub enum AuditAction {
     AccountResetLink,
     ToolPolicySet,
     ToolReviewed,
+    CaseOpen,
+    RunCancel,
 }
 
 impl AuditAction {
@@ -50,6 +52,8 @@ impl AuditAction {
             Self::AccountResetLink => "account.reset_link",
             Self::ToolPolicySet => "tool.policy_set",
             Self::ToolReviewed => "tool.reviewed",
+            Self::CaseOpen => "case.open",
+            Self::RunCancel => "run.cancel",
         }
     }
 }
@@ -162,5 +166,7 @@ mod tests {
         assert_eq!(AuditAction::AuthLogout.as_str(), "auth.logout");
         assert_eq!(AuditAction::AccessDenied.as_str(), "access.denied");
         assert_eq!(AuditAction::LlmTest.as_str(), "llm.test");
+        assert_eq!(AuditAction::CaseOpen.as_str(), "case.open");
+        assert_eq!(AuditAction::RunCancel.as_str(), "run.cancel");
     }
 }

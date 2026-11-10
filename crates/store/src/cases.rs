@@ -1,0 +1,280 @@
+//! Cases, their agent runs, the append-only step log and collected evidence.
+
+use alert_sleuth_domain::run::{RunStatus, Used};
+use chrono::{DateTime, Utc};
+use rango::prelude::*;
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{Connection, PgConnection};
+use uuid::Uuid;
+
+use crate::db;
+pub use crate::models::{Case, Evidence, Run, RunStep as Step};
+
+/// A case with the status of its latest run, for listings.
+#[derive(Clone, Debug, Serialize)]
+pub struct CaseSummary {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub question: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub run_status: Option<String>,
+}
+
+/// Evidence to store. The caller redacts and caps `raw` first; `raw_sha256` is the hash of that
+/// stored content.
+#[derive(Clone, Debug)]
+pub struct NewEvidence {
+    pub case_id: Uuid,
+    pub run_id: Uuid,
+    pub source: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub raw: String,
+    pub raw_sha256: String,
+    pub raw_chars: i64,
+    pub truncated: bool,
+    pub compact: String,
+    pub admission: String,
+}
+
+/// Open a case and queue its run in one transaction. Step 0 is the `question` step.
+/// `toolset` is the run's tool snapshot; it is never recomputed afterwards.
+pub async fn create(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    question: &str,
+    created_by: Uuid,
+    toolset: Value,
+    budget: Value,
+) -> Result<(Case, Run)> {
+    let mut tx = conn.begin().await.map_err(db)?;
+    let case = raw::<_, Case>(
+        &mut *tx,
+        "INSERT INTO \"case\" (id, team_id, question, created_by, created_at) \
+         VALUES ($1, $2, $3, $4, now()) RETURNING *",
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Uuid(team_id),
+            SqlValue::Text(question.to_string()),
+            SqlValue::Uuid(created_by),
+        ],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| Error::abort("case insert returned no row"))?;
+    let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
+    let run = raw::<_, Run>(
+        &mut *tx,
+        "INSERT INTO run (id, case_id, status, toolset, budget, used, created_at, updated_at) \
+         VALUES ($1, $2, 'queued', $3, $4, $5, now(), now()) RETURNING *",
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Uuid(case.id.0),
+            SqlValue::Json(toolset),
+            SqlValue::Json(budget),
+            SqlValue::Json(used),
+        ],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| Error::abort("run insert returned no row"))?;
+    sqlx::query(
+        "INSERT INTO run_step (run_id, seq, kind, payload, created_at) \
+         VALUES ($1, 0, 'question', $2, now())",
+    )
+    .bind(run.id.0)
+    .bind(serde_json::json!({ "text": question }))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok((case, run))
+}
+
+/// A case by id.
+pub async fn get(conn: &mut PgConnection, id: Uuid) -> Result<Option<Case>> {
+    rango::get::<_, Case>(conn, &SqlValue::Uuid(id)).await
+}
+
+/// Cases of the given teams, newest first, at most `limit`.
+pub async fn list_for_teams(
+    conn: &mut PgConnection,
+    team_ids: &[Uuid],
+    limit: i64,
+) -> Result<Vec<CaseSummary>> {
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, DateTime<Utc>, Option<String>)>(
+        "SELECT c.id, c.team_id, c.question, c.status, c.created_at, \
+         (SELECT r.status FROM run r WHERE r.case_id = c.id \
+          ORDER BY r.created_at DESC LIMIT 1) \
+         FROM \"case\" c WHERE c.team_id = ANY($1) \
+         ORDER BY c.created_at DESC, c.id LIMIT $2",
+    )
+    .bind(team_ids)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, team_id, question, status, created_at, run_status)| CaseSummary {
+                id,
+                team_id,
+                question,
+                status,
+                created_at,
+                run_status,
+            },
+        )
+        .collect())
+}
+
+/// The latest run of a case.
+pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Run>> {
+    let rows = raw::<_, Run>(
+        conn,
+        "SELECT * FROM run WHERE case_id = $1 ORDER BY created_at DESC LIMIT 1",
+        vec![SqlValue::Uuid(case_id)],
+    )
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
+/// A run by id.
+pub async fn get_run(conn: &mut PgConnection, run_id: Uuid) -> Result<Option<Run>> {
+    rango::get::<_, Run>(conn, &SqlValue::Uuid(run_id)).await
+}
+
+/// Append a step and return its `seq`. A primary-key collision means two workers wrote the same
+/// run; it is an error for the caller to surface, since one worker owns a run through its lease.
+pub async fn append_step(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    kind: &str,
+    payload: Value,
+) -> Result<i32> {
+    sqlx::query_scalar::<_, i32>(
+        "INSERT INTO run_step (run_id, seq, kind, payload, created_at) \
+         SELECT $1, COALESCE(MAX(seq), -1) + 1, $2, $3, now() FROM run_step WHERE run_id = $1 \
+         RETURNING seq",
+    )
+    .bind(run_id)
+    .bind(kind)
+    .bind(payload)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Steps of a run with `seq` greater than `after_seq`, in order. Pass -1 for all.
+pub async fn steps_after(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    after_seq: i32,
+) -> Result<Vec<Step>> {
+    raw::<_, Step>(
+        conn,
+        "SELECT * FROM run_step WHERE run_id = $1 AND seq > $2 ORDER BY seq",
+        vec![SqlValue::Uuid(run_id), SqlValue::Int(after_seq)],
+    )
+    .await
+}
+
+/// Set a run's status and what it consumed so far, plus its outcome fields.
+pub async fn set_run_state(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    status: RunStatus,
+    used: Value,
+    conclusion: Option<&str>,
+    unsupported: Option<&[i64]>,
+    error: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE run SET status = $2, used = $3, conclusion = $4, unsupported_citations = $5, \
+         error = $6, updated_at = now() WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(status.as_str())
+    .bind(used)
+    .bind(conclusion)
+    .bind(unsupported.map(|ids| serde_json::json!(ids)))
+    .bind(error)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// Ask a run to stop. False when the run is already terminal.
+pub async fn request_cancel(conn: &mut PgConnection, run_id: Uuid) -> Result<bool> {
+    let changed = sqlx::query(
+        "UPDATE run SET cancel_requested = true, updated_at = now() \
+         WHERE id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    Ok(changed > 0)
+}
+
+/// Store evidence collected by the agent and return its id.
+pub async fn add_evidence(conn: &mut PgConnection, e: NewEvidence) -> Result<i64> {
+    sqlx::query_scalar::<_, i64>(
+        "INSERT INTO evidence (case_id, run_id, source, tool, arguments, collected_at, collector, \
+         raw, raw_sha256, raw_chars, truncated, compact, admission) \
+         VALUES ($1, $2, $3, $4, $5, now(), 'agent', $6, $7, $8, $9, $10, $11) RETURNING id",
+    )
+    .bind(e.case_id)
+    .bind(e.run_id)
+    .bind(e.source)
+    .bind(e.tool)
+    .bind(e.arguments)
+    .bind(e.raw)
+    .bind(e.raw_sha256)
+    .bind(e.raw_chars)
+    .bind(e.truncated)
+    .bind(e.compact)
+    .bind(e.admission)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// All evidence of a case, oldest first.
+pub async fn evidence_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<Evidence>> {
+    raw::<_, Evidence>(
+        conn,
+        "SELECT * FROM evidence WHERE case_id = $1 ORDER BY id",
+        vec![SqlValue::Uuid(case_id)],
+    )
+    .await
+}
+
+/// One evidence row by id.
+pub async fn get_evidence(conn: &mut PgConnection, id: i64) -> Result<Option<Evidence>> {
+    let rows = raw::<_, Evidence>(
+        conn,
+        "SELECT * FROM evidence WHERE id = $1",
+        vec![SqlValue::BigInt(id)],
+    )
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
+/// Ids of the admitted evidence of one case, the only ones a citation may reference.
+pub async fn admitted_ids(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<i64>> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM evidence WHERE case_id = $1 AND admission = 'admitted' ORDER BY id",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)
+}

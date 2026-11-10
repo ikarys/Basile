@@ -1,6 +1,7 @@
-//! Postgres persistence for alert-sleuth: users, teams, sessions, audit, usage, jobs.
+//! Postgres persistence for alert-sleuth: users, teams, cases, sessions, audit, usage, jobs.
 
 pub mod audit;
+pub mod cases;
 pub mod jobs;
 pub mod local_accounts;
 pub mod models;

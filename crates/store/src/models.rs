@@ -51,6 +51,8 @@ pub struct UsageRecord {
     pub model: FieldText,
     pub prompt_tokens: FieldBigInt,
     pub completion_tokens: FieldBigInt,
+    #[field(default = "0")]
+    pub cached_tokens: FieldBigInt,
 }
 
 #[derive(Model, Clone, Debug)]
@@ -150,4 +152,69 @@ pub struct ToolPolicy {
     pub write: FieldBool,
     pub destructive: FieldBool,
     pub overrides: FieldJson,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "case")]
+pub struct Case {
+    pub id: FieldUuid,
+    pub team_id: ForeignKey<Team>,
+    pub question: FieldText,
+    #[field(default = "'open'")]
+    pub status: FieldVarchar<1, 16>,
+    pub created_by: ForeignKey<AppUser>,
+    pub created_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "run")]
+pub struct Run {
+    pub id: FieldUuid,
+    pub case_id: ForeignKey<Case>,
+    pub status: FieldVarchar<1, 24>,
+    /// Tool snapshot taken at run start; the model only ever sees this.
+    pub toolset: FieldJson,
+    pub budget: FieldJson,
+    pub used: FieldJson,
+    #[field(default = "false")]
+    pub cancel_requested: FieldBool,
+    pub conclusion: Option<FieldText>,
+    /// Evidence ids cited by the conclusion that are not admitted evidence of the case (JSON array).
+    pub unsupported_citations: Option<FieldJson>,
+    pub error: Option<FieldText>,
+    pub created_at: FieldDateTime,
+    pub updated_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "run_step")]
+pub struct RunStep {
+    #[field(primary_key)]
+    pub run_id: ForeignKey<Run>,
+    #[field(primary_key)]
+    pub seq: FieldInt,
+    pub kind: FieldVarchar<1, 24>,
+    pub payload: FieldJson,
+    pub created_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "evidence")]
+pub struct Evidence {
+    pub id: FieldAutoBigInt,
+    pub case_id: ForeignKey<Case>,
+    pub run_id: FieldUuid,
+    pub source: FieldVarchar<1, 64>,
+    pub tool: FieldVarchar<1, 255>,
+    pub arguments: FieldJson,
+    pub collected_at: FieldDateTime,
+    pub collector: FieldVarchar<1, 32>,
+    /// Redacted, capped tool output.
+    pub raw: FieldText,
+    pub raw_sha256: FieldVarchar<64, 64>,
+    pub raw_chars: FieldBigInt,
+    pub truncated: FieldBool,
+    pub compact: FieldText,
+    #[field(default = "'admitted'")]
+    pub admission: FieldVarchar<1, 16>,
 }

@@ -13,6 +13,7 @@ pub async fn record(
     model: &str,
     prompt_tokens: i64,
     completion_tokens: i64,
+    cached_tokens: i64,
 ) -> Result<UsageRecord> {
     let row = UsageRecord {
         id: FieldAutoBigInt::default(),
@@ -22,6 +23,7 @@ pub async fn record(
         model: FieldText::from(model.to_string()),
         prompt_tokens: FieldBigInt::from(prompt_tokens),
         completion_tokens: FieldBigInt::from(completion_tokens),
+        cached_tokens: FieldBigInt::from(cached_tokens),
     };
 
     insert(conn, row).await

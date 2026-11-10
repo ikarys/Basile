@@ -36,19 +36,35 @@ pub async fn enqueue(
     insert(conn, row).await
 }
 
-/// Claim the next runnable job.
-pub async fn claim(conn: &mut PgConnection, worker: &str) -> Result<Option<Job>> {
+/// Claim the next runnable job of `kind`; the claim is a lease that `heartbeat` renews.
+pub async fn claim(conn: &mut PgConnection, worker: &str, kind: &str) -> Result<Option<Job>> {
     let rows = raw::<_, Job>(
         conn,
         "UPDATE job SET status = 'running', locked_at = now(), locked_by = $1, \
          attempts = attempts + 1, updated_at = now() \
-         WHERE id = (SELECT id FROM job WHERE status = 'queued' AND run_after <= now() \
+         WHERE id = (SELECT id FROM job WHERE status = 'queued' AND kind = $2 AND run_after <= now() \
          ORDER BY run_after FOR UPDATE SKIP LOCKED LIMIT 1) \
          RETURNING *",
-        vec![SqlValue::Text(worker.to_string())],
+        vec![
+            SqlValue::Text(worker.to_string()),
+            SqlValue::Text(kind.to_string()),
+        ],
     )
     .await?;
     Ok(rows.into_iter().next())
+}
+
+/// Renew a job's lease. False when the lease was lost (requeued or taken by another worker),
+/// in which case the caller must stop working on it.
+pub async fn heartbeat(conn: &mut PgConnection, id: Uuid, worker: &str) -> Result<bool> {
+    let changed = raw_execute(
+        conn,
+        "UPDATE job SET locked_at = now(), updated_at = now() \
+         WHERE id = $1 AND status = 'running' AND locked_by = $2",
+        vec![SqlValue::Uuid(id), SqlValue::Text(worker.to_string())],
+    )
+    .await?;
+    Ok(changed > 0)
 }
 
 /// Mark a job complete.
