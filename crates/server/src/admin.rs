@@ -374,6 +374,15 @@ fn set_password_url(state: &AppState, token: &str) -> String {
     format!("{}/set-password#token={token}", state.config.public_url)
 }
 
+/// A link issued while local sign-in is off would be dead on arrival: the set-password route is absent.
+fn require_local_sign_in(state: &AppState) -> ApiResult<()> {
+    if state.config.auth_sources.local {
+        Ok(())
+    } else {
+        Err(ApiError::Conflict("local_auth_disabled"))
+    }
+}
+
 /// Create a local account without a password; the one-time link is in this response only.
 async fn create_account(
     State(state): State<AppState>,
@@ -381,6 +390,7 @@ async fn create_account(
     Json(body): Json<NewAccount>,
 ) -> ApiResult<(StatusCode, Json<CreatedAccount>)> {
     require_platform(&state, &user).await?;
+    require_local_sign_in(&state)?;
     if !valid_new_username(&body.username) {
         return Err(invalid());
     }
@@ -432,6 +442,7 @@ async fn reset_link(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<ResetLink>> {
     require_platform(&state, &user).await?;
+    require_local_sign_in(&state)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let username = local_accounts::username(&mut tx, id)
         .await?

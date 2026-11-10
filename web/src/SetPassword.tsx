@@ -25,7 +25,9 @@ export default function SetPassword() {
       const fragment = window.location.hash.slice(1);
       if (fragment === "") return;
       window.history.replaceState(null, "", window.location.pathname);
-      setToken(fragment);
+      // The link is `#token=<value>`; a fragment without that key yields an empty token, which the
+      // server rejects as invalid.
+      setToken(new URLSearchParams(fragment).get("token") ?? "");
       setDone(false);
       setError(null);
     };

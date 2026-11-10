@@ -11,7 +11,7 @@ use serde_json::json;
 /// it and nothing server-side leaks: `unauthenticated`, `forbidden`, `internal`,
 /// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`,
 /// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
-/// `password_too_long`, `invalid_input`, `already_exists`, `not_found`, `exceeds_ceiling`.
+/// `password_too_long`, `invalid_input`, `already_exists`, `local_auth_disabled`, `not_found`, `exceeds_ceiling`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,
@@ -20,7 +20,7 @@ pub enum ApiError {
     InvalidCredentials,
     TooManyAttempts,
     NotFound,
-    /// A unique value is already taken; holds `already_exists`.
+    /// The request clashes with current state; holds `already_exists` or `local_auth_disabled`.
     Conflict(&'static str),
     /// Holds one of the codes above.
     BadRequest(&'static str),
