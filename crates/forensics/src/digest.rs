@@ -393,11 +393,27 @@ fn mask(tok: &str) -> String {
     }
 }
 
+/// Entry index and its (capped) timestamp, if the shape has one.
+type Occurrence = (usize, Option<String>);
+
+/// Timestamps decide when both sides have one (equal-width epoch or ISO strings sort as text,
+/// shorter epochs first); the entry index breaks ties and covers entries without a timestamp.
+fn before(a: &Occurrence, b: &Occurrence) -> bool {
+    match (&a.1, &b.1) {
+        (Some(x), Some(y)) => (x.len(), x, a.0) < (y.len(), y, b.0),
+        _ => a.0 < b.0,
+    }
+}
+
+fn shown(o: &Occurrence) -> String {
+    o.1.clone().unwrap_or_else(|| (o.0 + 1).to_string())
+}
+
 struct Template {
     tokens: Vec<String>,
     count: usize,
-    first: (usize, String),
-    last: (usize, String),
+    first: Occurrence,
+    last: Occurrence,
     example: String,
     labels: Option<usize>,
     error: bool,
@@ -414,11 +430,11 @@ fn absorb(t: &mut Template, g: Template) {
         }
     }
     t.count += g.count;
-    if g.first.0 < t.first.0 {
+    if before(&g.first, &t.first) {
         t.first = g.first;
         t.example = g.example;
     }
-    if g.last.0 > t.last.0 {
+    if before(&t.last, &g.last) {
         t.last = g.last;
     }
     if t.labels != g.labels {
@@ -433,12 +449,17 @@ fn templates(entries: &[Entry]) -> Vec<Template> {
     for (i, e) in entries.iter().enumerate() {
         let tokens: Vec<String> = e.line.split_whitespace().map(mask).collect();
         let key = tokens.join(" ");
-        let at = e.ts.clone().unwrap_or_else(|| (i + 1).to_string());
+        let at: Occurrence = (i, e.ts.as_ref().map(|t| cap(t, 40).0));
         match index.get(&key) {
             Some(&g) => {
                 let t = &mut groups[g];
                 t.count += 1;
-                t.last = (i, at);
+                if before(&at, &t.first) {
+                    t.first = at.clone();
+                }
+                if before(&t.last, &at) {
+                    t.last = at;
+                }
                 if t.labels != Some(e.labels) {
                     t.labels = None;
                 }
@@ -449,8 +470,8 @@ fn templates(entries: &[Entry]) -> Vec<Template> {
                 groups.push(Template {
                     tokens,
                     count: 1,
-                    first: (i, at.clone()),
-                    last: (i, at),
+                    first: at.clone(),
+                    last: at,
                     example: clean(&e.line),
                     labels: Some(e.labels),
                     error: ERROR_WORDS.iter().any(|w| lower.contains(w)),
@@ -486,7 +507,10 @@ fn logs(entries: Vec<Entry>, sets: &[Vec<(String, String)>], ctx: &Ctx) -> Strin
                 .unwrap_or_default();
             let line = format!(
                 "{}x {}..{}{labels} {}",
-                t.count, t.first.1, t.last.1, t.example
+                t.count,
+                shown(&t.first),
+                shown(&t.last),
+                t.example
             );
             (line, t.count)
         })
@@ -905,6 +929,49 @@ mod tests {
         assert_eq!(
             t[0].tokens.join(" "),
             "<*> peer <*> job <*> retried <*> times"
+        );
+    }
+
+    #[test]
+    fn occurrences_follow_timestamps_not_input_order() {
+        let stream = |app: &str, range: std::ops::Range<u32>| {
+            let values: Vec<Value> = range
+                .rev()
+                .map(|i| {
+                    json!([
+                        format!("17000000000000{i:05}"),
+                        format!("GET /x/{i} 200 ok")
+                    ])
+                })
+                .collect();
+            json!({"stream":{"app":app},"values":values})
+        };
+        let raw =
+            json!({"data":{"result":[stream("a", 200..400), stream("b", 0..200)]}}).to_string();
+        let out = digest(&raw, false, 1500);
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.starts_with("400x 1700000000000"), "{out}");
+        let (first, last) = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .split_once("..")
+            .unwrap();
+        assert_eq!(first, "17000000000000".to_string() + "00000");
+        assert_eq!(last, "17000000000000".to_string() + "00399");
+    }
+
+    #[test]
+    fn hostile_timestamp_does_not_starve_other_templates() {
+        let mut entries: Vec<Value> = (0..300)
+            .map(|i| json!({"message":format!("worker {} finished job-{i}", i % 2 * 100 + 1), "time":"2026-11-10T10:00:00Z"}))
+            .collect();
+        entries.push(json!({"message":"disk almost full on node","time":"9".repeat(10_000)}));
+        entries.push(json!({"message":"cache warmed up","time":"2026-11-10T10:00:01Z"}));
+        let out = digest(&json!({"hits":{"hits":entries}}).to_string(), false, 1500);
+        assert!(
+            out.contains("disk almost full") && out.contains("cache warmed"),
+            "{out}"
         );
     }
 }
