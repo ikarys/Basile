@@ -1,3 +1,5 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { fetchAuthSources, localLogin, type AuthSources } from "./api";
 import { useI18n } from "./i18n";
 
 interface SignInProps {
@@ -36,8 +38,84 @@ function BrandMark() {
   );
 }
 
+const FIELD =
+  "h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm focus:border-signal";
+
+function LocalForm() {
+  const { t, errorMessage } = useI18n();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await localLogin(username, password);
+      window.location.assign("/");
+    } catch (failure) {
+      setError(errorMessage(failure));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-6 space-y-3">
+      <div>
+        <label htmlFor="login-username" className="mb-1 block text-[13px] text-drift">
+          {t.signIn.username}
+        </label>
+        <input
+          id="login-username"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          autoComplete="username"
+          required
+          className={FIELD}
+        />
+      </div>
+      <div>
+        <label htmlFor="login-password" className="mb-1 block text-[13px] text-drift">
+          {t.signIn.password}
+        </label>
+        <input
+          id="login-password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
+          required
+          className={FIELD}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
+          {error}
+        </p>
+      )}
+      <button
+        type="submit"
+        disabled={busy}
+        className="rounded-md bg-signal px-4 py-2 font-medium text-harbor hover:brightness-110 disabled:opacity-50"
+      >
+        {busy ? t.signIn.signingIn : t.signIn.signInLocal}
+      </button>
+    </form>
+  );
+}
+
 export default function SignIn({ noAccess, signedOut }: SignInProps) {
   const { t } = useI18n();
+  // Until the server answers, show the SSO button alone: it is the layout this page always had.
+  const [sources, setSources] = useState<AuthSources>({ oidc: true, local: false });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAuthSources(controller.signal).then(setSources, () => {});
+    return () => controller.abort();
+  }, []);
 
   const heading = signedOut
     ? t.signIn.signedOutTitle
@@ -94,9 +172,17 @@ export default function SignIn({ noAccess, signedOut }: SignInProps) {
 
         <p className="mt-3 text-sm text-drift">{paragraph}</p>
 
-        <a href="/auth/login" className={`mt-6 inline-flex ${buttonClasses}`}>
-          {buttonText}
-        </a>
+        {sources.oidc && (
+          <a href="/auth/login" className={`mt-6 inline-flex ${buttonClasses}`}>
+            {sources.local && !signedOut && !noAccess ? t.signIn.signInWithSso : buttonText}
+          </a>
+        )}
+
+        {sources.oidc && sources.local && (
+          <p className="mt-6 text-[13px] text-drift">{t.signIn.orSeparator}</p>
+        )}
+
+        {sources.local && <LocalForm />}
       </div>
     </div>
   );

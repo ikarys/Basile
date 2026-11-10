@@ -11,6 +11,9 @@ import SignIn from "./SignIn";
 import Home from "./Home";
 import Audit from "./Audit";
 import Connections from "./Connections";
+import Teams from "./Teams";
+import McpTools from "./McpTools";
+import SetPassword from "./SetPassword";
 
 type Status =
   "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
@@ -97,6 +100,28 @@ function ListIcon() {
         strokeWidth="1.5"
         strokeLinecap="round"
       />
+    </svg>
+  );
+}
+
+function WrenchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M10.5 2a3.5 3.5 0 0 0-3.3 4.7L2.5 11.4a1.4 1.4 0 0 0 2 2l4.7-4.7A3.5 3.5 0 0 0 14 5.5l-2 2-2-.5-.5-2 2-2A3.5 3.5 0 0 0 10.5 2Z"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function PeopleIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="6" cy="5.5" r="2.5" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M1.5 13c.4-2.4 2.2-3.5 4.5-3.5s4.1 1.1 4.5 3.5M11 3.2a2.5 2.5 0 0 1 0 4.6M12 9.8c1.4.4 2.3 1.5 2.5 3.2" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
     </svg>
   );
 }
@@ -232,6 +257,11 @@ function Shell({
 }) {
   const { t } = useI18n();
 
+  // The link works without a session: its holder has no account password yet.
+  if (path === "/set-password") {
+    return <SetPassword />;
+  }
+
   if (status === "loading") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-harbor text-fog">
@@ -279,18 +309,45 @@ function Shell({
       ? t.nav.operator
       : t.nav.viewer;
 
-  const navItems = [
-    { label: t.nav.tools, href: "/", icon: <GridIcon /> },
-    ...(admin
-      ? [
-          { label: t.nav.auditLog, href: "/audit", icon: <ListIcon /> },
-          { label: t.nav.connections, href: "/connections", icon: <PlugIcon /> },
-        ]
-      : []),
-  ];
+  const teamAdmin = me.memberships.some((m) => m.role === "team_admin");
+  const navGroups = [
+    {
+      label: t.nav.everyone,
+      items: [{ label: t.nav.tools, href: "/", icon: <GridIcon /> }],
+    },
+    {
+      label: t.nav.platform,
+      items: [
+        ...(admin
+          ? [
+              { label: t.nav.auditLog, href: "/audit", icon: <ListIcon /> },
+              { label: t.nav.connections, href: "/connections", icon: <PlugIcon /> },
+            ]
+          : []),
+        ...(admin || teamAdmin
+          ? [{ label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> }]
+          : []),
+        ...(admin ? [{ label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> }] : []),
+      ],
+    },
+  ].filter((group) => group.items.length > 0);
 
   const renderNav = (mobile: boolean) =>
-    navItems.map((item) => {
+    navGroups.map((group) => (
+      <div key={group.label} className={mobile ? "contents" : "space-y-1 pb-3"}>
+        {!mobile && (
+          <p className="px-3 pb-1 pt-2 text-xs uppercase tracking-wide text-drift">
+            {group.label}
+          </p>
+        )}
+        {group.items.map((item) => navLink(item, mobile))}
+      </div>
+    ));
+
+  const navLink = (
+    item: { label: string; href: string; icon: React.ReactNode },
+    mobile: boolean,
+  ) => {
       const active = path === item.href;
 
       const baseClasses = mobile
@@ -315,7 +372,7 @@ function Shell({
           <span>{item.label}</span>
         </a>
       );
-    });
+  };
 
   const route =
     path === "/audit" ? (
@@ -332,6 +389,22 @@ function Shell({
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.connectionsAdminOnly}
+        </div>
+      )
+    ) : path === "/teams" ? (
+      admin ? (
+        <Teams me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.teamsAdminOnly}
+        </div>
+      )
+    ) : path === "/mcp-tools" ? (
+      admin || teamAdmin ? (
+        <McpTools me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.mcpToolsAdminOnly}
         </div>
       )
     ) : (
@@ -377,7 +450,7 @@ function Shell({
           </span>
         </div>
 
-        <nav className="flex-1 space-y-1 px-2 py-2">{renderNav(false)}</nav>
+        <nav className="flex-1 overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
 
         <div className="px-2 pb-4">
           <UserButton
