@@ -67,6 +67,9 @@ CLIENT_IP_HEADER: {{ $clientIpHeader | quote }}
 {{- if $cfg.readOnlyMode }}
 READ_ONLY_MODE: {{ $cfg.readOnlyMode | quote }}
 {{- end }}
+{{- if $cfg.agentWorkers }}
+AGENT_WORKERS: {{ $cfg.agentWorkers | quote }}
+{{- end }}
 {{- if $cfg.sessionTtlHours }}
 SESSION_TTL_HOURS: {{ $cfg.sessionTtlHours | quote }}
 {{- end }}

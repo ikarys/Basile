@@ -16,8 +16,9 @@
 |---|---|---|
 | `crates/domain` | Roles, group-to-role mapping, `policy::can` (platform and team scopes), and the toolset rules (tool categories, layered toggles, read-only mode) | none |
 | `crates/store` | Postgres persistence, sessions, audit, AI usage ledger, and job queue; the only crate that runs SQL | none |
+| `crates/forensics` | Pure functions over tool output: secret redaction, character caps and compaction | none |
 | `crates/connectors` | Outbound LLM and MCP clients | none |
-| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, and serving the built web UI | `crates/store`, `crates/connectors`, `crates/domain` |
+| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, the detective agent loop, and serving the built web UI | `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
 | `web/` | React 19 + Vite + TypeScript + Tailwind SPA | the API |
 
 ## Request flow
@@ -35,6 +36,12 @@ Sessions are server-side in Postgres. The cookie holds a random token. Only its 
 ## Accounts, teams and tools
 
 Access and toolset rules live in `domain`, with no IO: the handlers only load data and call them. A user is a member of teams with a role per team; platform admins are the exception. Local accounts and their login throttle are stored in Postgres ([ADR 0005](docs/adr/0005-local-accounts.md)). The tools a team may use are the platform ceiling narrowed by the team layer, then by read-only mode.
+
+## The detective
+
+`crates/server/src/detective/` runs the agent that answers a case question from the MCP sources. `mod` snapshots the toolset when the case opens and never recomputes it during a run. `prompt` builds the system prompt. `run` is the loop: call the model, execute the tools it asks for, redact then cap each result with `forensics`, store it as evidence, and check that the conclusion cites only evidence of the case. `worker` runs the job workers (`AGENT_WORKERS` per process) with a heartbeat lease. `api` serves the HTTP routes and the SSE step stream.
+
+Steps are append-only and the source of truth: the stream, the case page and resume all read them. A resumed run replays its steps and does not re-call a tool whose result is already stored; a trailing conclusion counts as terminal.
 
 ## Configuration
 
