@@ -67,6 +67,7 @@ pub async fn sync_catalog(
             "INSERT INTO mcp_tool (source_id, name, hint_category, first_seen) \
              VALUES ($1, $2, $3, now()) \
              ON CONFLICT (source_id, name) DO UPDATE SET \
+             reviewed = mcp_tool.reviewed AND mcp_tool.hint_category = EXCLUDED.hint_category, \
              hint_category = EXCLUDED.hint_category, listed = true",
         )
         .bind(source_id)

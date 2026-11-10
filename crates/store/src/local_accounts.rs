@@ -79,13 +79,14 @@ pub async fn create(
     Ok((user, token))
 }
 
-/// Issue a fresh single-use set-password token for an account; the previous
-/// password keeps working until the token is consumed.
+/// Issue a fresh single-use set-password token for an account and clear its
+/// password, so the old one stops working at once and login stays closed until
+/// the token is consumed.
 pub async fn reset_link(conn: &mut PgConnection, user_id: Uuid) -> Result<String> {
     let token = random_hex(32);
     let done = sqlx::query(
-        "UPDATE local_credential SET set_token_hash = $2, set_token_expires_at = $3 \
-         WHERE user_id = $1",
+        "UPDATE local_credential SET set_token_hash = $2, set_token_expires_at = $3, \
+         password_hash = NULL WHERE user_id = $1",
     )
     .bind(user_id)
     .bind(hash_token(&token))
