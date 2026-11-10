@@ -1,0 +1,352 @@
+//! HTTP API over cases: open, read, stream and cancel.
+//!
+//! Every handler loads the object first and then asks `policy::can` about the object's own team,
+//! never about a team named by the caller, so another team's id cannot be read or acted on
+//! (broken object-level authorization). A missing id is 404; an existing one the policy denies
+//! is 403 and an audit row.
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::time::Duration;
+
+use alert_sleuth_domain::policy::{self, Action, Scope};
+use alert_sleuth_domain::run::{Budget, RunStatus};
+use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use alert_sleuth_store::cases::{self, Case, CaseSummary, Evidence, Run, Step};
+use alert_sleuth_store::{PgConnection, jobs, teams};
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Json;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::routing::{get, post};
+use futures_util::stream::{self, Stream};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::{snapshot_toolset, worker};
+use crate::AppState;
+use crate::auth::CurrentUser;
+use crate::error::{ApiError, ApiResult};
+
+const QUESTION_MAX_CHARS: usize = 4_000;
+const LIST_LIMIT: i64 = 100;
+/// Polling the step log is one indexed query per viewer per tick.
+const POLL: Duration = Duration::from_millis(500);
+/// A stream is closed after this long; the client resumes with `Last-Event-ID`.
+const STREAM_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// Case routes.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/cases", get(list).post(open))
+        .route("/api/cases/{id}", get(detail))
+        .route("/api/cases/{id}/events", get(events))
+        .route("/api/cases/{id}/cancel", post(cancel))
+        .route("/api/evidence/{id}", get(evidence))
+}
+
+#[derive(Deserialize)]
+struct OpenBody {
+    team_id: Uuid,
+    question: String,
+}
+
+/// Open a case: snapshot the team's toolset, store the case and its run, queue the job and audit
+/// the opening in one transaction. The question text is never audited or logged.
+async fn open(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<OpenBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(&state, Action::RunTool, Scope::Team(body.team_id))
+        .await?;
+    let question = body.question.trim();
+    if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
+        return Err(ApiError::BadRequest("invalid_input"));
+    }
+    if state.llm.is_none() {
+        return Err(ApiError::BadRequest("llm_not_configured"));
+    }
+    {
+        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let known = teams::list(&mut conn)
+            .await?
+            .iter()
+            .any(|team| team.id.0 == body.team_id);
+        if !known {
+            return Err(ApiError::NotFound);
+        }
+    }
+    let toolset = snapshot_toolset(&state, body.team_id)
+        .await
+        .map_err(ApiError::Internal)?;
+
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let (case, run) = cases::create(
+        &mut tx,
+        body.team_id,
+        question,
+        user.user_id,
+        serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
+        serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+    )
+    .await?;
+    jobs::enqueue(
+        &mut tx,
+        worker::KIND,
+        json!({ "run_id": run.id.0 }),
+        &user.principal.subject,
+    )
+    .await?;
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: AuditAction::CaseOpen,
+            target: &case.id.0.to_string(),
+            outcome: Outcome::Ok,
+            details: json!({}),
+        },
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(Json(json!({ "id": case.id.0 })))
+}
+
+/// Cases of every team the user may view; the filter is `policy::can` per team.
+async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<Vec<CaseSummary>>> {
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let visible: Vec<Uuid> = teams::list(&mut conn)
+        .await?
+        .iter()
+        .map(|team| team.id.0)
+        .filter(|id| policy::can(&user.principal, Action::ViewTeam, Scope::Team(*id)))
+        .collect();
+    Ok(Json(
+        cases::list_for_teams(&mut conn, &visible, LIST_LIMIT).await?,
+    ))
+}
+
+/// The case, 404 when unknown, 403 when `action` is denied on its team.
+async fn authorized_case(
+    state: &AppState,
+    user: &CurrentUser,
+    conn: &mut PgConnection,
+    id: Uuid,
+    action: Action,
+) -> ApiResult<Case> {
+    let case = cases::get(conn, id).await?.ok_or(ApiError::NotFound)?;
+    user.require(state, action, Scope::Team(case.team_id.0))
+        .await?;
+    Ok(case)
+}
+
+/// A step as the client sees it. Evidence text lives only in `evidence.raw`; the keys dropped
+/// here are a second guard in case a payload ever carries it.
+fn step_view(step: &Step) -> Value {
+    let mut view = match &step.payload.0 {
+        Value::Object(map) => map.clone(),
+        other => serde_json::Map::from_iter([("payload".to_string(), other.clone())]),
+    };
+    view.remove("raw");
+    view.remove("compact");
+    view.insert("seq".into(), json!(step.seq.0));
+    view.insert("kind".into(), json!(&*step.kind));
+    view.insert("created_at".into(), json!(step.created_at.0));
+    Value::Object(view)
+}
+
+#[derive(Serialize)]
+struct EvidenceView {
+    id: i64,
+    source: String,
+    tool: String,
+    arguments: Value,
+    collected_at: chrono::DateTime<chrono::Utc>,
+    raw_chars: i64,
+    truncated: bool,
+    compact: String,
+}
+
+impl From<&Evidence> for EvidenceView {
+    fn from(e: &Evidence) -> Self {
+        Self {
+            id: e.id.0.unwrap_or_default(),
+            source: e.source.to_string(),
+            tool: e.tool.to_string(),
+            arguments: e.arguments.0.clone(),
+            collected_at: e.collected_at.0,
+            raw_chars: e.raw_chars.0,
+            truncated: e.truncated.0,
+            compact: e.compact.0.clone(),
+        }
+    }
+}
+
+fn run_view(run: &Run) -> Value {
+    json!({
+        "status": &*run.status,
+        "used": run.used.0,
+        "budget": run.budget.0,
+        "conclusion": run.conclusion.as_ref().map(|c| &c.0),
+        "unsupported_citations": run.unsupported_citations.as_ref().map(|u| &u.0),
+    })
+}
+
+async fn detail(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let case = authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
+    let run = cases::run_for_case(&mut conn, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let steps: Vec<Value> = cases::steps_after(&mut conn, run.id.0, -1)
+        .await?
+        .iter()
+        .map(step_view)
+        .collect();
+    let evidence: Vec<EvidenceView> = cases::evidence_for_case(&mut conn, id)
+        .await?
+        .iter()
+        .map(EvidenceView::from)
+        .collect();
+    Ok(Json(json!({
+        "case": {
+            "id": case.id.0,
+            "team_id": case.team_id.0,
+            "question": case.question.0,
+            "status": &*case.status,
+            "created_at": case.created_at.0,
+        },
+        "run": run_view(&run),
+        "steps": steps,
+        "evidence": evidence,
+    })))
+}
+
+/// One evidence row, the only place the stored raw output and its hash are returned.
+async fn evidence(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let row = cases::get_evidence(&mut conn, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    authorized_case(&state, &user, &mut conn, row.case_id.0, Action::ViewTeam).await?;
+    let mut view = json!(EvidenceView::from(&row));
+    view["raw"] = json!(row.raw.0);
+    view["raw_sha256"] = json!(&*row.raw_sha256);
+    Ok(Json(view))
+}
+
+struct Tail {
+    state: AppState,
+    run_id: Uuid,
+    last: i32,
+    queue: VecDeque<Step>,
+    ended: bool,
+    deadline: Instant,
+}
+
+/// Next step, or the closing `end` event, or `None` once the stream is over. The status is read
+/// before the steps, so a terminal status with no newer step proves everything was sent.
+async fn next_event(mut tail: Tail) -> Option<(Result<Event, Infallible>, Tail)> {
+    loop {
+        if let Some(step) = tail.queue.pop_front() {
+            tail.last = step.seq.0;
+            let event = Event::default()
+                .id(step.seq.0.to_string())
+                .json_data(step_view(&step))
+                .ok()?;
+            return Some((Ok(event), tail));
+        }
+        if tail.ended || Instant::now() >= tail.deadline {
+            return None;
+        }
+        let mut conn = alert_sleuth_store::acquire(&tail.state.pool).await.ok()?;
+        let run = cases::get_run(&mut conn, tail.run_id).await.ok()??;
+        let steps = cases::steps_after(&mut conn, tail.run_id, tail.last)
+            .await
+            .ok()?;
+        drop(conn);
+        if !steps.is_empty() {
+            tail.queue.extend(steps);
+        } else if RunStatus::parse(&run.status).is_none_or(RunStatus::is_terminal) {
+            tail.ended = true;
+            return Some((Ok(Event::default().event("end").data("end")), tail));
+        } else {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+/// Server-sent step stream. The event id is the step `seq`, so `Last-Event-ID` resumes.
+async fn events(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
+    let run = cases::run_for_case(&mut conn, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    drop(conn);
+    let last = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .unwrap_or(-1);
+    let tail = Tail {
+        state,
+        run_id: run.id.0,
+        last,
+        queue: VecDeque::new(),
+        ended: false,
+        deadline: Instant::now() + STREAM_MAX,
+    };
+    Ok(Sse::new(stream::unfold(tail, next_event)).keep_alive(KeepAlive::default()))
+}
+
+async fn cancel(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    authorized_case(&state, &user, &mut conn, id, Action::RunTool).await?;
+    let run = cases::run_for_case(&mut conn, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !cases::request_cancel(&mut conn, run.id.0).await? {
+        return Err(ApiError::Conflict("already_finished"));
+    }
+    audit::record(
+        &mut conn,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: AuditAction::RunCancel,
+            target: &id.to_string(),
+            outcome: Outcome::Ok,
+            details: json!({}),
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

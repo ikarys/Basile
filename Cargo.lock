@@ -64,6 +64,7 @@ dependencies = [
  "axum-extra",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "http-body-util",
  "openidconnect",
  "reqwest 0.12.28",

@@ -169,6 +169,27 @@ async fn every_api_route_requires_a_session() {
         ("/api/connections", get("/api/connections")),
         ("/api/usage", get("/api/usage")),
         ("/api/teams", get("/api/teams")),
+        ("/api/cases", get("/api/cases")),
+        ("/api/cases/x", get("/api/cases/x")),
+        ("/api/cases/x/events", get("/api/cases/x/events")),
+        ("/api/evidence/1", get("/api/evidence/1")),
+        (
+            "/api/cases (POST)",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/cases")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{}"))
+                .expect("build request"),
+        ),
+        (
+            "/api/cases/x/cancel",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/cases/x/cancel")
+                .body(axum::body::Body::empty())
+                .expect("build request"),
+        ),
         ("/api/accounts", get("/api/accounts")),
         ("/api/teams/x/groups", get("/api/teams/x/groups")),
         ("/api/teams/x/members", get("/api/teams/x/members")),

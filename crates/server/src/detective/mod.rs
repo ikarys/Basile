@@ -3,6 +3,7 @@
 //! A run only ever sees the toolset snapshotted when its case was opened, so a changed policy
 //! or a prompt-injected tool name cannot widen what a running case may call.
 
+pub mod api;
 pub mod prompt;
 pub mod run;
 pub mod worker;
@@ -18,6 +19,11 @@ use crate::tool_toggles::{closed, effective_set};
 /// Separates the source id from the tool name in the name the model sees. Source ids never
 /// contain an underscore, so the first `__` splits unambiguously.
 const SEPARATOR: &str = "__";
+
+/// Routes of the cases API.
+pub fn routes() -> axum::Router<AppState> {
+    api::routes()
+}
 
 /// One tool a run may call, frozen at case start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
