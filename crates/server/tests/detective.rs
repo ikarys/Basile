@@ -946,12 +946,15 @@ async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
+        "",
     )
     .await
     .expect("add run")
     {
         cases::AddRun::Added(run) => run.id.0,
-        cases::AddRun::Busy => panic!("the previous turn is still running"),
+        cases::AddRun::Busy | cases::AddRun::Closed => {
+            panic!("the previous turn is still running")
+        }
     }
 }
 

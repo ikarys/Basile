@@ -1,3 +1,4 @@
+use alert_sleuth_domain::investigation::{CaseStatus, LeadStatus, Origin, Stance, Strength};
 use alert_sleuth_domain::run::RunStatus;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
@@ -1087,6 +1088,7 @@ async fn add_run_in_tx(
         json!([]),
         json!({}),
         "",
+        "",
     )
     .await
     .unwrap();
@@ -1595,4 +1597,265 @@ async fn concurrent_set_keeps_one_row() {
     let rows = settings::rows(&mut a).await.unwrap();
     assert_eq!(rows.iter().filter(|(k, _)| *k == key).count(), 1);
     settings::reset(&mut a, &key).await.unwrap();
+}
+
+async fn count(
+    conn: &mut alert_sleuth_store::PgConnection,
+    sql: &str,
+    id: impl for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send,
+) -> i64 {
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.to_string()))
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn leads_create_link_upsert() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, case, run) = fresh_case(&mut conn).await;
+    let ev = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
+        .await
+        .unwrap();
+    let id = alert_sleuth_store::leads::create(
+        &mut conn,
+        case.id.0,
+        "bad deploy",
+        Origin::Human,
+        Some(user),
+    )
+    .await
+    .unwrap();
+
+    alert_sleuth_store::leads::link(&mut conn, id, ev, Stance::For, Strength::Weak)
+        .await
+        .unwrap();
+    alert_sleuth_store::leads::link(&mut conn, id, ev, Stance::Against, Strength::Strong)
+        .await
+        .unwrap();
+
+    let lead = alert_sleuth_store::leads::get(&mut conn, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (&*lead.title, &*lead.status, &*lead.origin),
+        ("bad deploy", "open", "human")
+    );
+    assert_eq!(lead.created_by.unwrap().0, user);
+    assert_eq!(
+        alert_sleuth_store::leads::for_case(&mut conn, case.id.0)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let links = alert_sleuth_store::leads::links_for_case(&mut conn, case.id.0)
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (&*links[0].stance, &*links[0].strength),
+        ("against", "strong")
+    );
+}
+
+#[tokio::test]
+async fn lead_status_and_cascade() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+    let keep = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
+        .await
+        .unwrap();
+    let gone = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
+        .await
+        .unwrap();
+    let id = alert_sleuth_store::leads::create(&mut conn, case.id.0, "cache", Origin::Agent, None)
+        .await
+        .unwrap();
+    alert_sleuth_store::leads::link(&mut conn, id, keep, Stance::For, Strength::Moderate)
+        .await
+        .unwrap();
+    alert_sleuth_store::leads::link(&mut conn, id, gone, Stance::For, Strength::Moderate)
+        .await
+        .unwrap();
+
+    alert_sleuth_store::leads::set_status(&mut conn, id, LeadStatus::Dismissed, Some("noise"))
+        .await
+        .unwrap();
+    let lead = alert_sleuth_store::leads::get(&mut conn, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (&*lead.status, lead.reason.as_deref()),
+        ("dismissed", Some("noise"))
+    );
+    assert!(lead.updated_at.0 >= lead.created_at.0);
+
+    sqlx::query("DELETE FROM evidence WHERE id = $1")
+        .bind(gone)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &mut conn,
+            "SELECT count(*) FROM lead_link WHERE lead_id = $1",
+            id
+        )
+        .await,
+        1
+    );
+    sqlx::query("DELETE FROM \"case\" WHERE id = $1")
+        .bind(case.id.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM lead WHERE id = $1", id).await,
+        0
+    );
+    assert_eq!(
+        count(
+            &mut conn,
+            "SELECT count(*) FROM lead_link WHERE lead_id = $1",
+            id
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn admission_round_trip() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, case, run) = fresh_case(&mut conn).await;
+    let ev = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
+        .await
+        .unwrap();
+
+    cases::set_admission(&mut conn, ev, false, Some("stale"), Some(user))
+        .await
+        .unwrap();
+    assert!(
+        !cases::admitted_ids(&mut conn, case.id.0)
+            .await
+            .unwrap()
+            .contains(&ev)
+    );
+    let row = cases::get_evidence(&mut conn, ev).await.unwrap().unwrap();
+    assert_eq!(&*row.admission, "rejected");
+    assert_eq!(row.admission_reason.as_deref(), Some("stale"));
+    assert_eq!(row.admission_by.unwrap().0, user);
+
+    cases::set_admission(&mut conn, ev, true, None, None)
+        .await
+        .unwrap();
+    assert!(
+        cases::admitted_ids(&mut conn, case.id.0)
+            .await
+            .unwrap()
+            .contains(&ev)
+    );
+    let row = cases::get_evidence(&mut conn, ev).await.unwrap().unwrap();
+    assert!(row.admission_reason.is_none() && row.admission_by.is_none());
+}
+
+#[tokio::test]
+async fn case_close_and_reopen() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, case, _) = fresh_case(&mut conn).await;
+    let lead = alert_sleuth_store::leads::create(&mut conn, case.id.0, "disk", Origin::Agent, None)
+        .await
+        .unwrap();
+
+    cases::set_status(
+        &mut conn,
+        case.id.0,
+        CaseStatus::Solved,
+        Some(lead),
+        Some(user),
+    )
+    .await
+    .unwrap();
+    let c = cases::get(&mut conn, case.id.0).await.unwrap().unwrap();
+    assert_eq!(&*c.status, "solved");
+    assert_eq!(c.retained_lead_id.map(|v| v.0), Some(lead));
+    assert_eq!(c.closed_by.unwrap().0, user);
+    assert!(c.closed_at.is_some());
+
+    cases::set_status(
+        &mut conn,
+        case.id.0,
+        CaseStatus::Open,
+        Some(lead),
+        Some(user),
+    )
+    .await
+    .unwrap();
+    let c = cases::get(&mut conn, case.id.0).await.unwrap().unwrap();
+    assert_eq!(&*c.status, "open");
+    assert!(c.retained_lead_id.is_none() && c.closed_by.is_none() && c.closed_at.is_none());
+}
+
+#[tokio::test]
+async fn add_run_on_closed_case() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+    conclude(&mut conn, run.id.0).await;
+    cases::set_status(&mut conn, case.id.0, CaseStatus::Cold, None, None)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        add_run_in_tx(&pool, case.id.0, "again", &[]).await,
+        cases::AddRun::Closed
+    ));
+    assert_eq!(
+        cases::runs_for_case(&mut conn, case.id.0)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn question_payload_carries_leads() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+    conclude(&mut conn, run.id.0).await;
+    let mut tx = alert_sleuth_store::begin(&pool).await.unwrap();
+    let out = cases::add_run(
+        &mut tx,
+        case.id.0,
+        "next",
+        &[],
+        json!([]),
+        json!({}),
+        "MAP",
+        "L-1 open",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let cases::AddRun::Added(second) = out else {
+        panic!("expected Added")
+    };
+
+    let steps = cases::steps_after(&mut conn, second.id.0, -1)
+        .await
+        .unwrap();
+    assert_eq!(steps[0].payload.0["leads"], "L-1 open");
+    assert_eq!(steps[0].payload.0["map"], "MAP");
+    let first = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
+    assert!(first[0].payload.0.get("leads").is_none());
 }

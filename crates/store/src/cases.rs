@@ -1,5 +1,6 @@
 //! Cases, their agent runs, the append-only step log and collected evidence.
 
+use alert_sleuth_domain::investigation::CaseStatus;
 use alert_sleuth_domain::run::{RunStatus, Used};
 use chrono::{DateTime, Utc};
 use rango::prelude::*;
@@ -89,7 +90,7 @@ pub async fn create(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, map,
+        &mut tx, case.id.0, question, connectors, toolset, budget, map, "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -121,15 +122,16 @@ pub async fn create_discovery(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, "",
+        &mut tx, case.id.0, question, connectors, toolset, budget, "", "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
     Ok((case, run))
 }
 
-/// Insert a queued run and its `question` step 0. `map` is the rendered environment map frozen
-/// for this run; it is stored only when non-empty.
+/// Insert a queued run and its `question` step 0. `map` and `leads` are the rendered environment
+/// map and lead board frozen for this run; each is stored only when non-empty.
+#[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 async fn insert_run(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -138,6 +140,7 @@ async fn insert_run(
     toolset: Value,
     budget: Value,
     map: &str,
+    leads: &str,
 ) -> Result<Run> {
     let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
     let run = raw::<_, Run>(
@@ -160,6 +163,9 @@ async fn insert_run(
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
     }
+    if !leads.is_empty() {
+        payload["leads"] = Value::String(leads.to_string());
+    }
     sqlx::query(
         "INSERT INTO run_step (run_id, seq, kind, payload, created_at) \
          VALUES ($1, 0, 'question', $2, now())",
@@ -179,11 +185,14 @@ pub enum AddRun {
     Added(Run),
     /// The latest run is not finished; a case has one active turn at a time.
     Busy,
+    /// The case is no longer open; a closed case takes no new turn.
+    Closed,
 }
 
 /// Queue a follow-up run on a case, inside the caller's transaction so the caller can enqueue
 /// its job and audit atomically. The case row lock serializes concurrent follow-ups: without it
 /// two requests could both see a finished latest run and both insert.
+#[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 pub async fn add_run(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -192,12 +201,14 @@ pub async fn add_run(
     toolset: Value,
     budget: Value,
     map: &str,
+    leads: &str,
 ) -> Result<AddRun> {
-    sqlx::query("SELECT id FROM \"case\" WHERE id = $1 FOR UPDATE")
-        .bind(case_id)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db)?;
+    let case = lock(conn, case_id)
+        .await?
+        .ok_or_else(|| Error::abort("case not found"))?;
+    if &*case.status != CaseStatus::Open.as_str() {
+        return Ok(AddRun::Closed);
+    }
     let busy = run_for_case(conn, case_id)
         .await?
         .is_some_and(|r| RunStatus::parse(&r.status).is_none_or(|s| !s.is_terminal()));
@@ -205,8 +216,77 @@ pub async fn add_run(
         return Ok(AddRun::Busy);
     }
     Ok(AddRun::Added(
-        insert_run(conn, case_id, question, connectors, toolset, budget, map).await?,
+        insert_run(
+            conn, case_id, question, connectors, toolset, budget, map, leads,
+        )
+        .await?,
     ))
+}
+
+/// A case by id, locked until the transaction ends.
+pub async fn lock(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Case>> {
+    let rows = raw::<_, Case>(
+        conn,
+        "SELECT * FROM \"case\" WHERE id = $1 FOR UPDATE",
+        vec![SqlValue::Uuid(case_id)],
+    )
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
+/// Move a case to `status`. Closing records who and when, and the retained lead if any; opening
+/// clears all three.
+pub async fn set_status(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+    status: CaseStatus,
+    retained: Option<i64>,
+    by: Option<Uuid>,
+) -> Result<()> {
+    let (retained, by) = if status == CaseStatus::Open {
+        (None, None)
+    } else {
+        (retained, by)
+    };
+    sqlx::query(
+        "UPDATE \"case\" SET status = $2, retained_lead_id = $3, closed_by = $4, \
+         closed_at = CASE WHEN $2 = 'open' THEN NULL ELSE now() END WHERE id = $1",
+    )
+    .bind(case_id)
+    .bind(status.as_str())
+    .bind(retained)
+    .bind(by)
+    .execute(&mut *conn)
+    .await
+    .map(|_| ())
+    .map_err(db)
+}
+
+/// Admit or reject one evidence row. Admitting clears the reason and who; rejecting records them.
+pub async fn set_admission(
+    conn: &mut PgConnection,
+    evidence_id: i64,
+    admitted: bool,
+    reason: Option<&str>,
+    by: Option<Uuid>,
+) -> Result<()> {
+    let (admission, reason, by) = if admitted {
+        ("admitted", None, None)
+    } else {
+        ("rejected", reason.map(scrub), by)
+    };
+    sqlx::query(
+        "UPDATE evidence SET admission = $2, admission_reason = $3, admission_by = $4 \
+         WHERE id = $1",
+    )
+    .bind(evidence_id)
+    .bind(admission)
+    .bind(reason)
+    .bind(by)
+    .execute(&mut *conn)
+    .await
+    .map(|_| ())
+    .map_err(db)
 }
 
 /// All runs of a case, oldest first.
