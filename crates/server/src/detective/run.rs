@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::ToolSpec;
+use super::leads;
 use super::prompt::{self, BUDGET_NOTICE};
 use crate::AppState;
 
@@ -636,6 +637,11 @@ impl Ctx<'_> {
     async fn memory_call(&self, spec: &ToolSpec, args: &Value) -> String {
         let answer = if spec.tool == "evidence_search" {
             self.evidence_search(args).await
+        } else if leads::is_lead_tool(&spec.tool) {
+            match self.conn().await {
+                Ok(mut conn) => leads::tool(&mut conn, self.case_id, &spec.tool, args).await,
+                Err(e) => Err(e),
+            }
         } else {
             self.memory_run(&spec.tool, args)
                 .await

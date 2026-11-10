@@ -69,7 +69,11 @@ fn check_text(raw: &str, max: usize, what: &'static str) -> Result<String, &'sta
     if text.is_empty() || text.chars().count() > max {
         return Err(what);
     }
-    if text.chars().any(char::is_control) {
+    // U+2028 and U+2029 are not control characters but end a line like a newline.
+    if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
         return Err("Refused: control characters such as line breaks are not allowed.");
     }
     Ok(text.to_string())
@@ -443,6 +447,8 @@ mod tests {
         assert_eq!(check_title("  x  ").unwrap(), "x");
         assert!(check_reason(&"a".repeat(501)).is_err());
         assert!(check_reason("a\u{7}b").is_err());
+        assert!(check_title("a\u{2028}b").is_err());
+        assert!(check_reason("a\u{2029}b").is_err());
     }
 
     #[test]

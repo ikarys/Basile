@@ -1,7 +1,7 @@
 //! Leads (hypotheses of a case) and the evidence weighed for or against them.
 //! The store does not validate; callers pass checked values.
 
-use alert_sleuth_domain::investigation::{LeadStatus, Origin, Stance, Strength};
+use alert_sleuth_domain::investigation::{EvidenceFact, LeadStatus, Origin, Stance, Strength};
 use rango::prelude::*;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -102,4 +102,23 @@ pub async fn set_status(
         .await
         .map(|_| ())
         .map_err(db)
+}
+
+/// Admission and source of every evidence row of a case, without the raw output.
+pub async fn evidence_facts(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<EvidenceFact>> {
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT id, admission, source FROM evidence WHERE case_id = $1 ORDER BY id",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, admission, source)| EvidenceFact {
+            id,
+            admitted: admission == "admitted",
+            source,
+        })
+        .collect())
 }
