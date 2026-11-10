@@ -464,7 +464,7 @@ function Shell({
             </span>
           </button>
 
-          <nav className="flex items-center gap-1 whitespace-nowrap">
+          <nav className="flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap">
             {renderNav(true)}
           </nav>
 
