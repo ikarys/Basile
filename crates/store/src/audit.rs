@@ -38,6 +38,7 @@ pub enum AuditAction {
     MapAliasUpdated,
     MapNoteUpdated,
     DiscoveryStarted,
+    PlatformSettingUpdated,
 }
 
 impl AuditAction {
@@ -64,6 +65,7 @@ impl AuditAction {
             Self::MapAliasUpdated => "map.alias_updated",
             Self::MapNoteUpdated => "map.note_updated",
             Self::DiscoveryStarted => "discovery.started",
+            Self::PlatformSettingUpdated => "platform.setting_updated",
         }
     }
 }
@@ -178,5 +180,9 @@ mod tests {
         assert_eq!(AuditAction::LlmTest.as_str(), "llm.test");
         assert_eq!(AuditAction::CaseOpen.as_str(), "case.open");
         assert_eq!(AuditAction::RunCancel.as_str(), "run.cancel");
+        assert_eq!(
+            AuditAction::PlatformSettingUpdated.as_str(),
+            "platform.setting_updated"
+        );
     }
 }

@@ -2,7 +2,8 @@ use alert_sleuth_domain::run::RunStatus;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
 use alert_sleuth_store::{
-    PgPool, audit, cases, connect, jobs, local_accounts, map, sessions, teams, tool_policy, users,
+    PgPool, audit, cases, connect, jobs, local_accounts, map, sessions, settings, teams,
+    tool_policy, users,
 };
 use chrono::Duration;
 use rango::prelude::*;
@@ -1552,4 +1553,46 @@ async fn propose_note_never_overwrites_a_human_decision() {
         ("human", "rejected")
     );
     assert!(map::notes(&mut conn, &[b]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn settings_set_get_reset() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let by = Uuid::new_v4();
+    // Only this test writes `search_page_lines`.
+    let key = "search_page_lines";
+    assert_eq!(settings::reset(&mut conn, key).await.unwrap(), None);
+
+    assert_eq!(settings::set(&mut conn, key, 50, by).await.unwrap(), None);
+    assert_eq!(
+        settings::set(&mut conn, key, 60, by).await.unwrap(),
+        Some(50)
+    );
+    assert_eq!(
+        settings::load(&mut conn).await.unwrap().search_page_lines,
+        60
+    );
+
+    assert_eq!(settings::reset(&mut conn, key).await.unwrap(), Some(60));
+    assert_eq!(
+        settings::load(&mut conn).await.unwrap().search_page_lines,
+        30
+    );
+}
+
+#[tokio::test]
+async fn concurrent_set_keeps_one_row() {
+    let pool = pool().await;
+    let (mut a, mut b) = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+    let key = format!("test-{}", Uuid::new_v4());
+    let (ra, rb) = tokio::join!(
+        settings::set(&mut a, &key, 1, Uuid::new_v4()),
+        settings::set(&mut b, &key, 2, Uuid::new_v4()),
+    );
+    ra.unwrap();
+    rb.unwrap();
+    let rows = settings::rows(&mut a).await.unwrap();
+    assert_eq!(rows.iter().filter(|(k, _)| *k == key).count(), 1);
+    settings::reset(&mut a, &key).await.unwrap();
 }
