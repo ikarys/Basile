@@ -28,6 +28,8 @@ In scope for P1:
 - Background execution, live streaming, budgets.
 - Scheduled playbook runs (nights, weekends).
 - i18n: English default, French at start, CJK-safe.
+- Local accounts beside OIDC, so the platform works without an IdP (section 12).
+- Caching of model prompts and of source data (section 14).
 
 Out of scope, by decision:
 
@@ -68,24 +70,29 @@ Our own loop, built on `llm-providers-connector` (tool calls, streaming) and `rm
 a Python sidecar: the loop is small, and owning it is what lets us enforce the tool allowlist,
 chain of custody and budgets in code.
 
+A piece becomes its own crate when it has a real boundary: no dependency on alert-sleuth's types,
+its own tests, and a use outside this repository. Two pieces qualify in P1.
+
 | Crate | P1 additions |
 |---|---|
-| `domain` (pure, no IO) | Case, Evidence, Lead, Report types and status transitions; team-aware `policy::can`; tool-category and effective-toolset functions; confidence computation; citation checks; forensics lab (log templating, anomaly detection, time correlation, identifier extraction, fuzzy name matching, redaction, compaction); fingerprints; budget accounting. |
-| `store` | Persistence for all of the above; job queue extended with leases and steps; casebook; schedules; feedback; `store::ping` (removes sqlx from `server`). |
-| `connectors` | Unchanged. |
+| `forensics` (new, pure, reusable) | The forensics lab (section 9): log templating, anomaly and change-point detection, time correlation, identifier extraction, fuzzy name matching, redaction, compaction, fingerprints. It knows nothing of cases or teams: inputs are lines, series and strings. Publishable on its own. |
+| `domain` (pure, no IO) | Case, Evidence, Lead, Report types and status transitions; team-aware `policy::can`; tool-category and effective-toolset functions; confidence computation; citation checks; budget accounting; cache-key and TTL rules; password policy. |
+| `store` | Persistence for all of the above; job queue extended with leases and steps; casebook; schedules; feedback; local accounts; the source-data cache; `store::ping` (removes sqlx from `server`). |
+| `connectors` | Unchanged. Prompt-cache support (cached-token accounting, request bytes as cache key) already lives in `llm-providers-connector`; anything missing there, such as explicit cache breakpoints, is added upstream in that crate rather than worked around here. |
 | `server` | A `detective` module: triage, the loop, role dispatch, job worker, SSE stream, scheduler tick. HTTP handlers for cases, reports, playbooks, casebook, proposals, teams, toggles. |
 | `web` | Ask, Cases, Reports (History), playbook forms, admin pages. |
 
-The detective stays a module of `server`. It becomes a crate only when a separate worker process
-exists.
+The detective (agent loop) stays a module of `server`. It becomes a crate when a separate worker
+process or a second consumer exists; extracting it earlier would need a persistence trait with a
+single implementation.
 
 ### Run flow
 
 1. Triage classifies the request (section 7).
 2. A run is enqueued as a job. An in-process worker claims it.
-3. The run context is assembled in a fixed order to keep the prompt prefix stable: role
-   instructions, tool definitions (sorted), environment map and confirmed casebook entries for
-   the team's sources, then case-specific content (admitted evidence, notes, precedents, the
+3. The run context is assembled in a fixed order to keep the prompt prefix stable (section 14):
+   role instructions, tool definitions (sorted), environment map and confirmed casebook entries
+   for the team's sources, then case-specific content (admitted evidence, notes, precedents, the
    question).
 4. The Inspector plans and delegates to the Tracker and the Analyst. Each delegated mission runs
    in its own short context and returns compact results.
@@ -301,11 +308,29 @@ run is capped.
 
 ## 12. Teams, policy, tool toggles
 
+### Accounts
+
+Two account sources, enabled by deployment config: `oidc`, `local`, or both. The product must work
+for a company without an IdP.
+
+- OIDC is unchanged from P0.
+- Local accounts are created in the app by a platform admin. The first platform admin is created
+  with a CLI command (`alert-sleuth create-admin`) that reads the password from the terminal,
+  never from an argument, environment variable or file.
+- Passwords are hashed with argon2id. Minimum length 12; no composition rules.
+- A new account gets a one-time link to set its password; nobody types another person's password.
+- Login failures are throttled per account and per source address, and audited. An unknown user
+  and a wrong password take the same time and return the same error.
+- Both sources produce the same session; everything after login is identical.
+- Local users get their team memberships assigned in the app, since they have no IdP groups.
+- `dev-auth` stays a debug-only feature, never in release.
+
 ### Teams
 
 - The IdP group that grants platform admin is set in deployment config (GitOps), so no one can
   lock the platform out from the UI.
-- Teams and the mapping IdP group → (team, role) are managed in the app, with audit.
+- Teams, the mapping IdP group → (team, role), and local users' memberships are managed in the
+  app, with audit.
 - Roles per team: `viewer`, `operator`, `team_admin`. `platform_admin` is global.
 - Memberships are frozen into the session at login; this is documented.
 
@@ -367,12 +392,10 @@ teams.
   `budget_exhausted`. "Continue with +X" is a new allocation, audited.
 - The usage ledger records, per step: role, model, input, output and cached tokens, cost.
 
-### Token economy and loop protection
+### Loop protection
 
-- Stable prompt prefix (section 4), append-only history, so provider and LiteLLM prefix caching
-  apply.
-- Tool-result cache keyed by (source, tool, normalised arguments, time bucket), short TTL. A
-  repeated call is served from the cache and the Inspector is told it was already done.
+- A repeated tool call is served from the source-data cache (section 14) and the Inspector is told
+  it was already done.
 - A configured number of steps without new evidence or lead forces either `ask_investigator` or a
   conclusion.
 - Timeout per tool call. A failing source is a visible step and appears in the conclusion's
@@ -389,7 +412,51 @@ teams.
 - A question asked during an unattended run waits in `waiting_for_input` until someone answers.
 - Results appear in History with a badge.
 
-## 14. i18n
+## 14. Caching
+
+Economy is a requirement. Two caches, with different rules.
+
+### Prompt cache (tokens)
+
+Providers and LiteLLM cache a prompt by its exact prefix. One changed byte early in the prompt
+makes every token after it full price. The rules that keep the prefix stable:
+
+- Fixed order, most stable first: role instructions, tool definitions, environment map, confirmed
+  casebook entries, then case content, then the conversation.
+- Deterministic serialisation: tools sorted by name, JSON with a stable key order, no generated IDs.
+- Nothing volatile in the prefix: the current time, run ID and budget left go in the latest
+  message, never in the instructions.
+- Snapshot at run start: the toolset, environment map and casebook entries used by a run are
+  frozen for its whole duration. Changes made meanwhile apply to the next run.
+- Append-only history: earlier turns are never edited or summarised during a run. Compaction
+  happens only at a delegation boundary, where a specialist starts a fresh, short context of its
+  own.
+- Explicit cache breakpoints after the stable prefix where the provider supports them.
+- The usage ledger records cached tokens per step; Platform → Quality shows the hit rate per role
+  and playbook.
+- A test asserts that two turns of a run, and two runs of the same role, team and playbook,
+  produce a byte-identical prefix.
+
+### Source-data cache (MCP results)
+
+- Only results of read tools are cached, after redaction, size-capped. Secrets never enter it.
+- Key: source, tool, normalised arguments, time window. A relative window ("last 15 minutes") is
+  turned into absolute bucketed bounds first, so equal questions share a key.
+- TTL by kind of data:
+  - a window that ended more than a settling delay ago is immutable: long TTL (hours);
+  - a window that includes now: short TTL (one to five minutes);
+  - listings (services, indices, dashboards, alert rules): medium TTL (around an hour).
+  - Defaults are per source, adjustable by the platform admin.
+- A cache hit never bypasses access control: the effective toolset is checked before the cache
+  is read, so a result fetched for one team is served to another only if that team may call the
+  same tool on the same source.
+- Lab outputs (log templates of a result) are cached by content hash, so the same logs are never
+  templated twice.
+- Storage: an `UNLOGGED` Postgres table, shared by all replicas, purged by a periodic job. It adds
+  no component to deploy. Valkey (the open-source Redis fork) becomes a deployment option only if
+  measured load shows Postgres is the bottleneck.
+
+## 15. i18n
 
 - English default, French at start.
 - Typed dictionaries `en.ts` and `fr.ts`; the typecheck fails on a missing key.
@@ -402,14 +469,14 @@ teams.
   Gothic), `<html lang>` set; truncation by character, never by byte; CJK strings in Rust and UI
   tests.
 
-## 15. Navigation
+## 16. Navigation
 
 - Everyone: Ask, Investigations (playbooks), History (cases and reports), Tools (portal).
 - Platform section, admins only: Audit log, Connections, MCP tools, Playbooks, Teams, Casebook,
   Proposals, Quality (usefulness rate and cost per playbook, role and model).
 - The navigation reorganisation ships with the first P1 screen.
 
-## 16. Security summary
+## 17. Security summary
 
 Each item names the vulnerability class and the test that guards it; each goes into SECURITY.md
 when it lands.
@@ -424,8 +491,11 @@ when it lands.
 | Hostile upload | Size cap, sniffed type, served as attachment | Oversized and SVG uploads |
 | Hallucinated evidence | Citation check | Citations to missing, unadmitted or other-case evidence are rejected |
 | Cost exhaustion | Per-run and per-team budgets | A run stops at its budget with a partial conclusion |
+| Credential stuffing, brute force | Login throttling; argon2id; same response for unknown user and wrong password | Throttling after repeated failures; stored hash is argon2id; both failure cases return the same error |
+| Cross-team data leak through the cache | Toolset checked before the cache is read | A team without the tool gets no cached result fetched by another team |
+| Secret exposure through the cache | Only redacted results are cached | A result containing a token is cached redacted |
 
-## 17. Sub-projects and order
+## 18. Sub-projects and order
 
 Each gets its own plan and its own commits.
 
@@ -434,8 +504,8 @@ Each gets its own plan and its own commits.
    scheduled, `store::ping`, audit endpoint moved out of `lib.rs`, typed audit actions, role
    freeze documented, ADRs for raw SQL and for sessions and `dev-auth`, request tracing and a
    configurable LLM timeout, `llm.test` usage and audit in one transaction.
-1. Teams and team-aware policy, MCP tool toggles.
-2. Cases and the agent loop: roles, lab, evidence, leads, confidence, citations, execution,
+1. Local accounts, teams and team-aware policy, MCP tool toggles.
+2. Cases and the agent loop: roles, the `forensics` crate, prompt and source-data caches, evidence, leads, confidence, citations, execution,
    streaming, budgets, Ask and the first playbooks, navigation.
 3. Clarification.
 4. Discovery job building the environment map.
@@ -443,10 +513,11 @@ Each gets its own plan and its own commits.
 6. Superintendent and proposals.
 7. Scheduled runs.
 
-## 18. Testing
+## 19. Testing
 
-- `domain`: unit tests for every pure function (policy table, effective toolset, confidence,
-  citations, lab algorithms on fixed data, redaction, fingerprints, budgets), including CJK input.
+- `domain` and `forensics`: unit tests for every pure function (policy table, effective toolset,
+  confidence, citations, lab algorithms on fixed data, redaction, fingerprints, budgets, cache keys
+  and TTLs, prompt-prefix stability), including CJK input.
 - `store`: tests against the shared test database (`alert_sleuth_test`).
 - `server`: HTTP tests as in P0, with an LLM stub returning scripted tool calls and an MCP stub,
   so the loop, the toolset recheck, pausing, resuming after a lost lease and budget exhaustion are
