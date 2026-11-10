@@ -694,3 +694,146 @@ async fn set_password_clears_failures_and_sessions() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+fn login_request(username: &str, password: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/auth/local/login")
+        .header("content-type", "application/json")
+        .header(
+            "x-forwarded-for",
+            format!("10.{}.{}.{}", rand_byte(), rand_byte(), rand_byte()),
+        )
+        .body(Body::from(
+            json!({ "username": username, "password": password }).to_string(),
+        ))
+        .expect("request")
+}
+
+#[tokio::test]
+async fn reset_link_kills_the_old_password() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    // A platform admin account, so a working password gives 204 and a dead one is told apart.
+    let username = unique("a");
+    let mut conn = state.pool.acquire().await.expect("conn");
+    let (user, token) = local_accounts::create(&mut conn, &username, "N", None, true)
+        .await
+        .expect("create");
+    drop(conn);
+    let id = user.id.0;
+    assert_eq!(set_password(&state, &token).await, StatusCode::NO_CONTENT);
+    let (status, _) = send(&state, login_request(&username, "correct horse battery")).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "password works before the reset"
+    );
+
+    send(
+        &state,
+        call(
+            "POST",
+            &format!("/api/accounts/{id}/reset-link"),
+            &admin,
+            None,
+        ),
+    )
+    .await;
+
+    let (status, body) = send(&state, login_request(&username, "correct horse battery")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, json!({ "error": "invalid_credentials" }));
+}
+
+#[tokio::test]
+async fn removing_a_group_mapping_revokes_the_team_sessions() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    let member = session(&state, &member_of(team, TeamRole::Viewer)).await;
+    let path = format!("/api/teams/{team}/groups");
+    let group = |name: &str| json!({ "group": name, "role": "viewer" });
+
+    let (status, _) = send(
+        &state,
+        call("PUT", &path, &admin, Some(json!([group("a"), group("b")]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &member.cookie))
+            .await
+            .0,
+        StatusCode::OK,
+        "adding mappings keeps sessions"
+    );
+
+    let (status, _) = send(
+        &state,
+        call("PUT", &path, &admin, Some(json!([group("a")]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &member.cookie))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn team_admin_cannot_write_other_team_members_or_groups() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let (a, b) = (
+        new_team(&state, &admin).await,
+        new_team(&state, &admin).await,
+    );
+    let other = session(&state, &member_of(b, TeamRole::Viewer)).await;
+    let other_id = user_id(&state, &other.subject).await;
+    let (status, _) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("/api/teams/{b}/members"),
+            &admin,
+            Some(json!([{ "user_id": other_id, "role": "viewer" }])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    send(
+        &state,
+        call(
+            "PUT",
+            &format!("/api/teams/{b}/groups"),
+            &admin,
+            Some(json!([{ "group": "g", "role": "viewer" }])),
+        ),
+    )
+    .await;
+
+    let team_admin = session(&state, &member_of(a, TeamRole::TeamAdmin)).await;
+    for (path, body) in [
+        (format!("/api/teams/{b}/members"), json!([])),
+        (format!("/api/teams/{b}/groups"), json!([])),
+    ] {
+        let (status, _) = send(&state, call("PUT", &path, &team_admin, Some(body))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    let mut conn = state.pool.acquire().await.expect("conn");
+    assert_eq!(
+        teams::members(&mut conn, b).await.expect("members").len(),
+        1
+    );
+    assert_eq!(teams::groups(&mut conn, b).await.expect("groups").len(), 1);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &other.cookie))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}

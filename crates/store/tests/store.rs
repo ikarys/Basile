@@ -562,6 +562,28 @@ async fn relisted_tool_keeps_review() {
 }
 
 #[tokio::test]
+async fn reclassified_tool_loses_its_review() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let source = format!("src-{}", Uuid::new_v4().simple());
+    let read = ("x".to_string(), ToolCategory::Read);
+    tool_policy::sync_catalog(&mut conn, &source, std::slice::from_ref(&read))
+        .await
+        .unwrap();
+    tool_policy::set_tool(&mut conn, &source, "x", None, true)
+        .await
+        .unwrap();
+
+    let write = ("x".to_string(), ToolCategory::Write);
+    let rows = tool_policy::sync_catalog(&mut conn, &source, std::slice::from_ref(&write))
+        .await
+        .unwrap();
+
+    assert!(!rows[0].reviewed);
+    assert_eq!(rows[0].hint_category, ToolCategory::Write);
+}
+
+#[tokio::test]
 async fn ceiling_and_team_layers_are_distinct() {
     let pool = pool().await;
     let mut conn = pool.acquire().await.unwrap();

@@ -95,11 +95,16 @@ async fn local_login_happy_path() {
 }
 
 #[tokio::test]
-async fn login_without_access_is_forbidden() {
+async fn login_without_access_looks_like_a_bad_password() {
     let state = local_state(None).await;
     let username = account(&state, false).await;
-    let response = request(state, login_request(&username, PASSWORD, None)).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let ip = random_ip();
+    let valid = request(state.clone(), login_request(&username, PASSWORD, Some(&ip))).await;
+    let wrong = request(state, login_request(&username, "not the password", None)).await;
+
+    assert_eq!(valid.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_text(valid).await, body_text(wrong).await);
 }
 
 #[tokio::test]

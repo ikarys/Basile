@@ -196,7 +196,10 @@ async fn login(
         },
     )
     .await?;
-    let jar = session.ok_or(ApiError::Forbidden)?;
+    // No access looks like a bad password: a distinct status would confirm the password is valid.
+    // The failure counters were already cleared above: the guess is over, and counting it would
+    // only lock out the legitimate owner of a roleless account.
+    let jar = session.ok_or(ApiError::InvalidCredentials)?;
     Ok((jar, StatusCode::NO_CONTENT).into_response())
 }
 

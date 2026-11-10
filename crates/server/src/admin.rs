@@ -214,7 +214,8 @@ async fn get_groups(
     Ok(Json(entries))
 }
 
-/// Mapping changes apply at the next login of the affected users (see the role-freeze ADR).
+/// Added or re-roled mappings apply at the next login of the affected users (see the role-freeze
+/// ADR). Removing a group removes access, so the team's sessions are revoked, as for member removal.
 async fn put_groups(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -236,7 +237,14 @@ async fn put_groups(
         .collect::<ApiResult<Vec<_>>>()?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     require_team(&mut tx, id).await?;
+    let before = teams::groups(&mut tx, id).await?;
     teams::set_groups(&mut tx, id, &groups).await?;
+    if before
+        .iter()
+        .any(|(old, _)| !groups.iter().any(|(new, _)| new == old))
+    {
+        sessions::delete_for_team(&mut tx, id).await?;
+    }
     audit_ok(
         &mut tx,
         &user,
@@ -415,8 +423,9 @@ struct ResetLink {
     set_password_url: String,
 }
 
-/// Issue a new set-password link. The account's sessions are revoked at once, so whoever held
-/// the account before the reset (possibly an attacker) is signed out.
+/// Issue a new set-password link. The password is cleared and the sessions are revoked in the
+/// same transaction, so whoever held the account before the reset (possibly an attacker) is
+/// signed out and cannot sign back in.
 async fn reset_link(
     State(state): State<AppState>,
     user: CurrentUser,
