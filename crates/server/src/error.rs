@@ -53,3 +53,23 @@ impl From<StoreError> for ApiError {
 
 /// Result type for API handlers.
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn internal_body_hides_the_cause() {
+        let response = ApiError::Internal(anyhow::anyhow!("connection refused at 10.0.0.5:5432"))
+            .into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        assert_eq!(&body[..], br#"{"error":"internal"}"#);
+    }
+}

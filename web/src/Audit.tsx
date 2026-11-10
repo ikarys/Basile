@@ -17,6 +17,8 @@ function actionLabel(t: Messages, action: string, outcome: string): string {
   if (action === "auth.login" && outcome === "ok") return t.audit.signedIn;
   if (action === "auth.login" && outcome === "denied") return t.audit.signInRefused;
   if (action === "auth.logout") return t.audit.signedOut;
+  if (action === "access.denied") return t.audit.accessDenied;
+  if (action === "llm.test") return t.audit.modelTest;
   return action;
 }
 

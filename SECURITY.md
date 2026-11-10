@@ -69,6 +69,6 @@ Paths are relative to the repository root; `file::name` is a test function in th
 | An operator cannot test the LLM and nothing is recorded | `crates/server/tests/connections.rs::operator_cannot_test_llm_and_no_usage_is_written` |
 | Every authorization denial is audited | `crates/server/tests/api.rs::viewer_denied_audit_is_recorded` |
 | Request traces never contain the query string | `crates/server/src/lib.rs::trace_span_omits_query` |
-| API errors return a stable code, no internal detail | `crates/server/tests/http.rs::forbidden_body_is_a_code` |
-| Roles are frozen at login until the session expires | by design (ADR 0004) |
+| API errors return a stable code, no internal detail | `crates/server/tests/http.rs::forbidden_body_is_a_code`, `crates/server/src/error.rs::internal_body_hides_the_cause` |
+| Roles are frozen at login until the session expires | **untested**: by design, see [ADR 0004](docs/adr/0004-server-side-sessions-and-dev-auth.md) |
 | The locale preference accepts only en and fr | `crates/server/tests/http.rs::locale_round_trip` |

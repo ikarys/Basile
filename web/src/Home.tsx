@@ -206,7 +206,7 @@ export default function Home({ me }: { me: Me }) {
     },
   ];
 
-  const firstName = me.name.split(" ")[0] || t.home.greetingFallback;
+  const firstName = me.name.split(" ")[0];
   const hour = new Date().getHours();
   const greeting =
     hour < 12
@@ -244,7 +244,7 @@ export default function Home({ me }: { me: Me }) {
   return (
     <div>
       <p className="text-sm text-drift">
-        {greeting}, {firstName}
+        {firstName ? `${greeting}, ${firstName}` : greeting}
       </p>
 
       <section

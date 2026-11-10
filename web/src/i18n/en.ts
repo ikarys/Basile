@@ -47,7 +47,6 @@ export const en = {
     goodMorning: "Good morning",
     goodAfternoon: "Good afternoon",
     goodEvening: "Good evening",
-    greetingFallback: "there",
     checkingTools: "Checking your tools…",
     noToolsConnected: "No tools are connected yet",
     toolsNeedAttention: (downCount: number, total: number) => {
@@ -81,6 +80,8 @@ export const en = {
     signedIn: "Signed in",
     signInRefused: "Sign-in refused",
     signedOut: "Signed out",
+    accessDenied: "Access denied",
+    modelTest: "Model test",
     allowed: "Allowed",
     refused: "Refused",
     failed: "Failed",
