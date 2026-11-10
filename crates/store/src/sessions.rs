@@ -80,3 +80,26 @@ pub async fn purge_expired(conn: &mut PgConnection) -> Result<u64> {
     )
     .await
 }
+
+/// Revoke every session of a user.
+pub async fn delete_for_user(conn: &mut PgConnection, user_id: Uuid) -> Result<()> {
+    raw_execute(
+        conn,
+        "DELETE FROM session WHERE user_id = $1",
+        vec![SqlValue::Uuid(user_id)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Revoke every session whose frozen access names the team, however the membership was granted.
+pub async fn delete_for_team(conn: &mut PgConnection, team_id: Uuid) -> Result<()> {
+    raw_execute(
+        conn,
+        "DELETE FROM session WHERE access -> 'memberships' \
+         @> jsonb_build_array(jsonb_build_object('team_id', $1::text))",
+        vec![SqlValue::Text(team_id.to_string())],
+    )
+    .await?;
+    Ok(())
+}

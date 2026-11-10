@@ -168,6 +168,44 @@ async fn every_api_route_requires_a_session() {
         ("/api/audit", get("/api/audit")),
         ("/api/connections", get("/api/connections")),
         ("/api/usage", get("/api/usage")),
+        ("/api/teams", get("/api/teams")),
+        ("/api/accounts", get("/api/accounts")),
+        ("/api/teams/x/groups", get("/api/teams/x/groups")),
+        ("/api/teams/x/members", get("/api/teams/x/members")),
+        (
+            "/api/teams (POST)",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/teams")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{"name":"t"}"#))
+                .expect("build request"),
+        ),
+        (
+            "/api/teams/x (DELETE)",
+            axum::http::Request::builder()
+                .method("DELETE")
+                .uri("/api/teams/x")
+                .body(axum::body::Body::empty())
+                .expect("build request"),
+        ),
+        (
+            "/api/accounts (POST)",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/accounts")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{}"))
+                .expect("build request"),
+        ),
+        (
+            "/api/accounts/x/reset-link",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/accounts/x/reset-link")
+                .body(axum::body::Body::empty())
+                .expect("build request"),
+        ),
         (
             "/api/connections/llm-test",
             axum::http::Request::builder()

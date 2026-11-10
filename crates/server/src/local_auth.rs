@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use alert_sleuth_domain::password::{self, PasswordError};
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::{Error as StoreError, PgPool, local_accounts, users};
+use alert_sleuth_store::{Error as StoreError, PgPool, local_accounts, sessions, users};
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axum::Extension;
 use axum::Router;
@@ -254,6 +254,13 @@ async fn set_password(
     let user = users::get(&mut tx, user_id)
         .await?
         .ok_or(ApiError::BadRequest("invalid_token"))?;
+    // A new password lifts the lockout that prompted the reset, and ends every session opened
+    // with the old credentials.
+    if let Some(username) = local_accounts::username(&mut tx, user_id).await? {
+        local_accounts::clear_failures(&mut tx, &format!("user:{}", username.to_lowercase()))
+            .await?;
+    }
+    sessions::delete_for_user(&mut tx, user_id).await?;
     audit::record(
         &mut tx,
         NewAuditEvent {

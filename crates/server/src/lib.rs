@@ -1,5 +1,6 @@
 //! alert-sleuth HTTP server: auth, API and portal.
 
+mod admin;
 pub mod ai;
 mod audit_api;
 pub mod auth;
@@ -59,7 +60,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/audit", get(audit_api::audit_handler))
         .route("/api/connections", get(connections::status))
         .route("/api/connections/llm-test", post(connections::llm_test))
-        .route("/api/usage", get(connections::usage));
+        .route("/api/usage", get(connections::usage))
+        .merge(admin::routes());
 
     if let Some(dir) = web_dir {
         let dir = std::path::PathBuf::from(dir);

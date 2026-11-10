@@ -24,6 +24,11 @@ pub enum AuditAction {
     LlmTest,
     LocalAccountCreate,
     PasswordSet,
+    TeamCreate,
+    TeamDelete,
+    TeamGroupsSet,
+    TeamMembersSet,
+    AccountResetLink,
 }
 
 impl AuditAction {
@@ -36,6 +41,11 @@ impl AuditAction {
             Self::LlmTest => "llm.test",
             Self::LocalAccountCreate => "account.create",
             Self::PasswordSet => "account.password_set",
+            Self::TeamCreate => "team.create",
+            Self::TeamDelete => "team.delete",
+            Self::TeamGroupsSet => "team.groups_set",
+            Self::TeamMembersSet => "team.members_set",
+            Self::AccountResetLink => "account.reset_link",
         }
     }
 }

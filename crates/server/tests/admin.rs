@@ -1,0 +1,696 @@
+mod common;
+
+use alert_sleuth_domain::{Access, Membership, TeamRole};
+use alert_sleuth_server::AppState;
+use alert_sleuth_store::{local_accounts, teams};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use common::*;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const HOUR: chrono::Duration = chrono::Duration::hours(1);
+
+struct Session {
+    subject: String,
+    cookie: String,
+    csrf: String,
+}
+
+async fn session(state: &AppState, access: &Access) -> Session {
+    let (subject, cookie, csrf) = login_with(state, access, HOUR).await;
+    Session {
+        subject,
+        cookie,
+        csrf,
+    }
+}
+
+async fn admin(state: &AppState) -> Session {
+    session(
+        state,
+        &Access {
+            platform_admin: true,
+            memberships: vec![],
+        },
+    )
+    .await
+}
+
+fn member_of(team_id: Uuid, role: TeamRole) -> Access {
+    Access {
+        platform_admin: false,
+        memberships: vec![Membership { team_id, role }],
+    }
+}
+
+fn call(method: &str, path: &str, s: &Session, body: Option<Value>) -> Request<Body> {
+    json_request(method, path, &s.cookie, Some(&s.csrf), body)
+}
+
+fn json_request(
+    method: &str,
+    path: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    body: Option<Value>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("cookie", cookie)
+        .header("content-type", "application/json");
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+    builder
+        .body(Body::from(body.unwrap_or(Value::Null).to_string()))
+        .expect("request")
+}
+
+async fn send(state: &AppState, req: Request<Body>) -> (StatusCode, Value) {
+    let response = request(state.clone(), req).await;
+    let status = response.status();
+    let text = body_text(response).await;
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+fn unique(prefix: &str) -> String {
+    format!("{prefix}{}", Uuid::new_v4().simple())
+}
+
+async fn new_team(state: &AppState, admin: &Session) -> Uuid {
+    let (status, body) = send(
+        state,
+        call(
+            "POST",
+            "/api/teams",
+            admin,
+            Some(json!({ "name": unique("t") })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    body["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+async fn user_id(state: &AppState, subject: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM app_user WHERE subject = $1")
+        .bind(subject)
+        .fetch_one(&state.pool)
+        .await
+        .expect("user")
+}
+
+async fn audit_count(state: &AppState, actor: &str, action: &str, outcome: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM audit_event WHERE actor = $1 AND action = $2 AND outcome::text = $3",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(outcome)
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit count")
+}
+
+async fn local_state() -> AppState {
+    state_with(
+        |config| {
+            config.auth_sources.local = true;
+            config.client_ip_header = Some("x-forwarded-for".to_string());
+        },
+        |_| {},
+    )
+    .await
+}
+
+fn token_of(url: &str) -> String {
+    url.split_once("/set-password#token=")
+        .expect("link shape")
+        .1
+        .to_string()
+}
+
+async fn set_password(state: &AppState, token: &str) -> StatusCode {
+    let ip = format!("10.{}.{}.{}", rand_byte(), rand_byte(), rand_byte());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/local/set-password")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", ip)
+        .body(Body::from(
+            json!({ "token": token, "password": "correct horse battery" }).to_string(),
+        ))
+        .expect("request");
+    send(state, req).await.0
+}
+
+fn rand_byte() -> u8 {
+    Uuid::new_v4().as_bytes()[0]
+}
+
+#[tokio::test]
+async fn teams_crud_as_platform_admin() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    let path = format!("/api/teams/{team}");
+
+    let (_, list) = send(&state, get_with_cookie("/api/teams", &admin.cookie)).await;
+    assert!(
+        list.as_array()
+            .expect("array")
+            .iter()
+            .any(|t| t["id"] == team.to_string())
+    );
+
+    let groups = json!([{ "group": "sre", "role": "operator" }]);
+    let (status, _) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("{path}/groups"),
+            &admin,
+            Some(groups.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, got) = send(
+        &state,
+        get_with_cookie(&format!("{path}/groups"), &admin.cookie),
+    )
+    .await;
+    assert_eq!(got, groups);
+
+    let member = user_id(&state, &session(&state, &Access::default()).await.subject).await;
+    let members = json!([{ "user_id": member, "role": "viewer" }]);
+    let (status, _) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("{path}/members"),
+            &admin,
+            Some(members.clone()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, got) = send(
+        &state,
+        get_with_cookie(&format!("{path}/members"), &admin.cookie),
+    )
+    .await;
+    assert_eq!(got, members);
+
+    let (status, _) = send(&state, call("DELETE", &path, &admin, None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(
+        &state,
+        get_with_cookie(&format!("{path}/members"), &admin.cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for action in [
+        "team.create",
+        "team.groups_set",
+        "team.members_set",
+        "team.delete",
+    ] {
+        assert!(
+            audit_count(&state, &admin.subject, action, "ok").await >= 1,
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_list_is_scoped_for_non_admins() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let (mine, other) = (
+        new_team(&state, &admin).await,
+        new_team(&state, &admin).await,
+    );
+    let viewer = session(&state, &member_of(mine, TeamRole::Viewer)).await;
+    let (status, list) = send(&state, get_with_cookie("/api/teams", &viewer.cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = list
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|t| t["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, vec![mine.to_string()]);
+    assert!(!ids.contains(&other.to_string().as_str()));
+}
+
+#[tokio::test]
+async fn operator_cannot_create_team() {
+    let state = state().await;
+    let operator = session(&state, &member_of(Uuid::new_v4(), TeamRole::Operator)).await;
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/teams",
+            &operator,
+            Some(json!({ "name": unique("x") })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, json!({ "error": "forbidden" }));
+    assert_eq!(
+        audit_count(&state, &operator.subject, "access.denied", "denied").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn team_admin_cannot_touch_other_team() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let (a, b) = (
+        new_team(&state, &admin).await,
+        new_team(&state, &admin).await,
+    );
+    let team_admin = session(&state, &member_of(a, TeamRole::TeamAdmin)).await;
+    for path in [
+        format!("/api/teams/{b}/members"),
+        format!("/api/teams/{b}/groups"),
+        format!("/api/teams/{a}/members"),
+    ] {
+        let (status, _) = send(&state, get_with_cookie(&path, &team_admin.cookie)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let (status, _) = send(
+        &state,
+        call("DELETE", &format!("/api/teams/{b}"), &team_admin, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(audit_count(&state, &team_admin.subject, "access.denied", "denied").await >= 1);
+    let mut conn = state.pool.acquire().await.expect("conn");
+    assert!(
+        teams::list(&mut conn)
+            .await
+            .expect("list")
+            .iter()
+            .any(|t| t.id.0 == b)
+    );
+}
+
+#[tokio::test]
+async fn platform_routes_refuse_non_admins_and_missing_csrf() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    let user = session(&state, &member_of(team, TeamRole::TeamAdmin)).await;
+    let id = Uuid::new_v4();
+    let routes: Vec<(&str, String, Value)> = vec![
+        ("POST", "/api/teams".into(), json!({ "name": "x" })),
+        ("DELETE", format!("/api/teams/{team}"), Value::Null),
+        ("PUT", format!("/api/teams/{team}/groups"), json!([])),
+        ("PUT", format!("/api/teams/{team}/members"), json!([])),
+        (
+            "POST",
+            "/api/accounts".into(),
+            json!({ "username": "abcd", "name": "N", "email": null }),
+        ),
+        (
+            "POST",
+            format!("/api/accounts/{id}/reset-link"),
+            Value::Null,
+        ),
+    ];
+    for (method, path, body) in &routes {
+        let (status, _) = send(&state, call(method, path, &user, Some(body.clone()))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} non-admin");
+        let no_csrf = json_request(method, path, &admin.cookie, None, Some(body.clone()));
+        assert_eq!(
+            send(&state, no_csrf).await.0,
+            StatusCode::FORBIDDEN,
+            "{method} {path} csrf"
+        );
+        let bad_csrf = json_request(
+            method,
+            path,
+            &admin.cookie,
+            Some("wrong"),
+            Some(body.clone()),
+        );
+        assert_eq!(
+            send(&state, bad_csrf).await.0,
+            StatusCode::FORBIDDEN,
+            "{method} {path} bad csrf"
+        );
+    }
+    for path in [
+        "/api/accounts".to_string(),
+        format!("/api/teams/{team}/members"),
+    ] {
+        let (status, _) = send(&state, get_with_cookie(&path, &user.cookie)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let mut conn = state.pool.acquire().await.expect("conn");
+    assert!(
+        teams::list(&mut conn)
+            .await
+            .expect("list")
+            .iter()
+            .any(|t| t.id.0 == team),
+        "team survived"
+    );
+}
+
+#[tokio::test]
+async fn create_account_returns_link_once() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let username = unique("u");
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/accounts",
+            &admin,
+            Some(json!({ "username": username, "name": "New User", "email": null })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let url = body["set_password_url"].as_str().expect("url");
+    assert!(
+        url.starts_with("http://localhost/set-password#token="),
+        "{url}"
+    );
+    let token = token_of(url);
+
+    let response = request(
+        state.clone(),
+        get_with_cookie("/api/accounts", &admin.cookie),
+    )
+    .await;
+    let text = body_text(response).await;
+    assert!(text.contains(&username));
+    assert!(!text.contains(&token));
+
+    let audit_rows: Vec<String> = sqlx::query_scalar(
+        "SELECT target || details::text FROM audit_event WHERE actor = $1 AND action = 'account.create'",
+    )
+    .bind(&admin.subject)
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit");
+    assert_eq!(audit_rows.len(), 1);
+    assert!(!audit_rows[0].contains(&token));
+
+    assert_eq!(set_password(&state, &token).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        set_password(&state, &token).await,
+        StatusCode::BAD_REQUEST,
+        "link is single use"
+    );
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    for username in [
+        "a",
+        "UPPER",
+        "has space",
+        "semi;colon",
+        &"a".repeat(65),
+        "wé",
+    ] {
+        let (status, body) = send(
+            &state,
+            call(
+                "POST",
+                "/api/accounts",
+                &admin,
+                Some(json!({ "username": username, "name": "N", "email": null })),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{username}");
+        assert_eq!(body, json!({ "error": "invalid_input" }));
+    }
+    for name in ["", "   ", &"n".repeat(81), "bad\nname"] {
+        let (status, _) = send(
+            &state,
+            call("POST", "/api/teams", &admin, Some(json!({ "name": name }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+    }
+    let team = new_team(&state, &admin).await;
+    let (status, body) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("/api/teams/{team}/groups"),
+            &admin,
+            Some(json!([{ "group": "g", "role": "root" }])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({ "error": "invalid_input" }));
+    let (status, _) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("/api/teams/{team}/members"),
+            &admin,
+            Some(json!([{ "user_id": Uuid::new_v4(), "role": "viewer" }])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown user");
+}
+
+#[tokio::test]
+async fn duplicates_are_conflicts_with_a_stable_code() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let username = unique("d");
+    let body = json!({ "username": username, "name": "N", "email": null });
+    assert_eq!(
+        send(
+            &state,
+            call("POST", "/api/accounts", &admin, Some(body.clone()))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (status, err) = send(&state, call("POST", "/api/accounts", &admin, Some(body))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(err, json!({ "error": "already_exists" }));
+
+    let name = unique("t");
+    let team = json!({ "name": name });
+    assert_eq!(
+        send(
+            &state,
+            call("POST", "/api/teams", &admin, Some(team.clone()))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let (status, err) = send(&state, call("POST", "/api/teams", &admin, Some(team))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(err, json!({ "error": "already_exists" }));
+}
+
+#[tokio::test]
+async fn removed_member_loses_the_session() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    let member = session(&state, &member_of(team, TeamRole::Viewer)).await;
+    let id = user_id(&state, &member.subject).await;
+    let path = format!("/api/teams/{team}/members");
+    send(
+        &state,
+        call(
+            "PUT",
+            &path,
+            &admin,
+            Some(json!([{ "user_id": id, "role": "viewer" }])),
+        ),
+    )
+    .await;
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &member.cookie))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (status, _) = send(&state, call("PUT", &path, &admin, Some(json!([])))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &member.cookie))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_team_revokes_its_sessions() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    let other = new_team(&state, &admin).await;
+    let member = session(&state, &member_of(team, TeamRole::Viewer)).await;
+    let bystander = session(&state, &member_of(other, TeamRole::Viewer)).await;
+
+    let (status, _) = send(
+        &state,
+        call("DELETE", &format!("/api/teams/{team}"), &admin, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &member.cookie))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &bystander.cookie))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &admin.cookie))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+async fn account(state: &AppState, admin: &Session) -> (String, Uuid, String) {
+    let username = unique("a");
+    let (_, body) = send(
+        state,
+        call(
+            "POST",
+            "/api/accounts",
+            admin,
+            Some(json!({ "username": username, "name": "N", "email": null })),
+        ),
+    )
+    .await;
+    let id = body["id"].as_str().expect("id").parse().expect("uuid");
+    (
+        username,
+        id,
+        token_of(body["set_password_url"].as_str().expect("url")),
+    )
+}
+
+/// Session for an existing account's user, as a login would create it.
+async fn session_for(state: &AppState, user_id: Uuid) -> String {
+    let mut conn = state.pool.acquire().await.expect("conn");
+    let (token, _) =
+        alert_sleuth_store::sessions::create(&mut conn, user_id, &Access::default(), HOUR)
+            .await
+            .expect("session");
+    format!("as_session={token}")
+}
+
+#[tokio::test]
+async fn reset_link_revokes_sessions_and_hides_the_token() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (username, id, first) = account(&state, &admin).await;
+    let old = session_for(&state, id).await;
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &old)).await.0,
+        StatusCode::FORBIDDEN,
+        "session is live"
+    );
+
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            &format!("/api/accounts/{id}/reset-link"),
+            &admin,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = token_of(body["set_password_url"].as_str().expect("url"));
+    assert_ne!(token, first);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &old)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        set_password(&state, &first).await,
+        StatusCode::BAD_REQUEST,
+        "old link is dead"
+    );
+
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT target || details::text FROM audit_event WHERE actor = $1 AND action = 'account.reset_link'",
+    )
+    .bind(&admin.subject)
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].contains(&username));
+    assert!(!rows[0].contains(&token));
+
+    let unknown = send(
+        &state,
+        call(
+            "POST",
+            &format!("/api/accounts/{}/reset-link", Uuid::new_v4()),
+            &admin,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn set_password_clears_failures_and_sessions() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (username, id, token) = account(&state, &admin).await;
+    let key = format!("user:{username}");
+    let mut conn = state.pool.acquire().await.expect("conn");
+    local_accounts::record_failure(&mut conn, &key)
+        .await
+        .expect("failure");
+    let old = session_for(&state, id).await;
+
+    assert_eq!(set_password(&state, &token).await, StatusCode::NO_CONTENT);
+    let left = local_accounts::recent_failures(
+        &mut conn,
+        &key,
+        chrono::Utc::now() - chrono::Duration::hours(1),
+    )
+    .await
+    .expect("count");
+    assert_eq!(left, 0);
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &old)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}

@@ -21,6 +21,15 @@ pub struct LocalUser {
     pub has_password: bool,
 }
 
+/// The username of a local account, or `None` when the user has no local credential.
+pub async fn username(conn: &mut PgConnection, user_id: Uuid) -> Result<Option<String>> {
+    sqlx::query_scalar("SELECT username FROM local_credential WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db)
+}
+
 /// Create a local account without a password. Returns the user and a
 /// single-use raw token that lets them set one; only its hash is stored.
 /// A taken username fails with [`Error::UniqueViolation`].

@@ -1,0 +1,445 @@
+//! Platform administration: teams, IdP group mappings, team members and local accounts.
+//!
+//! Every route needs `ManagePlatform` except the team list. Reading and writing a team's members
+//! or groups is deliberately platform-only: a team admin of A has no route to B, nor to A's roster.
+
+use alert_sleuth_domain::TeamRole;
+use alert_sleuth_domain::policy::{Action, Scope};
+use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use alert_sleuth_store::{
+    Error as StoreError, PgConnection, local_accounts, sessions, teams, users,
+};
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Json;
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::CurrentUser;
+use crate::error::{ApiError, ApiResult};
+
+const MAX_TEAM_NAME_CHARS: usize = 80;
+const MAX_GROUP_CHARS: usize = 255;
+const MAX_ENTRIES: usize = 1000;
+const MAX_DISPLAY_NAME_CHARS: usize = 100;
+const MAX_EMAIL_CHARS: usize = 254;
+
+/// Admin routes.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/teams", get(list_teams).post(create_team))
+        .route("/api/teams/{id}", axum::routing::delete(delete_team))
+        .route("/api/teams/{id}/groups", get(get_groups).put(put_groups))
+        .route("/api/teams/{id}/members", get(get_members).put(put_members))
+        .route("/api/accounts", get(list_accounts).post(create_account))
+        .route("/api/accounts/{id}/reset-link", post(reset_link))
+}
+
+fn invalid() -> ApiError {
+    ApiError::BadRequest("invalid_input")
+}
+
+/// A trimmed, non-empty, control-free string within `max` characters.
+fn clean(raw: &str, max: usize) -> ApiResult<String> {
+    let value = raw.trim();
+    let ok = (1..=max).contains(&value.chars().count()) && !value.chars().any(char::is_control);
+    ok.then(|| value.to_string()).ok_or_else(invalid)
+}
+
+/// 2..=64 characters of `[a-z0-9._-]`; stricter than sign-in accepts, so new names stay unambiguous.
+fn valid_new_username(name: &str) -> bool {
+    (2..=64).contains(&name.len())
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+fn parse_role(raw: &str) -> ApiResult<TeamRole> {
+    TeamRole::parse(raw).ok_or_else(invalid)
+}
+
+async fn audit_ok(
+    conn: &mut PgConnection,
+    user: &CurrentUser,
+    action: AuditAction,
+    target: &str,
+    details: serde_json::Value,
+) -> ApiResult<()> {
+    audit::record(
+        conn,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action,
+            target,
+            outcome: Outcome::Ok,
+            details,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn require_platform(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
+    user.require(state, Action::ManagePlatform, Scope::Platform)
+        .await
+}
+
+async fn require_team(conn: &mut PgConnection, id: Uuid) -> ApiResult<()> {
+    teams::list(conn)
+        .await?
+        .iter()
+        .any(|team| team.id.0 == id)
+        .then_some(())
+        .ok_or(ApiError::NotFound)
+}
+
+#[derive(Serialize)]
+struct TeamView {
+    id: Uuid,
+    name: String,
+}
+
+/// Platform admins see every team; everyone else only the teams in their session.
+async fn list_teams(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<Vec<TeamView>>> {
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
+    let access = &user.principal.access;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let views = teams::list(&mut conn)
+        .await?
+        .into_iter()
+        .filter(|team| {
+            access.platform_admin || access.memberships.iter().any(|m| m.team_id == team.id.0)
+        })
+        .map(|team| TeamView {
+            id: team.id.0,
+            name: team.name.to_string(),
+        })
+        .collect();
+    Ok(Json(views))
+}
+
+#[derive(Deserialize)]
+struct NewTeam {
+    name: String,
+}
+
+async fn create_team(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<NewTeam>,
+) -> ApiResult<(StatusCode, Json<TeamView>)> {
+    require_platform(&state, &user).await?;
+    let name = clean(&body.name, MAX_TEAM_NAME_CHARS)?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let team = match teams::create(&mut tx, &name).await {
+        Ok(team) => team,
+        Err(StoreError::UniqueViolation { .. }) => {
+            return Err(ApiError::Conflict("already_exists"));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::TeamCreate,
+        &team.id.0.to_string(),
+        json!({ "name": name }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(TeamView {
+            id: team.id.0,
+            name,
+        }),
+    ))
+}
+
+/// Deleting a team also revokes the sessions that carry it: access is frozen at login, so
+/// without this a member would keep the team's access until the session expires.
+async fn delete_team(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    require_platform(&state, &user).await?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    require_team(&mut tx, id).await?;
+    sessions::delete_for_team(&mut tx, id).await?;
+    teams::delete(&mut tx, id).await?;
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::TeamDelete,
+        &id.to_string(),
+        json!({}),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, Deserialize)]
+struct GroupEntry {
+    group: String,
+    role: String,
+}
+
+async fn get_groups(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<GroupEntry>>> {
+    require_platform(&state, &user).await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    require_team(&mut conn, id).await?;
+    let entries = teams::groups(&mut conn, id)
+        .await?
+        .into_iter()
+        .map(|(group, role)| GroupEntry {
+            group,
+            role: role.as_str().to_string(),
+        })
+        .collect();
+    Ok(Json(entries))
+}
+
+/// Mapping changes apply at the next login of the affected users (see the role-freeze ADR).
+async fn put_groups(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Vec<GroupEntry>>,
+) -> ApiResult<StatusCode> {
+    require_platform(&state, &user).await?;
+    if body.len() > MAX_ENTRIES {
+        return Err(invalid());
+    }
+    let groups = body
+        .iter()
+        .map(|entry| {
+            Ok((
+                clean(&entry.group, MAX_GROUP_CHARS)?,
+                parse_role(&entry.role)?,
+            ))
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    require_team(&mut tx, id).await?;
+    teams::set_groups(&mut tx, id, &groups).await?;
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::TeamGroupsSet,
+        &id.to_string(),
+        json!({ "count": groups.len() }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, Deserialize)]
+struct MemberEntry {
+    user_id: Uuid,
+    role: String,
+}
+
+async fn get_members(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<MemberEntry>>> {
+    require_platform(&state, &user).await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    require_team(&mut conn, id).await?;
+    let entries = teams::members(&mut conn, id)
+        .await?
+        .into_iter()
+        .map(|(user_id, role)| MemberEntry {
+            user_id,
+            role: role.as_str().to_string(),
+        })
+        .collect();
+    Ok(Json(entries))
+}
+
+/// Replace the direct members. Users who drop out lose their sessions at once: removal is a loss
+/// of access, which must not linger in a frozen session. Role changes apply at next login.
+async fn put_members(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Vec<MemberEntry>>,
+) -> ApiResult<StatusCode> {
+    require_platform(&state, &user).await?;
+    if body.len() > MAX_ENTRIES {
+        return Err(invalid());
+    }
+    let members = body
+        .iter()
+        .map(|entry| Ok((entry.user_id, parse_role(&entry.role)?)))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    require_team(&mut tx, id).await?;
+    for (user_id, _) in &members {
+        users::get(&mut tx, *user_id).await?.ok_or_else(invalid)?;
+    }
+    let removed: Vec<Uuid> = teams::members(&mut tx, id)
+        .await?
+        .into_iter()
+        .map(|(user_id, _)| user_id)
+        .filter(|user_id| !members.iter().any(|(kept, _)| kept == user_id))
+        .collect();
+    teams::set_members(&mut tx, id, &members).await?;
+    for user_id in &removed {
+        sessions::delete_for_user(&mut tx, *user_id).await?;
+    }
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::TeamMembersSet,
+        &id.to_string(),
+        json!({ "count": members.len(), "removed": removed.len() }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+struct AccountView {
+    id: Uuid,
+    username: String,
+    name: String,
+    email: Option<String>,
+    platform_admin: bool,
+    has_password: bool,
+}
+
+async fn list_accounts(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<Vec<AccountView>>> {
+    require_platform(&state, &user).await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let views = local_accounts::list(&mut conn)
+        .await?
+        .into_iter()
+        .map(|account| AccountView {
+            id: account.user_id,
+            username: account.username,
+            name: account.name,
+            email: account.email,
+            platform_admin: account.platform_admin,
+            has_password: account.has_password,
+        })
+        .collect();
+    Ok(Json(views))
+}
+
+#[derive(Deserialize)]
+struct NewAccount {
+    username: String,
+    name: String,
+    email: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CreatedAccount {
+    id: Uuid,
+    set_password_url: String,
+}
+
+/// The link carries the token in the fragment, which browsers never send to a server or proxy.
+fn set_password_url(state: &AppState, token: &str) -> String {
+    format!("{}/set-password#token={token}", state.config.public_url)
+}
+
+/// Create a local account without a password; the one-time link is in this response only.
+async fn create_account(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<NewAccount>,
+) -> ApiResult<(StatusCode, Json<CreatedAccount>)> {
+    require_platform(&state, &user).await?;
+    if !valid_new_username(&body.username) {
+        return Err(invalid());
+    }
+    let name = clean(&body.name, MAX_DISPLAY_NAME_CHARS)?;
+    let email = body
+        .email
+        .as_deref()
+        .map(|email| clean(email, MAX_EMAIL_CHARS))
+        .transpose()?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let (created, token) =
+        match local_accounts::create(&mut tx, &body.username, &name, email.as_deref(), false).await
+        {
+            Ok(created) => created,
+            Err(StoreError::UniqueViolation { .. }) => {
+                return Err(ApiError::Conflict("already_exists"));
+            }
+            Err(error) => return Err(error.into()),
+        };
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::LocalAccountCreate,
+        &format!("local:{}", body.username),
+        json!({}),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedAccount {
+            id: created.id.0,
+            set_password_url: set_password_url(&state, &token),
+        }),
+    ))
+}
+
+#[derive(Serialize)]
+struct ResetLink {
+    set_password_url: String,
+}
+
+/// Issue a new set-password link. The account's sessions are revoked at once, so whoever held
+/// the account before the reset (possibly an attacker) is signed out.
+async fn reset_link(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ResetLink>> {
+    require_platform(&state, &user).await?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let username = local_accounts::username(&mut tx, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let token = local_accounts::reset_link(&mut tx, id).await?;
+    sessions::delete_for_user(&mut tx, id).await?;
+    // The audit row says a link was issued and for whom; the token is never recorded.
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::AccountResetLink,
+        &format!("local:{username}"),
+        json!({}),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(Json(ResetLink {
+        set_password_url: set_password_url(&state, &token),
+    }))
+}
