@@ -1,3 +1,4 @@
+use alert_sleuth_domain::policy::{Action, Scope, can};
 use alert_sleuth_domain::{Principal, TeamRole};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -133,14 +134,7 @@ impl Registry {
         let visible: Vec<&ExternalTool> = self
             .tools
             .iter()
-            .filter(|tool| {
-                principal.access.platform_admin
-                    || principal
-                        .access
-                        .memberships
-                        .iter()
-                        .any(|m| m.role >= tool.required_role)
-            })
+            .filter(|tool| visible_to(principal, tool.required_role))
             .collect();
 
         // ponytail: every page load pings every tool; add a short cache if tools or users grow.
@@ -157,6 +151,22 @@ impl Registry {
         }
         statuses
     }
+}
+
+/// A card is visible to a platform admin, or to someone whose role in some team reaches the
+/// tool's required role; both questions go through the policy.
+fn visible_to(principal: &Principal, required: TeamRole) -> bool {
+    let action = match required {
+        TeamRole::Viewer => Action::ViewTeam,
+        TeamRole::Operator => Action::RunTool,
+        TeamRole::TeamAdmin => Action::ManageTeamTools,
+    };
+    can(principal, Action::ManagePlatform, Scope::Platform)
+        || principal
+            .access
+            .memberships
+            .iter()
+            .any(|m| can(principal, action, Scope::Team(m.team_id)))
 }
 
 async fn check(client: reqwest::Client, tool: ExternalTool) -> ToolStatus {

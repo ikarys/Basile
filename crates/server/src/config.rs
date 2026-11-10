@@ -15,7 +15,7 @@ pub struct Config {
     pub auth_sources: AuthSources,
     /// Request header carrying the real client address (`CLIENT_IP_HEADER`), trusted only when set.
     pub client_ip_header: Option<String>,
-    /// Refuse every write when set (`READ_ONLY_MODE`).
+    /// Turn off write and destructive MCP tools when set (`READ_ONLY_MODE`); administrators can still change settings.
     pub read_only_mode: bool,
     /// Path to the external tools file (`TOOLS_FILE`); no external tools when unset.
     pub tools_file: Option<String>,
