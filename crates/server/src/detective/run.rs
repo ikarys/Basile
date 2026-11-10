@@ -55,6 +55,8 @@ struct Ctx<'a> {
     case_id: Uuid,
     actor: String,
     toolset: Vec<ToolSpec>,
+    /// Messages of the case's earlier runs, replayed as the model saw them.
+    history: Vec<Value>,
     budget: Budget,
     used: Used,
     base_seconds: u64,
@@ -78,6 +80,19 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
     let actor = users::get(&mut conn, case.created_by.0)
         .await?
         .map_or_else(|| "unknown".to_string(), |user| user.subject.to_string());
+    let mut history = Vec::new();
+    let compact = evidence_texts(&mut conn, case_id).await?;
+    for earlier in cases::runs_for_case(&mut conn, case_id).await? {
+        if earlier.id.0 == run_id {
+            break;
+        }
+        let steps = cases::steps_after(&mut conn, earlier.id.0, -1)
+            .await?
+            .into_iter()
+            .map(|s| ((*s.kind).to_string(), s.payload.0))
+            .collect::<Vec<_>>();
+        history.extend(prompt::close_orphans(prompt::messages(&steps, &compact)));
+    }
     drop(conn);
 
     let used: Used = serde_json::from_value(run.used.0.clone())?;
@@ -87,6 +102,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
         case_id,
         actor,
         toolset: serde_json::from_value(run.toolset.0.clone())?,
+        history,
         budget: serde_json::from_value(run.budget.0.clone())?,
         base_seconds: used.seconds,
         used,
@@ -235,7 +251,7 @@ impl Ctx<'_> {
         let Some(llm) = self.state.llm.clone() else {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
-        let messages = prompt::messages(steps, &self.evidence_texts().await?);
+        let messages = self.request_messages(steps).await?;
         let tools = prompt::tools_json(&self.toolset);
         let completion = match llm.chat(prompt::SYSTEM, messages, tools).await {
             Ok(completion) => completion,
@@ -295,7 +311,10 @@ impl Ctx<'_> {
         completion: &alert_sleuth_connectors::llm::Completion,
         model: &str,
     ) -> anyhow::Result<()> {
-        self.used.tokens += completion.prompt_tokens + completion.completion_tokens;
+        // Cached input is billed at a fraction; counting it would let history exhaust every turn.
+        self.used.tokens += completion.prompt_tokens
+            - completion.cached_tokens.min(completion.prompt_tokens)
+            + completion.completion_tokens;
         let to_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let mut conn = self.conn().await?;
         usage::record(
@@ -311,23 +330,13 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// What the model reads for each piece of evidence of the case.
-    async fn evidence_texts(&self) -> anyhow::Result<HashMap<i64, String>> {
+    /// The earlier turns followed by this run's steps.
+    async fn request_messages(&self, steps: &[(String, Value)]) -> anyhow::Result<Vec<Value>> {
         let mut conn = self.conn().await?;
-        Ok(cases::evidence_for_case(&mut conn, self.case_id)
-            .await?
-            .into_iter()
-            .filter_map(|e| {
-                let id = e.id.0?;
-                Some((
-                    id,
-                    format!(
-                        "Evidence E-{id} from {}/{}:\n{}",
-                        &*e.source, &*e.tool, e.compact.0
-                    ),
-                ))
-            })
-            .collect())
+        let compact = evidence_texts(&mut conn, self.case_id).await?;
+        let mut messages = self.history.clone();
+        messages.extend(prompt::messages(steps, &compact));
+        Ok(messages)
     }
 
     /// A final answer: one correction round for citations that point nowhere, then it stands
@@ -399,7 +408,7 @@ impl Ctx<'_> {
         let steps = self.steps().await?;
         let answer = match self.state.llm.clone() {
             Some(llm) => {
-                let messages = prompt::messages(&steps, &self.evidence_texts().await?);
+                let messages = self.request_messages(&steps).await?;
                 match llm.chat(prompt::SYSTEM, messages, json!([])).await {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
@@ -541,6 +550,27 @@ impl Ctx<'_> {
         )
         .await
     }
+}
+
+/// What the model reads for each piece of evidence of the case.
+async fn evidence_texts(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+) -> anyhow::Result<HashMap<i64, String>> {
+    Ok(cases::evidence_for_case(conn, case_id)
+        .await?
+        .into_iter()
+        .filter_map(|e| {
+            let id = e.id.0?;
+            Some((
+                id,
+                format!(
+                    "Evidence E-{id} from {}/{}:\n{}",
+                    &*e.source, &*e.tool, e.compact.0
+                ),
+            ))
+        })
+        .collect())
 }
 
 /// The text blocks of an MCP result; anything else is kept as its JSON so nothing is lost.

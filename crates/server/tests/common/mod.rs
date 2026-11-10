@@ -377,10 +377,15 @@ pub async fn start_scripted_llm(
             }}]});
             let finish =
                 json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
-            let usage = json!({ "choices": [], "usage": {
-                "prompt_tokens": 11,
-                "completion_tokens": 7,
-                "prompt_tokens_details": { "cached_tokens": 5 },
+            // A response may carry its own `usage` to script token counts.
+            let usage = json!({ "choices": [], "usage": if scripted["usage"].is_object() {
+                scripted["usage"].clone()
+            } else {
+                json!({
+                    "prompt_tokens": 11,
+                    "completion_tokens": 7,
+                    "prompt_tokens_details": { "cached_tokens": 5 },
+                })
             }});
             (
                 [(axum::http::header::CONTENT_TYPE, "text/event-stream")],

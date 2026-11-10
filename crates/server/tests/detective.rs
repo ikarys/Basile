@@ -931,3 +931,137 @@ async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
         Some("too_many_attempts")
     );
 }
+
+/// Add a follow-up turn to the case of `run_id` with no source enabled; returns its run id.
+async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
+    let case_id = get_run(fx, run_id).await.case_id.0;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    match cases::add_run(
+        &mut conn,
+        case_id,
+        "and the day before?",
+        &[],
+        json!([]),
+        serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+    )
+    .await
+    .expect("add run")
+    {
+        cases::AddRun::Added(run) => run.id.0,
+        cases::AddRun::Busy => panic!("the previous turn is still running"),
+    }
+}
+
+#[tokio::test]
+async fn follow_up_replays_the_previous_turn() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "a" }),
+            )]),
+            say("Slow [E-{E}]"),
+            say("Same the day before."),
+        ]
+    })
+    .await;
+    let first = open(&fx).await;
+    run::execute(&fx.state, first).await.expect("turn one");
+    let second = follow_up(&fx, first).await;
+    run::execute(&fx.state, second).await.expect("turn two");
+
+    let sent = requests(&fx);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["messages"][0]["role"], "system");
+    assert_eq!(sent[2]["messages"][0], sent[1]["messages"][0]);
+    let expected = sent[1]["messages"].as_array().expect("messages").clone();
+    assert_eq!(expected.len(), 4, "system, question, call, result");
+    let last = sent[2]["messages"].as_array().expect("messages");
+    assert_eq!(&last[..4], &expected[..]);
+    assert_eq!(last[4]["role"], "assistant");
+    assert!(
+        last[4]["content"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("Slow [E-"))
+    );
+    let question = last.last().expect("last message");
+    assert_eq!(question["role"], "user");
+    assert!(
+        question["content"]
+            .as_str()
+            .is_some_and(|c| c.ends_with("No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel."))
+    );
+    assert!(
+        sent[2]
+            .get("tools")
+            .is_none_or(|t| t.as_array().is_some_and(Vec::is_empty))
+    );
+}
+
+#[tokio::test]
+async fn follow_up_after_a_cancelled_turn_is_a_valid_request() {
+    let fx = fx_inner(
+        "p99 is 4.2 s",
+        |src| {
+            let search = format!("{src}__search");
+            vec![
+                calls(vec![
+                    call("c1", &search, json!({ "q": "a" })),
+                    call("c2", &search, json!({ "q": "b" })),
+                ]),
+                say("Understood."),
+            ]
+        },
+        true,
+        None,
+    )
+    .await;
+    let first = open(&fx).await;
+    run::execute(&fx.state, first).await.expect("turn one");
+    assert_eq!(&*get_run(&fx, first).await.status, "cancelled");
+    let second = follow_up(&fx, first).await;
+    run::execute(&fx.state, second).await.expect("turn two");
+
+    let sent = requests(&fx);
+    let messages = sent.last().expect("request")["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    let answered: Vec<&str> = messages
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .filter_map(|m| m["tool_call_id"].as_str())
+        .collect();
+    let asked: Vec<&str> = messages
+        .iter()
+        .filter_map(|m| m["tool_calls"].as_array())
+        .flatten()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(asked, ["c1", "c2"]);
+    for id in asked {
+        assert!(answered.contains(&id), "{id} has no tool message");
+    }
+}
+
+#[tokio::test]
+async fn cached_tokens_do_not_count_against_the_budget() {
+    let fx = fx("unused", |_| {
+        vec![json!({
+            "content": "Done.",
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 10,
+                "prompt_tokens_details": { "cached_tokens": 900 },
+            },
+        })]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let used: alert_sleuth_domain::run::Used =
+        serde_json::from_value(get_run(&fx, run_id).await.used.0).expect("used");
+    assert_eq!(used.tokens, 110);
+}

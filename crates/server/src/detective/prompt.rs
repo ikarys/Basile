@@ -55,15 +55,65 @@ fn tool_message(payload: &Value, content: String) -> Value {
     json!({ "role": "tool", "tool_call_id": text(payload, "call_id"), "content": content })
 }
 
+/// The user message of a turn: the question plus the sources enabled for it. The per-turn fact
+/// lives here, not in the system prompt, so changing it never invalidates the cached prefix.
+/// Runs stored before `connectors` existed read as having none.
+pub fn question_text(payload: &Value) -> String {
+    let ids: Vec<&str> = payload["connectors"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let sources = if ids.is_empty() {
+        "No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel.".to_string()
+    } else {
+        format!("Sources enabled for this turn: {}.", ids.join(", "))
+    };
+    format!("{}\n\n{sources}", text(payload, "text"))
+}
+
+/// Give every tool call of an earlier turn that never got a result a fixed answer, right after
+/// its assistant message: the chat API rejects a dangling call, and a fixed text replays
+/// identically.
+pub fn close_orphans(messages: Vec<Value>) -> Vec<Value> {
+    let mut out = Vec::with_capacity(messages.len());
+    let mut open: Vec<String> = Vec::new();
+    for message in messages {
+        let is_tool = message["role"] == "tool";
+        if !is_tool {
+            flush_open(&mut open, &mut out);
+        }
+        if is_tool {
+            let id = message["tool_call_id"].as_str().unwrap_or_default();
+            open.retain(|o| o != id);
+        } else if let Some(calls) = message["tool_calls"].as_array() {
+            open = calls
+                .iter()
+                .filter_map(|c| c["id"].as_str().map(String::from))
+                .collect();
+        }
+        out.push(message);
+    }
+    flush_open(&mut open, &mut out);
+    out
+}
+
+fn flush_open(open: &mut Vec<String>, out: &mut Vec<Value>) {
+    out.extend(open.drain(..).map(|id| {
+        json!({ "role": "tool", "tool_call_id": id, "content": "Not run: the turn ended before this call." })
+    }));
+}
+
 /// Rebuild the conversation from `(kind, payload)` steps in order. `compact` maps an evidence id
 /// to the text the model reads for it; steps that only exist for the audit trail are skipped.
 pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Vec<Value> {
     steps
         .iter()
         .filter_map(|(kind, payload)| match kind.as_str() {
-            "question" | "notice" => {
-                Some(json!({ "role": "user", "content": text(payload, "text") }))
-            }
+            "question" => Some(json!({ "role": "user", "content": question_text(payload) })),
+            "notice" => Some(json!({ "role": "user", "content": text(payload, "text") })),
+            // A final answer is stored as a conclusion step, not an assistant step; replayed in
+            // a later turn it is what the model said.
+            "conclusion" => Some(json!({ "role": "assistant", "content": text(payload, "text") })),
             "assistant" => {
                 let mut message = json!({ "role": "assistant", "content": text(payload, "content") });
                 let calls: Vec<Value> = payload["tool_calls"]
@@ -159,10 +209,6 @@ mod tests {
             ),
             step("notice", json!({ "text": "budget reached" })),
             step(
-                "assistant",
-                json!({ "content": "done [E-7]", "tool_calls": [] }),
-            ),
-            step(
                 "conclusion",
                 json!({ "text": "done [E-7]", "unsupported": [] }),
             ),
@@ -171,8 +217,15 @@ mod tests {
 
         let out = messages(&steps, &compact);
 
-        assert_eq!(out.len(), 9, "the conclusion step is not a message");
-        assert_eq!(out[0], json!({ "role": "user", "content": "why?" }));
+        assert_eq!(
+            out.len(),
+            9,
+            "the conclusion is the closing assistant message"
+        );
+        assert_eq!(
+            out[0],
+            json!({ "role": "user", "content": question_text(&json!({ "text": "why?" })) })
+        );
         assert_eq!(out[1]["tool_calls"][0]["function"]["name"], "s__x");
         assert_eq!(out[1]["tool_calls"][0]["type"], "function");
         assert_eq!(
@@ -212,5 +265,77 @@ mod tests {
             b.starts_with(a.trim_end_matches(']')),
             "earlier turns are a literal prefix"
         );
+    }
+
+    const NO_SOURCE: &str = "No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel.";
+
+    #[test]
+    fn question_names_the_enabled_sources() {
+        assert_eq!(
+            question_text(&json!({ "text": "q", "connectors": ["grafana", "loki"] })),
+            "q\n\nSources enabled for this turn: grafana, loki."
+        );
+        let none = format!("q\n\n{NO_SOURCE}");
+        assert_eq!(
+            question_text(&json!({ "text": "q", "connectors": [] })),
+            none
+        );
+        assert_eq!(question_text(&json!({ "text": "q" })), none);
+    }
+
+    #[test]
+    fn orphan_tool_calls_are_closed() {
+        let call = |id: &str| json!({ "id": id, "type": "function", "function": { "name": "n", "arguments": "{}" } });
+        let assistant =
+            json!({ "role": "assistant", "content": "", "tool_calls": [call("a"), call("b")] });
+        let answered = json!({ "role": "tool", "tool_call_id": "a", "content": "ok" });
+        let user = json!({ "role": "user", "content": "next" });
+
+        let out = close_orphans(vec![assistant.clone(), answered.clone(), user.clone()]);
+        assert_eq!(
+            out,
+            vec![
+                assistant.clone(),
+                answered.clone(),
+                json!({ "role": "tool", "tool_call_id": "b", "content": "Not run: the turn ended before this call." }),
+                user.clone(),
+            ]
+        );
+
+        let b = json!({ "role": "tool", "tool_call_id": "b", "content": "ok" });
+        let full = vec![assistant, answered, b, user];
+        assert_eq!(close_orphans(full.clone()), full);
+    }
+
+    #[test]
+    fn turn_one_is_a_prefix_of_turn_two() {
+        let compact = HashMap::from([(1, "Evidence E-1 from s/x:\nbody".to_string())]);
+        let request_one = vec![
+            step("question", json!({ "text": "q1", "connectors": ["s"] })),
+            step(
+                "assistant",
+                json!({ "content": "", "tool_calls": [{ "id": "a", "name": "s__x", "arguments": "{}" }] }),
+            ),
+            step(
+                "tool_result",
+                json!({ "call_id": "a", "name": "s__x", "evidence_id": 1 }),
+            ),
+        ];
+        let mut turn_one = request_one.clone();
+        turn_one.push(step(
+            "assistant",
+            json!({ "content": "done [E-1]", "tool_calls": [] }),
+        ));
+        turn_one.push(step(
+            "conclusion",
+            json!({ "text": "done [E-1]", "unsupported": [] }),
+        ));
+        let turn_two = vec![step("question", json!({ "text": "q2" }))];
+
+        let sent_one = serde_json::to_string(&messages(&request_one, &compact)).unwrap_or_default();
+        let mut sent_two = close_orphans(messages(&turn_one, &compact));
+        sent_two.extend(messages(&turn_two, &compact));
+        let sent_two = serde_json::to_string(&sent_two).unwrap_or_default();
+        assert!(sent_two.starts_with(sent_one.trim_end_matches(']')));
     }
 }
