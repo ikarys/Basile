@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   HttpError,
   TOOL_CATEGORIES,
+  fetchMcpPolicy,
   fetchMcpSources,
   fetchMcpTools,
   fetchTeams,
   putMcpPolicy,
   putMcpTool,
+  type Layer,
   type McpSource,
   type McpTool,
   type Me,
-  type Switches,
   type Team,
   type ToolCategory,
 } from "./api";
@@ -50,18 +51,13 @@ function Switch({
   );
 }
 
-/** The server stores switches but only reports each tool's resulting state, so infer them. */
-function inferSwitches(tools: McpTool[], team: boolean): Switches {
-  const result: Switches = { read: false, write: false, destructive: false };
-  for (const category of TOOL_CATEGORIES) {
-    const of = tools.filter((tool) => tool.category === category);
-    const on = of.filter((tool) => isOn(tool, team)).length;
-    result[category] = of.length > 0 && on * 2 > of.length;
-  }
-  return result;
-}
+const NONE: Layer = {
+  switches: { read: false, write: false, destructive: false },
+  overrides: {},
+};
 
-const isOn = (tool: McpTool, team: boolean) => (team ? !!tool.team_on : tool.ceiling_on);
+const isOn = (layer: Layer, tool: McpTool) =>
+  layer.overrides[tool.name] ?? layer.switches[tool.category];
 
 export default function McpTools({ me }: { me: Me }) {
   const { t, errorMessage } = useI18n();
@@ -70,7 +66,8 @@ export default function McpTools({ me }: { me: Me }) {
   const [source, setSource] = useState("");
   const [scope, setScope] = useState(""); // "" is the platform ceiling
   const [tools, setTools] = useState<McpTool[] | null>(null);
-  const [switches, setSwitches] = useState<Switches | null>(null);
+  const [layer, setLayer] = useState<Layer | null>(null);
+  const latest = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const platform = me.platform_admin;
@@ -98,55 +95,54 @@ export default function McpTools({ me }: { me: Me }) {
     // Runs once: the lists do not change while the page is open.
   }, []);
 
-  const load = useCallback(
-    async (infer: boolean) => {
-      if (!source) return;
-      try {
-        const list = await fetchMcpTools(source, scope || null);
-        setTools(list);
-        if (infer) setSwitches(inferSwitches(list, scope !== ""));
-        setError(null);
-      } catch (failure) {
-        setTools(null);
-        setError(failure instanceof HttpError ? errorMessage(failure) : t.mcp.loadError);
-      }
-    },
-    [source, scope, errorMessage, t.mcp.loadError],
-  );
+  // A slow answer for a previous source or scope must not overwrite the current one.
+  const load = useCallback(async () => {
+    if (!source) return;
+    const request = ++latest.current;
+    try {
+      const [list, stored] = await Promise.all([
+        fetchMcpTools(source, scope || null),
+        fetchMcpPolicy(source, scope || null),
+      ]);
+      if (request !== latest.current) return;
+      setTools(list);
+      setLayer(stored ?? NONE);
+      setError(null);
+    } catch (failure) {
+      if (request !== latest.current) return;
+      setTools(null);
+      setLayer(null);
+      setError(failure instanceof HttpError ? errorMessage(failure) : t.mcp.loadError);
+    }
+  }, [source, scope, errorMessage, t.mcp.loadError]);
 
   useEffect(() => {
     setTools(null);
-    setSwitches(null);
+    setLayer(null);
     // A team admin with no team has no scope to edit.
-    if (platform || scope !== "") void load(true);
-    // Only a change of source or scope re-infers; `load` also changes with the locale.
+    if (platform || scope !== "") void load();
+    // Only a change of source or scope reloads; `load` also changes with the locale.
   }, [source, scope]);
 
-  const persist = async (next: Switches, on: Map<string, boolean>) => {
-    if (!tools) return;
-    const overrides: Record<string, boolean> = {};
-    for (const tool of tools) {
-      const value = on.get(tool.name) ?? isOn(tool, team);
-      if (value !== next[tool.category]) overrides[tool.name] = value;
-    }
+  const persist = async (next: Layer) => {
     try {
-      await putMcpPolicy(me.csrf_token, source, {
-        team_id: scope || null,
-        switches: next,
-        overrides,
-      });
-      setSwitches(next);
-      await load(false);
+      await putMcpPolicy(me.csrf_token, source, { team_id: scope || null, ...next });
+      await load();
     } catch (failure) {
       setError(errorMessage(failure));
     }
   };
 
   const setCategory = (category: ToolCategory, on: boolean) =>
-    switches && persist({ ...switches, [category]: on }, new Map());
+    layer && persist({ ...layer, switches: { ...layer.switches, [category]: on } });
 
-  const setTool = (tool: McpTool, on: boolean) =>
-    switches && persist(switches, new Map([[tool.name, on]]));
+  const setTool = (tool: McpTool, on: boolean) => {
+    if (!layer) return;
+    const overrides = { ...layer.overrides };
+    if (on === layer.switches[tool.category]) delete overrides[tool.name];
+    else overrides[tool.name] = on;
+    return persist({ ...layer, overrides });
+  };
 
   const review = async (tool: McpTool, override: ToolCategory | null, reviewed: boolean) => {
     try {
@@ -154,7 +150,7 @@ export default function McpTools({ me }: { me: Me }) {
         category_override: override,
         reviewed,
       });
-      await load(false);
+      await load();
     } catch (failure) {
       setError(errorMessage(failure));
     }
@@ -207,14 +203,14 @@ export default function McpTools({ me }: { me: Me }) {
         </p>
       )}
 
-      {switches && tools && (
+      {layer && tools && (
         <>
           <h2 className="mb-2 mt-8 font-display text-lg">{t.mcp.categories}</h2>
           <div className="flex flex-wrap gap-6">
             {TOOL_CATEGORIES.map((category) => (
               <label key={category} className="flex items-center gap-2 text-sm">
                 <Switch
-                  checked={switches[category]}
+                  checked={layer.switches[category]}
                   onChange={(on) => void setCategory(category, on)}
                   label={t.mcp.categoryNames[category]}
                   disabled={team && !tools.some((tool) => tool.category === category && tool.ceiling_on)}
@@ -276,7 +272,7 @@ export default function McpTools({ me }: { me: Me }) {
                     </td>
                     <td className="px-4 py-2">
                       <Switch
-                        checked={isOn(tool, team)}
+                        checked={isOn(layer, tool)}
                         onChange={(on) => void setTool(tool, on)}
                         label={`${t.mcp.state}: ${tool.name}`}
                         disabled={team && !tool.ceiling_on}
@@ -292,7 +288,7 @@ export default function McpTools({ me }: { me: Me }) {
                             onClick={() =>
                               void review(
                                 tool,
-                                tool.category === tool.hint_category ? null : tool.category,
+                                tool.category_override,
                                 true,
                               )
                             }

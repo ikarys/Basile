@@ -38,7 +38,7 @@ export const fr: Messages = {
     mcpTools: "Outils MCP",
     teams: "Équipes",
     teamsAdminOnly: "Les équipes sont gérées par les administrateurs de la plateforme uniquement.",
-    mcpToolsAdminOnly: "Les outils MCP sont visibles par les administrateurs uniquement.",
+    mcpToolsAdminOnly: "Les outils MCP sont visibles par les administrateurs de la plateforme et d'équipe uniquement.",
   },
   home: {
     upWithLatency: (latency: string) => `En ligne, ${latency} ms`,
@@ -208,7 +208,6 @@ export const fr: Messages = {
     description:
       "Les équipes regroupent les personnes. Une équipe reçoit ses rôles des groupes du fournisseur d'identité, de comptes locaux, ou des deux.",
     loadError: "Impossible de charger les équipes. Réessayez.",
-    newTeam: "Nouvelle équipe",
     teamName: "Nom de l'équipe",
     create: "Créer l'équipe",
     noTeams: "Aucune équipe pour l'instant.",

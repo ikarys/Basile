@@ -34,7 +34,7 @@ export const en = {
     mcpTools: "MCP tools",
     teams: "Teams",
     teamsAdminOnly: "Teams are managed by platform administrators only.",
-    mcpToolsAdminOnly: "MCP tools are visible to administrators only.",
+    mcpToolsAdminOnly: "MCP tools are visible to platform and team administrators only.",
   },
   home: {
     upWithLatency: (latency: string) => `Up, ${latency} ms`,
@@ -201,7 +201,6 @@ export const en = {
     description:
       "Teams group people. A team gets its role from identity-provider groups, from local accounts, or both.",
     loadError: "Could not load teams. Try again.",
-    newTeam: "New team",
     teamName: "Team name",
     create: "Create team",
     noTeams: "No teams yet.",

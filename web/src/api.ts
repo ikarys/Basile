@@ -284,7 +284,6 @@ export interface Account {
   id: string;
   username: string;
   name: string;
-  email: string | null;
   platform_admin: boolean;
   has_password: boolean;
 }
@@ -295,7 +294,6 @@ export const TOOL_CATEGORIES: readonly ToolCategory[] = ["read", "write", "destr
 export interface McpSource {
   id: string;
   name: string;
-  enabled: boolean;
 }
 
 export interface McpTool {
@@ -303,15 +301,19 @@ export interface McpTool {
   description: string;
   category: ToolCategory;
   hint_category: ToolCategory;
+  category_override: ToolCategory | null;
   reviewed: boolean;
-  listed: boolean;
   new: boolean;
   ceiling_on: boolean;
-  team_on?: boolean;
-  effective?: boolean;
 }
 
 export type Switches = Record<ToolCategory, boolean>;
+
+/** A stored policy layer: category switches plus per-tool overrides that win over them. */
+export interface Layer {
+  switches: Switches;
+  overrides: Record<string, boolean>;
+}
 
 export function fetchAuthSources(signal?: AbortSignal): Promise<AuthSources> {
   return getJson<AuthSources>("/auth/sources", signal);
@@ -351,10 +353,16 @@ export const fetchMcpTools = (source: string, team: string | null, signal?: Abor
     `/api/mcp/${encodeURIComponent(source)}/tools${team ? `?team=${team}` : ""}`,
     signal,
   );
+/** The stored layer; `null` when the team has none (the source is not shared with it). */
+export const fetchMcpPolicy = (source: string, team: string | null, signal?: AbortSignal) =>
+  getJson<Layer | null>(
+    `/api/mcp/${encodeURIComponent(source)}/policy${team ? `?team=${team}` : ""}`,
+    signal,
+  );
 export const putMcpPolicy = (
   csrf: string,
   source: string,
-  policy: { team_id: string | null; switches: Switches; overrides: Record<string, boolean> },
+  policy: Layer & { team_id: string | null },
 ) => send("PUT", `/api/mcp/${encodeURIComponent(source)}/policy`, csrf, policy);
 export const putMcpTool = (
   csrf: string,
