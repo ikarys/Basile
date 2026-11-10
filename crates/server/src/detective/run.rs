@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::ToolSpec;
-use super::prompt;
+use super::prompt::{self, BUDGET_NOTICE};
 use crate::AppState;
 
 /// Stored tool output is capped at this many characters.
@@ -27,7 +27,6 @@ const RAW_MAX_CHARS: usize = 200_000;
 const COMPACT_MAX_CHARS: usize = 4_000;
 const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
-const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far.";
 
 /// Raised when the run reached a terminal state under us (cancelled elsewhere, or finished by
 /// another worker); the loop stops without treating it as a failure.
@@ -91,7 +90,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
             .into_iter()
             .map(|s| ((*s.kind).to_string(), s.payload.0))
             .collect::<Vec<_>>();
-        history.extend(prompt::close_orphans(prompt::messages(&steps, &compact)));
+        history.extend(prompt::earlier_turn(&steps, &compact));
     }
     drop(conn);
 
@@ -312,9 +311,11 @@ impl Ctx<'_> {
         model: &str,
     ) -> anyhow::Result<()> {
         // Cached input is billed at a fraction; counting it would let history exhaust every turn.
-        self.used.tokens += completion.prompt_tokens
-            - completion.cached_tokens.min(completion.prompt_tokens)
-            + completion.completion_tokens;
+        self.used.tokens = self.used.tokens.saturating_add(uncached_tokens(
+            completion.prompt_tokens,
+            completion.cached_tokens,
+            completion.completion_tokens,
+        ));
         let to_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let mut conn = self.conn().await?;
         usage::record(
@@ -552,6 +553,12 @@ impl Ctx<'_> {
     }
 }
 
+/// Billable tokens of one call. The figures come from the provider, so the sum saturates
+/// instead of overflowing.
+fn uncached_tokens(prompt: u64, cached: u64, completion: u64) -> u64 {
+    (prompt - cached.min(prompt)).saturating_add(completion)
+}
+
 /// What the model reads for each piece of evidence of the case.
 async fn evidence_texts(
     conn: &mut PgConnection,
@@ -618,4 +625,24 @@ fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_usage_figures_saturate() {
+        assert_eq!(uncached_tokens(u64::MAX, 0, u64::MAX), u64::MAX);
+        assert_eq!(uncached_tokens(10, 99, 5), 5);
+        assert_eq!(
+            Used {
+                tokens: u64::MAX,
+                ..Used::default()
+            }
+            .tokens
+            .saturating_add(uncached_tokens(1, 0, 1)),
+            u64::MAX
+        );
+    }
 }
