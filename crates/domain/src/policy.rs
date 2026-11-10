@@ -1,12 +1,23 @@
 //! Pure authorization policy for alert-sleuth.
 
-use crate::{Principal, Role};
+use uuid::Uuid;
+
+use crate::{Principal, TeamRole};
+
+/// Where an action applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Platform,
+    Team(Uuid),
+}
 
 /// Actions that can be authorized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     ViewPortal,
     RunTool,
+    ViewTeam,
+    ManageTeamTools,
     ViewAudit,
     ManagePlatform,
 }
@@ -17,86 +28,139 @@ impl Action {
         match self {
             Self::ViewPortal => "view_portal",
             Self::RunTool => "run_tool",
+            Self::ViewTeam => "view_team",
+            Self::ManageTeamTools => "manage_team_tools",
             Self::ViewAudit => "view_audit",
             Self::ManagePlatform => "manage_platform",
         }
     }
 }
 
-/// Minimum role required for an action.
-pub fn min_role(action: Action) -> Role {
-    match action {
-        Action::ViewPortal => Role::Viewer,
-        Action::RunTool => Role::Operator,
-        Action::ViewAudit => Role::Admin,
-        Action::ManagePlatform => Role::Admin,
+/// Decide whether a principal may perform an action in a scope.
+///
+/// Platform admins may do anything. Everyone else needs a membership: any one
+/// grants the portal, and team actions need a sufficient role in that very team.
+pub fn can(principal: &Principal, action: Action, scope: Scope) -> bool {
+    let access = &principal.access;
+    if access.platform_admin {
+        return true;
     }
-}
-
-/// Decide whether a principal may perform an action.
-pub fn can(principal: &Principal, action: Action) -> bool {
-    let required = min_role(action);
-    principal.roles.iter().any(|role| *role >= required)
+    let team_role = |team: Uuid| {
+        access
+            .memberships
+            .iter()
+            .filter(|m| m.team_id == team)
+            .map(|m| m.role)
+            .max()
+    };
+    match (action, scope) {
+        (Action::ViewPortal, Scope::Platform) => !access.memberships.is_empty(),
+        (Action::ViewTeam, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Viewer),
+        (Action::RunTool, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Operator),
+        (Action::ManageTeamTools, Scope::Team(t)) => team_role(t) >= Some(TeamRole::TeamAdmin),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Access, Membership, TeamRole};
+    use uuid::Uuid;
+
+    const ACTIONS: [Action; 6] = [
+        Action::ViewPortal,
+        Action::RunTool,
+        Action::ViewTeam,
+        Action::ManageTeamTools,
+        Action::ViewAudit,
+        Action::ManagePlatform,
+    ];
 
     #[test]
     fn action_strings_are_stable() {
-        assert_eq!(Action::ViewPortal.as_str(), "view_portal");
-        assert_eq!(Action::RunTool.as_str(), "run_tool");
-        assert_eq!(Action::ViewAudit.as_str(), "view_audit");
-        assert_eq!(Action::ManagePlatform.as_str(), "manage_platform");
+        let got: Vec<_> = ACTIONS.iter().map(|a| a.as_str()).collect();
+        assert_eq!(
+            got,
+            [
+                "view_portal",
+                "run_tool",
+                "view_team",
+                "manage_team_tools",
+                "view_audit",
+                "manage_platform"
+            ]
+        );
     }
 
-    fn principal_with_roles(roles: Vec<Role>) -> Principal {
+    fn principal(platform_admin: bool, role: Option<(Uuid, TeamRole)>) -> Principal {
         Principal {
-            subject: "subject".to_string(),
-            name: "Name".to_string(),
+            subject: "s".to_string(),
+            name: "n".to_string(),
             email: None,
-            roles,
+            access: Access {
+                platform_admin,
+                memberships: role
+                    .into_iter()
+                    .map(|(team_id, role)| Membership { team_id, role })
+                    .collect(),
+            },
+        }
+    }
+
+    /// Independent statement of the rules, so the table is not a copy of `can`.
+    fn expected(
+        role: Option<TeamRole>,
+        admin: bool,
+        action: Action,
+        scope: Scope,
+        a: Uuid,
+    ) -> bool {
+        if admin {
+            return true;
+        }
+        let Some(role) = role else { return false };
+        match (action, scope) {
+            (Action::ViewPortal, Scope::Platform) => true,
+            (Action::ViewTeam, Scope::Team(t)) => t == a && role >= TeamRole::Viewer,
+            (Action::RunTool, Scope::Team(t)) => t == a && role >= TeamRole::Operator,
+            (Action::ManageTeamTools, Scope::Team(t)) => t == a && role >= TeamRole::TeamAdmin,
+            _ => false,
         }
     }
 
     #[test]
-    fn viewer_can_view_portal_only() {
-        let principal = principal_with_roles(vec![Role::Viewer]);
-
-        assert!(can(&principal, Action::ViewPortal));
-        assert!(!can(&principal, Action::RunTool));
-        assert!(!can(&principal, Action::ViewAudit));
-        assert!(!can(&principal, Action::ManagePlatform));
+    fn policy_table() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let cases: [(bool, Option<TeamRole>); 5] = [
+            (false, None),
+            (false, Some(TeamRole::Viewer)),
+            (false, Some(TeamRole::Operator)),
+            (false, Some(TeamRole::TeamAdmin)),
+            (true, None),
+        ];
+        for (admin, role) in cases {
+            let p = principal(admin, role.map(|r| (a, r)));
+            for action in ACTIONS {
+                for scope in [Scope::Platform, Scope::Team(a), Scope::Team(b)] {
+                    assert_eq!(
+                        can(&p, action, scope),
+                        expected(role, admin, action, scope, a),
+                        "admin={admin} role={role:?} {action:?} {scope:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn operator_can_view_portal_and_run_tools() {
-        let principal = principal_with_roles(vec![Role::Operator]);
-
-        assert!(can(&principal, Action::ViewPortal));
-        assert!(can(&principal, Action::RunTool));
-        assert!(!can(&principal, Action::ViewAudit));
-        assert!(!can(&principal, Action::ManagePlatform));
-    }
-
-    #[test]
-    fn admin_can_do_everything() {
-        let principal = principal_with_roles(vec![Role::Admin]);
-
-        assert!(can(&principal, Action::ViewPortal));
-        assert!(can(&principal, Action::RunTool));
-        assert!(can(&principal, Action::ViewAudit));
-        assert!(can(&principal, Action::ManagePlatform));
-    }
-
-    #[test]
-    fn principal_with_no_roles_can_do_nothing() {
-        let principal = principal_with_roles(Vec::new());
-
-        assert!(!can(&principal, Action::ViewPortal));
-        assert!(!can(&principal, Action::RunTool));
-        assert!(!can(&principal, Action::ViewAudit));
-        assert!(!can(&principal, Action::ManagePlatform));
+    fn access_is_empty() {
+        assert!(principal(false, None).access.is_empty());
+        assert!(!principal(true, None).access.is_empty());
+        assert!(
+            !principal(false, Some((Uuid::nil(), TeamRole::Viewer)))
+                .access
+                .is_empty()
+        );
     }
 }
