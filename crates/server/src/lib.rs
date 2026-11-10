@@ -10,14 +10,14 @@ pub mod oidc;
 pub mod tools;
 
 use alert_sleuth_domain::policy::Action;
-use alert_sleuth_store::PgPool;
+use alert_sleuth_store::{PgPool, users};
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Json;
-use axum::routing::{any, get, post};
-use serde::Serialize;
+use axum::routing::{any, get, post, put};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -25,7 +25,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::CurrentUser;
 use crate::config::Config;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::oidc::Oidc;
 use crate::tools::ToolStatus;
 
@@ -52,6 +52,7 @@ pub fn app(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .merge(auth::routes())
         .route("/api/me", get(me))
+        .route("/api/me/locale", put(set_locale))
         .route("/api/tools", get(tools_handler))
         .route("/api/audit", get(audit_api::audit_handler))
         .route("/api/connections", get(connections::status))
@@ -122,6 +123,7 @@ struct MeResponse {
     email: Option<String>,
     roles: Vec<String>,
     csrf_token: String,
+    locale: Option<String>,
 }
 
 async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<MeResponse>> {
@@ -138,7 +140,31 @@ async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<
             .map(|role| role.as_str().to_string())
             .collect(),
         csrf_token: user.csrf_token,
+        locale: user.locale,
     }))
+}
+
+/// Locales the web client ships translations for.
+pub const SUPPORTED_LOCALES: &[&str] = &["en", "fr"];
+
+#[derive(Deserialize)]
+struct LocaleRequest {
+    locale: Option<String>,
+}
+
+async fn set_locale(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<LocaleRequest>,
+) -> ApiResult<StatusCode> {
+    user.require(&state, Action::ViewPortal).await?;
+    let locale = body.locale.as_deref();
+    if locale.is_some_and(|tag| !SUPPORTED_LOCALES.contains(&tag)) {
+        return Err(ApiError::BadRequest("invalid_locale"));
+    }
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    users::set_locale(&mut conn, user.user_id, locale).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]

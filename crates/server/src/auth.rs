@@ -26,6 +26,8 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 /// Authenticated user with session metadata.
 #[derive(Clone, Debug)]
 pub struct CurrentUser {
+    pub user_id: uuid::Uuid,
+    pub locale: Option<String>,
     pub principal: Principal,
     pub token: String,
     pub csrf_token: String,
@@ -114,6 +116,8 @@ impl FromRequestParts<AppState> for CurrentUser {
         }
 
         Ok(Self {
+            user_id: user.id.0,
+            locale: user.locale.as_ref().map(|locale| locale.to_string()),
             principal,
             token,
             csrf_token: session.csrf_token.to_string(),

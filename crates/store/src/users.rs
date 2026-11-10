@@ -42,6 +42,21 @@ pub async fn upsert_on_login(
     Ok(row)
 }
 
+/// Set or clear the user's locale preference; the caller validates the tag.
+pub async fn set_locale(conn: &mut PgConnection, id: Uuid, locale: Option<&str>) -> Result<()> {
+    let value = match locale {
+        Some(locale) => SqlValue::Text(locale.to_string()),
+        None => SqlValue::NullText,
+    };
+    raw_execute(
+        conn,
+        "UPDATE app_user SET locale = $2 WHERE id = $1",
+        vec![SqlValue::Uuid(id), value],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Get a user by id.
 pub async fn get(conn: &mut PgConnection, id: uuid::Uuid) -> Result<Option<AppUser>> {
     rango::get::<_, AppUser>(conn, &SqlValue::Uuid(id)).await

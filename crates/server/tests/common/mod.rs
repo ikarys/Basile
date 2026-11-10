@@ -150,6 +150,22 @@ pub fn post_with_cookie(path: &str, cookie: &str, csrf: Option<&str>) -> Request
     builder.body(Body::empty()).expect("build request")
 }
 
+pub fn put_json(path: &str, cookie: &str, csrf: Option<&str>, body: &str) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("PUT")
+        .uri(path)
+        .header("cookie", cookie)
+        .header("content-type", "application/json");
+
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+
+    builder
+        .body(Body::from(body.to_string()))
+        .expect("build request")
+}
+
 pub async fn body_text(response: Response) -> String {
     let bytes = response
         .into_body()

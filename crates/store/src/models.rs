@@ -10,6 +10,8 @@ pub struct AppUser {
     pub name: FieldText,
     pub created_at: FieldDateTime,
     pub last_login_at: FieldDateTime,
+    /// BCP 47 tag the user picked; `None` follows the browser.
+    pub locale: Option<FieldVarchar<2, 35>>,
 }
 
 #[derive(Model, Clone, Debug)]
