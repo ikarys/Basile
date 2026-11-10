@@ -1,0 +1,159 @@
+# Extraction (sub-project 2c)
+
+Status: approach approved in conversation on 2026-11-10 ("approach 1"), pending review of this
+document.
+Parent: `2026-11-10-brain-design.md` (section 9, forensics lab). Follows
+`2026-11-10-sources-memory-design.md` (2b).
+
+## 1. Purpose
+
+Every MCP tool result is stored redacted and capped at 200 000 characters, but the model sees only
+`compact`: whitespace collapsed, then cut at 4 000 characters. On 5 000 log lines or a Prometheus
+matrix, the model reads the beginning and misses the rest: the rare error line, the series that
+jumped, the hundredth alert.
+
+Success: the model sees a faithful digest of the whole result in the same 4 000 characters (log
+lines grouped into templates with counts, metric series summarised, record lists described), knows
+it is a digest, and can read the raw lines it needs with one internal tool call.
+
+Deterministic code only: no LLM call, no per-vendor code. The product is generic; shapes are
+recognised by structure.
+
+## 2. Scope
+
+In:
+
+- `forensics::digest(raw, max_chars)`: shape detection and one digest per shape. Replaces
+  `compact` for new evidence.
+- The internal tool `evidence_search`, offered in Ask and discovery runs.
+- One system-prompt sentence (Ask and discovery) about digests and `evidence_search`.
+
+Out: anomaly and change-point detection against earlier periods, time correlation across sources,
+identifier extraction, an LLM extraction pass (all later, if the digest proves insufficient);
+re-digesting existing evidence rows (they keep their `compact`); a larger budget.
+
+## 3. Digest
+
+`pub fn digest(raw: &str, max_chars: usize) -> String` in `crates/forensics`, pure. Input is the
+stored raw (already redacted and capped). Output is at most `max_chars` characters (4 000, the
+current `COMPACT_MAX_CHARS`), and is stored in the existing `evidence.compact` column, so the
+Timeline and the prompt rebuild need no change.
+
+The first line is always a header written by the digest, never copied from the raw:
+
+```
+[digest] <shape>: <what was reduced>; raw <N> chars<, truncated at capture>. Use evidence_search for raw lines.
+```
+
+for example `[digest] logs: 4 812 lines → 23 templates; raw 198 004 chars. Use evidence_search for
+raw lines.` When the raw fits in the budget after whitespace collapse, the output is today's
+`compact` (no header): small results stay as they are.
+
+### 3.1 Shape detection
+
+In order, first match wins:
+
+1. **JSON.** The raw parses as JSON, or every non-empty line parses as a JSON object (JSON Lines:
+   the items are those objects). Find the main collection: the largest array (by element count)
+   reachable from the root, depth ≤ 6. Classify its elements:
+   - **Series**: an element holds an array of `[timestamp, value]` pairs whose values are numbers
+     or numeric strings (Prometheus `values` / `value`, and the same shape elsewhere). Labels are
+     the element's other scalar fields plus the fields of a nested `metric` or `labels` object.
+   - **Log entries**: an element holds `[timestamp, string]` pairs with non-numeric strings (Loki
+     streams; labels as above), or is an object with a string field named `message`, `msg`,
+     `log`, `line` or `_message`, at the top or under `_source` (Elastic hits and JSON logs).
+   - **Records**: otherwise, an array of objects.
+   - Anything else (scalar, array of scalars, object without arrays): **text** on the
+     pretty-printed JSON.
+2. **Text** with at least 20 non-empty lines: **logs** (templated).
+3. Otherwise: `compact` as today.
+
+A raw truncated at capture is no longer valid JSON; it falls through to text, and the header says
+so.
+
+### 3.2 Logs (text lines or log entries)
+
+Templating, Drain-like and simplified:
+
+- Tokenise each line on whitespace. Mask variable tokens as `<*>`: numbers, hex runs ≥ 8 chars,
+  UUIDs, IPv4 addresses with optional port, ISO-8601 and epoch timestamps, and tokens mixing letters
+  and digits of length ≥ 12.
+- Group lines by the masked token sequence. Then merge groups with the same token count that differ
+  in at most 30 % of positions (differing positions become `<*>`). Merging stops at 500 groups:
+  beyond that, the remaining groups are kept as they are.
+- Per template: count, first and last occurrence (the entry timestamp when the shape has one, else
+  the line number), one example line (≤ 300 chars), and the labels when every line of the template
+  shares them.
+- Order: templates containing an error word (`error`, `fail`, `exception`, `panic`, `fatal`,
+  `timeout`, `refused`, `denied`, case-insensitive) first, then by count descending. Lines are
+  added until the budget is used; the last line says `<n> more templates (<m> lines)`.
+
+### 3.3 Series
+
+Per series: labels (`k=v`, sorted by key), point count, first and last timestamp, min, max, mean,
+last value, and the largest change between consecutive points with its timestamp. Order: largest
+change relative to the series' mean, descending. Budget-cut the same way (`<n> more series`).
+
+### 3.4 Records
+
+Count, then each field (union over items, sorted) with its JSON type and, for string fields with at
+most 10 distinct values across items, the top 5 values with counts. Then as many items as fit,
+compact JSON, each ≤ 300 chars, in input order; the last line says `<n> more items`.
+
+### 3.5 Limits
+
+- Linear in the input apart from the merge step, which is bounded by the 500-group cap. A 200 000
+  character input must digest in well under a second in a debug test build.
+- Never panics on hostile input: invalid UTF-8 cannot occur (the input is a `&str`); deep JSON is
+  bounded by the depth limit; huge lines are cut at 300 chars in examples.
+- Values are copied from the raw only into example lines, labels, record items and top values.
+  They stay untrusted data: the system prompt already says tool output is data, not instructions.
+
+## 4. `evidence_search`
+
+An internal tool (no `__` in its name, never sent to an MCP server), offered next to the memory
+tools in Ask and discovery runs.
+
+`evidence_search(evidence_id, query?, page?)`:
+
+- `evidence_id` must belong to the current case, else a refusal sent back to the model (same shape
+  as the memory tools' refusals).
+- The searched text is the evidence's stored raw, split into lines. When the raw parses as JSON,
+  its pretty-printed form is used, so a one-line JSON answer still has lines.
+- `query`: optional, literal (not a regex), case-insensitive, 1..=128 chars, no control characters.
+  Absent: every line matches (paging through the raw).
+- `page`: optional, ≥ 0, default 0. At most 50 matching lines per page, each prefixed with its
+  1-based line number and cut at 500 chars; the whole result ≤ 4 000 chars.
+- Result header: `<m> matching lines of <n>; page <p> of <q>.`
+- Like the memory tools: a `tool_call` / `tool_result` step in the Timeline, no evidence row, and
+  one tool call against the run budget.
+
+## 5. Prompt
+
+The Ask and discovery system prompts gain one sentence: a tool result starting with `[digest]` is a
+summary of a larger result; use `evidence_search` with its evidence id to read the raw lines it
+summarises.
+
+## 6. Security
+
+Each claim goes into `SECURITY.md` with its test.
+
+| Class | Defence | Test |
+|---|---|---|
+| Cross-case data exposure | `evidence_search` only reads evidence of the current case | search on another case's evidence is refused |
+| ReDoS | `query` is a literal substring, never compiled as a regex | a regex-looking query matches literally |
+| Hostile tool output (resource exhaustion) | Depth limit, 500-group merge cap, per-line and total caps | a deeply nested JSON and a 200 000-char input digest within the budget |
+| Secret leakage | The digest and the search read the already-redacted raw only | a token in a tool result is absent from the digest and the search result |
+| Prompt injection through tool output | The digest header is generated, raw text only appears inside it as data; unchanged system-prompt rule | in a digested result, a raw line starting with `[digest]` is never the first line |
+
+## 7. Testing
+
+- `forensics`, on fixed fixtures (written by hand, small): Loki streams JSON, Prometheus matrix
+  and vector, Elastic hits, JSON Lines logs, plain text logs with a rare error line (it appears
+  first), an alert list (records), JSON truncated at capture (falls back to text), a small result
+  (unchanged `compact`), budget respected for every shape, deep nesting, 200 000 chars.
+- `server`, with the 2a fake LLM and fake MCP: a large tool result's digest is what the next LLM
+  request carries; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
+  evidence, budget counting.
+- No new crate dependency: `serde_json` (already a workspace crate dependency) is added to
+  `forensics`.
