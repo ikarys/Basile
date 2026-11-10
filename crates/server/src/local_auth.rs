@@ -121,7 +121,12 @@ async fn login(
 ) -> ApiResult<Response> {
     require_local(&state)?;
     let username = bounded_username(&body.username);
-    let actor = format!("local:{username}");
+    // The name is attacker-chosen and may hold control characters: only a well-formed one is audited.
+    let actor = if valid_username(&username) {
+        format!("local:{username}")
+    } else {
+        "local:<invalid>".to_string()
+    };
     let user_key = format!("user:{}", username.to_lowercase());
     let ip_key = format!(
         "ip:{}",
@@ -132,12 +137,22 @@ async fn login(
         )
     );
 
+    // The attempt is recorded before the password is checked (and the user key cleared on
+    // success), so parallel guesses count against the limit while they are still verifying.
+    // The IP key therefore counts attempts, not only failures.
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let admitted = local_accounts::admit_attempt(
+        &mut tx,
+        &user_key,
+        &ip_key,
+        Utc::now() - FAILURE_WINDOW,
+        MAX_FAILURES_PER_USER,
+        MAX_FAILURES_PER_IP,
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    let since = Utc::now() - FAILURE_WINDOW;
-    let throttled = local_accounts::recent_failures(&mut conn, &user_key, since).await?
-        >= MAX_FAILURES_PER_USER
-        || local_accounts::recent_failures(&mut conn, &ip_key, since).await? >= MAX_FAILURES_PER_IP;
-    if throttled {
+    if !admitted {
         record_denied(&mut conn, &actor, "throttled").await?;
         return Err(ApiError::TooManyAttempts);
     }
@@ -156,8 +171,6 @@ async fn login(
             .map_err(|e| ApiError::Internal(e.into()))?;
 
     let (Some((user_id, platform_admin)), true) = (account, verified) else {
-        local_accounts::record_failure(&mut conn, &user_key).await?;
-        local_accounts::record_failure(&mut conn, &ip_key).await?;
         record_denied(&mut conn, &actor, "invalid credentials").await?;
         return Err(ApiError::InvalidCredentials);
     };
@@ -217,6 +230,12 @@ async fn set_password(
     Json(body): Json<SetPasswordBody>,
 ) -> ApiResult<StatusCode> {
     require_local(&state)?;
+    // The token is validated first and locked, so an anonymous junk request costs one indexed
+    // lookup and never reaches argon2.
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let user_id = local_accounts::lock_set_token(&mut tx, &body.token)
+        .await?
+        .ok_or(ApiError::BadRequest("invalid_token"))?;
     password::check_length(&body.password).map_err(|error| {
         ApiError::BadRequest(match error {
             PasswordError::TooShort => "password_too_short",
@@ -228,9 +247,7 @@ async fn set_password(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("password hashing failed: {e}")))?;
-
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
-    let user_id = local_accounts::consume_set_token(&mut tx, &body.token, &hash)
+    local_accounts::consume_set_token(&mut tx, &body.token, &hash)
         .await?
         .ok_or(ApiError::BadRequest("invalid_token"))?;
     let user = users::get(&mut tx, user_id)
