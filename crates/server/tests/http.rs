@@ -168,3 +168,17 @@ async fn every_api_route_requires_a_session() {
         );
     }
 }
+
+#[tokio::test]
+async fn forbidden_body_is_a_code() {
+    let state = state().await;
+    let (_, cookie, _csrf) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+
+    let response = request(state, get_with_cookie("/api/audit", &cookie)).await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        body_json(response).await,
+        serde_json::json!({"error": "forbidden"})
+    );
+}

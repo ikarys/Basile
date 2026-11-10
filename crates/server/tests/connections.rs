@@ -231,7 +231,7 @@ async fn llm_test_records_usage_and_audit() {
 }
 
 #[tokio::test]
-async fn llm_test_without_llm_is_bad_request() {
+async fn llm_not_configured_code() {
     let state = state_with_llm_mcp(None, Vec::new()).await;
     let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
@@ -242,6 +242,10 @@ async fn llm_test_without_llm_is_bad_request() {
     .await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await,
+        serde_json::json!({"error": "llm_not_configured"})
+    );
 }
 
 #[tokio::test]

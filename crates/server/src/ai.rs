@@ -12,7 +12,7 @@ pub async fn chat(state: &AppState, system: &str, user: &str) -> ApiResult<Compl
     let llm = state
         .llm
         .as_ref()
-        .ok_or_else(|| ApiError::BadRequest("the LLM gateway is not configured".to_string()))?;
+        .ok_or_else(|| ApiError::BadRequest("llm_not_configured"))?;
 
     let messages = vec![json!({ "role": "user", "content": user })];
     llm.chat(system, messages, json!([]))

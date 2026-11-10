@@ -95,8 +95,8 @@ export default function Connections({ me }: { me: Me }) {
       setTestResult(result);
       loadUsage();
     } catch (error) {
-      if (error instanceof HttpError && error.message) {
-        setTestError(error.message);
+      if (error instanceof HttpError && error.code === "llm_not_configured") {
+        setTestError("The LLM gateway is not configured.");
       } else {
         setTestError("The model test failed. Check again in a moment.");
       }
