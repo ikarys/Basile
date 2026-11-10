@@ -371,3 +371,76 @@ export const putMcpTool = (
   body: { category_override: ToolCategory | null; reviewed: boolean },
 ) =>
   send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
+
+export interface CaseSummary {
+  id: string;
+  team_id: string;
+  question: string;
+  status: string;
+  created_at: string;
+  run_status: string | null;
+}
+
+export interface Dimensions {
+  steps: number;
+  tool_calls: number;
+  tokens: number;
+  seconds: number;
+}
+
+export interface RunView {
+  status: string;
+  used: Dimensions;
+  budget: { max_steps: number; max_tool_calls: number; max_tokens: number; max_seconds: number };
+  conclusion: string | null;
+  unsupported_citations: number[] | null;
+}
+
+/** A step as the server exposes it: only the fields listed per kind, all others absent. */
+export interface StepView {
+  seq: number;
+  kind: string;
+  created_at: string;
+  text?: string;
+  content?: string;
+  tool_calls?: { id: string; name: string; arguments: unknown }[];
+  unsupported?: number[];
+  call_id?: string;
+  name?: string;
+  evidence_id?: number;
+  raw_chars?: number;
+  truncated?: boolean;
+  reason?: string;
+  message?: string;
+}
+
+export interface EvidenceView {
+  id: number;
+  source: string;
+  tool: string;
+  arguments: unknown;
+  collected_at: string;
+  raw_chars: number;
+  truncated: boolean;
+  compact: string;
+}
+
+export interface CaseDetail {
+  case: { id: string; team_id: string; question: string; status: string; created_at: string };
+  run: RunView;
+  steps: StepView[];
+  evidence: EvidenceView[];
+}
+
+export const fetchCases = (signal?: AbortSignal) => getJson<CaseSummary[]>("/api/cases", signal);
+export const fetchCase = (id: string, signal?: AbortSignal) =>
+  getJson<CaseDetail>(`/api/cases/${id}`, signal);
+export const fetchEvidence = (id: number, signal?: AbortSignal) =>
+  getJson<EvidenceView & { raw: string; raw_sha256: string }>(`/api/evidence/${id}`, signal);
+export const openCase = (csrf: string, teamId: string, question: string) =>
+  send<{ id: string }>("POST", "/api/cases", csrf, { team_id: teamId, question });
+export const cancelCase = (csrf: string, id: string) =>
+  send("POST", `/api/cases/${id}/cancel`, csrf);
+
+/** Teams where the user may ask questions (operator or above). */
+export const askableTeams = (me: Me) => me.memberships.filter((m) => m.role !== "viewer");

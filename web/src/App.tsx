@@ -14,6 +14,9 @@ import Connections from "./Connections";
 import Teams from "./Teams";
 import McpTools from "./McpTools";
 import SetPassword from "./SetPassword";
+import Ask from "./Ask";
+import Case from "./Case";
+import History from "./History";
 
 type Status =
   "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
@@ -122,6 +125,28 @@ function PeopleIcon() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="6" cy="5.5" r="2.5" stroke="currentColor" strokeWidth="1.25" />
       <path d="M1.5 13c.4-2.4 2.2-3.5 4.5-3.5s4.1 1.1 4.5 3.5M11 3.2a2.5 2.5 0 0 1 0 4.6M12 9.8c1.4.4 2.3 1.5 2.5 3.2" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ChatIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2v-7Z"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ClockIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M8 5v3.2l2 1.3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
     </svg>
   );
 }
@@ -313,7 +338,15 @@ function Shell({
   const navGroups = [
     {
       label: t.nav.everyone,
-      items: [{ label: t.nav.tools, href: "/", icon: <GridIcon /> }],
+      items: [
+        ...(me.memberships.length > 0
+          ? [
+              { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
+              { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
+            ]
+          : []),
+        { label: t.nav.tools, href: "/", icon: <GridIcon /> },
+      ],
     },
     {
       label: t.nav.platform,
@@ -374,8 +407,15 @@ function Shell({
       );
   };
 
+  const caseId = /^\/cases\/([0-9a-f-]{36})$/i.exec(path)?.[1];
   const route =
-    path === "/audit" ? (
+    path === "/ask" ? (
+      <Ask me={me} onOpen={onNavigate} />
+    ) : path === "/history" ? (
+      <History me={me} onOpen={onNavigate} />
+    ) : caseId ? (
+      <Case me={me} id={caseId} />
+    ) : path === "/audit" ? (
       admin ? (
         <Audit me={me} />
       ) : (
