@@ -1067,3 +1067,110 @@ async fn cached_tokens_do_not_count_against_the_budget() {
         serde_json::from_value(get_run(&fx, run_id).await.used.0).expect("used");
     assert_eq!(used.tokens, 110);
 }
+
+async fn alias(fx: &Fx, entity: &str, source: &str, selector: &str) {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    alert_sleuth_store::map::store_alias(
+        &mut conn,
+        entity,
+        "service",
+        source,
+        selector,
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("alias");
+}
+
+/// Like `open`, but freezes the environment map of the fixture's source into the case.
+async fn open_with_map(fx: &Fx) -> Uuid {
+    let connectors = std::slice::from_ref(&fx.source);
+    let toolset = detective::snapshot_toolset(&fx.state, fx.team, connectors)
+        .await
+        .expect("snapshot");
+    let map = detective::map_for(&fx.state, connectors)
+        .await
+        .expect("map");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let (_, run) = cases::create(
+        &mut conn,
+        fx.team,
+        "why is checkout slow?",
+        connectors,
+        fx.user,
+        serde_json::to_value(&toolset).expect("toolset json"),
+        serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+        &map,
+    )
+    .await
+    .expect("create case");
+    run.id.0
+}
+
+#[tokio::test]
+async fn turn_message_carries_the_map_of_enabled_sources_only() {
+    let fx = fx("ok", |_| vec![say("done")]).await;
+    let marker = Uuid::new_v4().simple().to_string();
+    alias(
+        &fx,
+        &format!("web-{marker}"),
+        &fx.source,
+        &format!("app=web-{marker}"),
+    )
+    .await;
+    alias(
+        &fx,
+        &format!("db-{marker}"),
+        "elsewhere",
+        &format!("app=db-{marker}"),
+    )
+    .await;
+
+    let run_id = open_with_map(&fx).await;
+    run::execute(&fx.state, run_id).await.expect("run");
+
+    let sent = requests(&fx);
+    let user = sent[0]["messages"][1]["content"]
+        .as_str()
+        .expect("user message");
+    assert!(user.contains(&format!("app=web-{marker}")));
+    assert!(
+        !user.contains(&format!("app=db-{marker}")),
+        "another source's map must not leak"
+    );
+}
+
+#[tokio::test]
+async fn follow_up_keeps_the_first_turns_map() {
+    let fx = fx("ok", |_| vec![say("one"), say("two")]).await;
+    let marker = Uuid::new_v4().simple().to_string();
+    alias(
+        &fx,
+        &format!("web-{marker}"),
+        &fx.source,
+        &format!("app=web-{marker}"),
+    )
+    .await;
+    let first = open_with_map(&fx).await;
+    run::execute(&fx.state, first).await.expect("turn one");
+    alias(
+        &fx,
+        &format!("late-{marker}"),
+        &fx.source,
+        &format!("app=late-{marker}"),
+    )
+    .await;
+    let second = follow_up(&fx, first).await;
+    run::execute(&fx.state, second).await.expect("turn two");
+
+    let sent = requests(&fx);
+    assert_eq!(sent[1]["messages"][1], sent[0]["messages"][1]);
+    assert!(
+        !sent[1]["messages"][1]["content"]
+            .as_str()
+            .expect("text")
+            .contains("late-")
+    );
+}

@@ -9,8 +9,10 @@ pub mod run;
 pub mod worker;
 
 use alert_sleuth_connectors::mcp::McpTool;
-use alert_sleuth_store::tool_policy;
+use alert_sleuth_domain::memory::{MapAlias, MapEntity, MapNote, render_map};
+use alert_sleuth_store::{map, tool_policy};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -145,6 +147,40 @@ pub async fn snapshot_toolset(
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(specs)
+}
+
+/// The environment map of `connectors` rendered for the prompt: confirmed and learned selectors
+/// plus source notes. Empty when there is nothing to show. The store already drops rejected and
+/// evicted entries.
+pub async fn map_for(state: &AppState, connectors: &[String]) -> anyhow::Result<String> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let aliases = map::usable(&mut conn, connectors).await?;
+    let notes = map::notes(&mut conn, connectors).await?;
+    let mut entities: BTreeMap<String, MapEntity> = BTreeMap::new();
+    for alias in aliases {
+        entities
+            .entry(alias.entity.clone())
+            .or_insert_with(|| MapEntity {
+                name: alias.entity,
+                kind: alias.kind,
+                aliases: Vec::new(),
+            })
+            .aliases
+            .push(MapAlias {
+                source: alias.source,
+                selector: alias.selector,
+                confirmed: alias.status == "confirmed",
+            });
+    }
+    let entities: Vec<MapEntity> = entities.into_values().collect();
+    let notes: Vec<MapNote> = notes
+        .into_iter()
+        .map(|n| MapNote {
+            source: n.source,
+            body: n.body,
+        })
+        .collect();
+    Ok(render_map(&entities, &notes))
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{available_connectors, snapshot_toolset, worker};
+use super::{available_connectors, map_for, snapshot_toolset, worker};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
@@ -137,6 +137,9 @@ async fn open(
         .await
         .map_err(ApiError::Internal)?;
 
+    let map = map_for(&state, &connectors)
+        .await
+        .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let (case, run) = cases::create(
         &mut tx,
@@ -146,7 +149,7 @@ async fn open(
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
-        "",
+        &map,
     )
     .await?;
     jobs::enqueue(
@@ -202,6 +205,9 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
 
+    let map = map_for(&state, &connectors)
+        .await
+        .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let run = match cases::add_run(
         &mut tx,
@@ -210,7 +216,7 @@ async fn follow_up(
         &connectors,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
-        "",
+        &map,
     )
     .await?
     {
