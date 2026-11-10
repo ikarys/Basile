@@ -1,0 +1,10 @@
+[package]
+name = "alert-sleuth-forensics"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+regex = "1.13"
+
+[lints]
+workspace = true
