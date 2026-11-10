@@ -268,3 +268,14 @@ pub struct SourceNote {
     pub updated_by: Option<FieldUuid>,
     pub updated_at: FieldDateTime,
 }
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "platform_setting")]
+pub struct PlatformSetting {
+    #[field(primary_key)]
+    pub key: FieldVarchar<1, 64>,
+    pub value: FieldBigInt,
+    pub updated_by: Option<FieldUuid>,
+    #[field(default = "now()")]
+    pub updated_at: FieldDateTime,
+}

@@ -7,6 +7,7 @@ pub mod local_accounts;
 pub mod map;
 pub mod models;
 pub mod sessions;
+pub mod settings;
 pub mod teams;
 pub mod tool_policy;
 pub mod usage;

@@ -1,0 +1,139 @@
+//! Tunable platform settings: a closed list with defaults and bounds.
+
+use crate::run::Budget;
+
+/// One tunable setting. Bounds are inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingDef {
+    pub key: &'static str,
+    pub default: i64,
+    pub min: i64,
+    pub max: i64,
+}
+
+const fn d(key: &'static str, default: i64, min: i64, max: i64) -> SettingDef {
+    SettingDef {
+        key,
+        default,
+        min,
+        max,
+    }
+}
+
+/// Every setting an admin may change.
+pub const DEFS: [SettingDef; 8] = [
+    d("digest_max_chars", 1500, 500, 4000),
+    d("search_page_lines", 30, 10, 100),
+    d("search_max_chars", 3000, 1000, 6000),
+    d("run_max_steps", 30, 5, 100),
+    d("run_max_tool_calls", 20, 1, 100),
+    d("run_max_tokens", 200_000, 20_000, 2_000_000),
+    d("run_max_seconds", 600, 60, 3600),
+    d("discovery_max_tool_calls", 60, 1, 200),
+];
+
+/// The definition of `key`, if it is a known setting.
+pub fn def(key: &str) -> Option<&'static SettingDef> {
+    DEFS.iter().find(|d| d.key == key)
+}
+
+/// The definition of `key` when `value` is within its bounds; `None` for an unknown key or an
+/// out-of-range value.
+pub fn check(key: &str, value: i64) -> Option<&'static SettingDef> {
+    def(key).filter(|d| (d.min..=d.max).contains(&value))
+}
+
+/// Effective settings, defaults overlaid with stored values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub digest_max_chars: usize,
+    pub search_page_lines: usize,
+    pub search_max_chars: usize,
+    pub run_max_steps: u32,
+    pub run_max_tool_calls: u32,
+    pub run_max_tokens: u64,
+    pub run_max_seconds: u64,
+    pub discovery_max_tool_calls: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::from_rows(&[])
+    }
+}
+
+impl Settings {
+    /// Overlay stored rows on the defaults. Unknown keys are ignored, and a value that no longer
+    /// passes [`check`] (bounds changed in a later release) falls back to the default so a stale
+    /// row never fails a run.
+    pub fn from_rows(rows: &[(String, i64)]) -> Self {
+        let get = |key: &str| {
+            let default = def(key).map_or(0, |d| d.default);
+            rows.iter()
+                .find(|(k, v)| k == key && check(k, *v).is_some())
+                .map_or(default, |(_, v)| *v)
+        };
+        // Every value is within a bound far below the target type's range, so `as` cannot wrap.
+        Self {
+            digest_max_chars: get("digest_max_chars") as usize,
+            search_page_lines: get("search_page_lines") as usize,
+            search_max_chars: get("search_max_chars") as usize,
+            run_max_steps: get("run_max_steps") as u32,
+            run_max_tool_calls: get("run_max_tool_calls") as u32,
+            run_max_tokens: get("run_max_tokens") as u64,
+            run_max_seconds: get("run_max_seconds") as u64,
+            discovery_max_tool_calls: get("discovery_max_tool_calls") as u32,
+        }
+    }
+
+    /// Limits for an ask run.
+    pub const fn budget(&self) -> Budget {
+        Budget {
+            max_steps: self.run_max_steps,
+            max_tool_calls: self.run_max_tool_calls,
+            max_tokens: self.run_max_tokens,
+            max_seconds: self.run_max_seconds,
+        }
+    }
+
+    /// Limits for a discovery run: the ask budget with its own tool-call cap.
+    pub const fn discovery_budget(&self) -> Budget {
+        Budget {
+            max_tool_calls: self.discovery_max_tool_calls,
+            ..self.budget()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_todays_budget() {
+        let s = Settings::default();
+        assert_eq!(s.budget(), Budget::DEFAULT);
+        assert_eq!(s.discovery_budget().max_tool_calls, 60);
+    }
+
+    #[test]
+    fn check_refuses_unknown_and_out_of_range() {
+        assert!(check("nope", 1).is_none());
+        assert!(check("digest_max_chars", 499).is_none());
+        assert!(check("digest_max_chars", 4001).is_none());
+        assert!(check("digest_max_chars", 500).is_some());
+        assert!(check("digest_max_chars", 4000).is_some());
+    }
+
+    #[test]
+    fn from_rows_falls_back_on_bad_values() {
+        let rows = vec![
+            ("run_max_steps".to_owned(), 1000),
+            ("nope".to_owned(), 5),
+            ("run_max_seconds".to_owned(), 90),
+        ];
+        let s = Settings::from_rows(&rows);
+        assert_eq!(s.run_max_steps, 30);
+        assert_eq!(s.run_max_seconds, 90);
+    }
+}

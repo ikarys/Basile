@@ -8,6 +8,7 @@ pub mod memory;
 pub mod password;
 pub mod policy;
 pub mod run;
+pub mod settings;
 pub mod tools;
 
 /// Role within one team, ordered from least to most privileged.
