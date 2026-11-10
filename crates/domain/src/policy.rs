@@ -11,6 +11,18 @@ pub enum Action {
     ManagePlatform,
 }
 
+impl Action {
+    /// Stable string form, recorded as the target of denied-access audit events.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ViewPortal => "view_portal",
+            Self::RunTool => "run_tool",
+            Self::ViewAudit => "view_audit",
+            Self::ManagePlatform => "manage_platform",
+        }
+    }
+}
+
 /// Minimum role required for an action.
 pub fn min_role(action: Action) -> Role {
     match action {
@@ -30,6 +42,14 @@ pub fn can(principal: &Principal, action: Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_strings_are_stable() {
+        assert_eq!(Action::ViewPortal.as_str(), "view_portal");
+        assert_eq!(Action::RunTool.as_str(), "run_tool");
+        assert_eq!(Action::ViewAudit.as_str(), "view_audit");
+        assert_eq!(Action::ManagePlatform.as_str(), "manage_platform");
+    }
 
     fn principal_with_roles(roles: Vec<Role>) -> Principal {
         Principal {

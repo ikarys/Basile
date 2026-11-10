@@ -3,7 +3,7 @@
 use alert_sleuth_connectors::llm::Llm;
 use alert_sleuth_connectors::mcp::{McpServer, McpTool};
 use alert_sleuth_domain::policy::Action;
-use alert_sleuth_store::audit::{self, NewAuditEvent, Outcome};
+use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use axum::extract::{Query, State};
 use axum::response::Json;
 use serde::{Deserialize, Serialize};
@@ -242,7 +242,7 @@ async fn record_audit(
         NewAuditEvent {
             actor: &user.principal.subject,
             actor_name: &user.principal.name,
-            action: "llm.test",
+            action: AuditAction::LlmTest,
             target: "llm",
             outcome,
             details,
