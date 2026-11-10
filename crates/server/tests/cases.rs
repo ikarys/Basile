@@ -875,3 +875,503 @@ async fn events_for_a_run_of_another_case_is_not_found() {
     let response = request(state, get(run_a)).await;
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+// ---- human investigation actions ----
+
+async fn act(
+    state: &AppState,
+    who: &Session,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let call = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("cookie", &who.cookie)
+        .header("x-csrf-token", &who.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("build request");
+    let response = request(state.clone(), call).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn add_lead(state: &AppState, who: &Session, case: Uuid, title: &str) -> (StatusCode, Value) {
+    act(
+        state,
+        who,
+        "POST",
+        &format!("/api/cases/{case}/leads"),
+        json!({ "title": title }),
+    )
+    .await
+}
+
+async fn set_status(
+    state: &AppState,
+    who: &Session,
+    case: Uuid,
+    body: Value,
+) -> (StatusCode, Value) {
+    act(
+        state,
+        who,
+        "PUT",
+        &format!("/api/cases/{case}/status"),
+        body,
+    )
+    .await
+}
+
+async fn detail_as(state: &AppState, who: &Session, case: Uuid) -> Value {
+    body_json(
+        request(
+            state.clone(),
+            get_with_cookie(&format!("/api/cases/{case}"), &who.cookie),
+        )
+        .await,
+    )
+    .await
+}
+
+fn lead_id(created: &Value) -> i64 {
+    created["id"].as_i64().expect("lead id")
+}
+
+#[tokio::test]
+async fn viewer_gets_403_on_each_action() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let viewer = member(&state, team, TeamRole::Viewer).await;
+    let (case, _, evidence) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+    let base = format!("/api/cases/{case}");
+    let calls = [
+        ("POST", format!("{base}/leads"), json!({ "title": "x" })),
+        (
+            "POST",
+            format!("{base}/leads/{lead}/dismiss"),
+            json!({ "reason": "x" }),
+        ),
+        (
+            "POST",
+            format!("{base}/evidence/{evidence}/reject"),
+            json!({ "reason": "x" }),
+        ),
+        (
+            "POST",
+            format!("{base}/evidence/{evidence}/restore"),
+            json!({}),
+        ),
+        ("PUT", format!("{base}/status"), json!({ "status": "cold" })),
+    ];
+    for (method, path, body) in calls {
+        let (status, _) = act(&state, &viewer, method, &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_event WHERE actor = $1 AND outcome = 'denied'"
+        )
+        .bind(&viewer.subject)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count"),
+        5
+    );
+}
+
+#[tokio::test]
+async fn non_author_operator_cannot_close() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let author = member(&state, team, TeamRole::Operator).await;
+    let other = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &author).await;
+    let (status, _) = set_status(&state, &other, case, json!({ "status": "cold" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        detail_as(&state, &other, case).await["case"]["status"],
+        "open"
+    );
+    let rights = &detail_as(&state, &other, case).await["rights"];
+    assert_eq!(rights["act"], true);
+    assert_eq!(rights["close"], false);
+}
+
+#[tokio::test]
+async fn author_and_team_admin_can_close() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let author = member(&state, team, TeamRole::Operator).await;
+    let admin = member(&state, team, TeamRole::TeamAdmin).await;
+    let (first, _, _) = seed(&state, team, &author).await;
+    let (second, _, _) = seed(&state, team, &author).await;
+    let cold = json!({ "status": "cold" });
+    assert_eq!(
+        set_status(&state, &author, first, cold.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        set_status(&state, &admin, second, cold).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        audit_count(&state, &admin.subject, "case.status_changed").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn reject_then_restore_moves_level() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, evidence) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+    let mut conn = state.pool.acquire().await.expect("connection");
+    alert_sleuth_store::leads::link(
+        &mut conn,
+        lead,
+        evidence,
+        alert_sleuth_domain::investigation::Stance::For,
+        alert_sleuth_domain::investigation::Strength::Strong,
+    )
+    .await
+    .expect("link");
+    drop(conn);
+    let level = |d: &Value| d["leads"][0]["level"].as_str().expect("level").to_string();
+    assert_eq!(level(&detail_as(&state, &operator, case).await), "medium");
+
+    let path = format!("/api/cases/{case}/evidence/{evidence}");
+    let (status, _) = act(
+        &state,
+        &operator,
+        "POST",
+        &format!("{path}/reject"),
+        json!({ "reason": "stale cache" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rejected = detail_as(&state, &operator, case).await;
+    assert_eq!(level(&rejected), "hypothesis");
+    assert_eq!(rejected["evidence"][0]["admission"], "rejected");
+
+    let (status, _) = act(
+        &state,
+        &operator,
+        "POST",
+        &format!("{path}/restore"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let restored = detail_as(&state, &operator, case).await;
+    assert_eq!(level(&restored), "medium");
+    assert_eq!(restored["evidence"][0]["admission"], "admitted");
+    assert_eq!(restored["leads"][0]["links"][0]["stance"], "for");
+}
+
+#[tokio::test]
+async fn close_then_reopen() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+
+    let (status, _) = set_status(
+        &state,
+        &operator,
+        case,
+        json!({ "status": "solved", "retained_lead": lead }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let closed = detail_as(&state, &operator, case).await;
+    assert_eq!(closed["case"]["status"], "solved");
+    assert_eq!(closed["case"]["retained_lead_id"], lead);
+    assert!(closed["case"]["closed_at"].is_string());
+
+    let (status, _) = set_status(&state, &operator, case, json!({ "status": "open" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let reopened = detail_as(&state, &operator, case).await;
+    assert_eq!(reopened["case"]["status"], "open");
+    assert!(reopened["case"]["retained_lead_id"].is_null());
+    assert!(reopened["case"]["closed_at"].is_null());
+    assert_eq!(
+        add_lead(&state, &operator, case, "dns").await.0,
+        StatusCode::OK
+    );
+
+    let (status, body) = set_status(&state, &operator, case, json!({ "status": "open" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "invalid_transition");
+}
+
+#[tokio::test]
+async fn close_cancels_running_run() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, run, _) = seed(&state, team, &operator).await;
+    let (status, _) = set_status(&state, &operator, case, json!({ "status": "unsolved" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cancelled: bool = sqlx::query_scalar("SELECT cancel_requested FROM run WHERE id = $1")
+        .bind(run)
+        .fetch_one(&state.pool)
+        .await
+        .expect("run");
+    assert!(cancelled);
+}
+
+#[tokio::test]
+async fn closed_case_rejects_actions() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, run, evidence) = seed(&state, team, &operator).await;
+    finish(&state, run).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+    set_status(&state, &operator, case, json!({ "status": "cold" })).await;
+
+    let base = format!("/api/cases/{case}");
+    let calls = [
+        ("POST", format!("{base}/leads"), json!({ "title": "x" })),
+        (
+            "POST",
+            format!("{base}/leads/{lead}/dismiss"),
+            json!({ "reason": "x" }),
+        ),
+        (
+            "POST",
+            format!("{base}/evidence/{evidence}/reject"),
+            json!({ "reason": "x" }),
+        ),
+        (
+            "POST",
+            format!("{base}/evidence/{evidence}/restore"),
+            json!({}),
+        ),
+    ];
+    for (method, path, body) in calls {
+        let (status, body) = act(&state, &operator, method, &path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(body["error"], "case_closed", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn lead_in_other_case_is_404() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (a, _, _) = seed(&state, team, &operator).await;
+    let (b, _, b_evidence) = seed(&state, team, &operator).await;
+    let b_lead = lead_id(&add_lead(&state, &operator, b, "cache").await.1);
+    let (status, _) = act(
+        &state,
+        &operator,
+        "POST",
+        &format!("/api/cases/{a}/leads/{b_lead}/dismiss"),
+        json!({ "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = act(
+        &state,
+        &operator,
+        "POST",
+        &format!("/api/cases/{a}/evidence/{b_evidence}/reject"),
+        json!({ "reason": "x" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = set_status(
+        &state,
+        &operator,
+        a,
+        json!({ "status": "solved", "retained_lead": b_lead }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn human_lead_limit_409() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    for n in 0..20 {
+        assert_eq!(
+            add_lead(&state, &operator, case, &format!("lead {n}"))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    let (status, body) = add_lead(&state, &operator, case, "one too many").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "lead_limit");
+}
+
+#[tokio::test]
+async fn solved_needs_retained_lead() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+    let dismissed = lead_id(&add_lead(&state, &operator, case, "dns").await.1);
+    act(
+        &state,
+        &operator,
+        "POST",
+        &format!("/api/cases/{case}/leads/{dismissed}/dismiss"),
+        json!({ "reason": "no" }),
+    )
+    .await;
+    for body in [
+        json!({ "status": "solved" }),
+        json!({ "status": "solved", "retained_lead": dismissed }),
+        json!({ "status": "solved", "retained_lead": 999_999_999 }),
+        json!({ "status": "bogus" }),
+    ] {
+        let (status, error) = set_status(&state, &operator, case, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"], "invalid_input");
+    }
+    let (status, _) = set_status(&state, &operator, case, json!({ "status": "unsolved" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    set_status(&state, &operator, case, json!({ "status": "open" })).await;
+    let (status, _) = set_status(
+        &state,
+        &operator,
+        case,
+        json!({ "status": "solved", "retained_lead": lead }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn dismissing_twice_and_bad_fields() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
+    let dismiss = format!("/api/cases/{case}/leads/{lead}/dismiss");
+    let (status, _) = act(
+        &state,
+        &operator,
+        "POST",
+        &dismiss,
+        json!({ "reason": "no" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = act(
+        &state,
+        &operator,
+        "POST",
+        &dismiss,
+        json!({ "reason": "no" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "invalid_transition");
+    for title in ["", "two\nlines", "a\u{2028}b"] {
+        let (status, body) = add_lead(&state, &operator, case, title).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{title:?}");
+        assert_eq!(body["error"], "invalid_input");
+    }
+}
+
+#[tokio::test]
+async fn token_in_title_is_redacted() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    let token = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    let (status, _) = add_lead(&state, &operator, case, &format!("leaked {token}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let title: String = sqlx::query_scalar("SELECT title FROM lead WHERE case_id = $1")
+        .bind(case)
+        .fetch_one(&state.pool)
+        .await
+        .expect("title");
+    assert!(!title.contains(&token), "{title}");
+    assert!(title.contains("redacted"), "{title}");
+}
+
+#[tokio::test]
+async fn audit_has_ids_only() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let (case, _, evidence) = seed(&state, team, &operator).await;
+    let lead = lead_id(&add_lead(&state, &operator, case, "TITLE-MARKER").await.1);
+    let base = format!("/api/cases/{case}");
+    act(
+        &state,
+        &operator,
+        "POST",
+        &format!("{base}/leads/{lead}/dismiss"),
+        json!({ "reason": "REASON-MARKER" }),
+    )
+    .await;
+    act(
+        &state,
+        &operator,
+        "POST",
+        &format!("{base}/evidence/{evidence}/reject"),
+        json!({ "reason": "REASON-MARKER" }),
+    )
+    .await;
+    act(
+        &state,
+        &operator,
+        "POST",
+        &format!("{base}/evidence/{evidence}/restore"),
+        json!({}),
+    )
+    .await;
+    set_status(&state, &operator, case, json!({ "status": "cold" })).await;
+    for action in [
+        "lead.added",
+        "lead.dismissed",
+        "evidence.rejected",
+        "evidence.restored",
+        "case.status_changed",
+    ] {
+        assert_eq!(
+            audit_count(&state, &operator.subject, action).await,
+            1,
+            "{action}"
+        );
+    }
+    let details: Vec<String> = sqlx::query_scalar(
+        "SELECT details::text FROM audit_event WHERE actor = $1 AND action LIKE ANY \
+         (ARRAY['lead.%', 'evidence.%', 'case.status_changed'])",
+    )
+    .bind(&operator.subject)
+    .fetch_all(&state.pool)
+    .await
+    .expect("details");
+    assert_eq!(details.len(), 5);
+    for text in details {
+        assert!(!text.contains("MARKER"), "{text}");
+    }
+}

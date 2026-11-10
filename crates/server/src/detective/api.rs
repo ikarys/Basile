@@ -19,7 +19,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,6 +48,14 @@ pub fn routes() -> Router<AppState> {
         .route("/api/cases/{id}/runs", post(follow_up))
         .route("/api/cases/{id}/events", get(events))
         .route("/api/cases/{id}/cancel", post(cancel))
+        .route("/api/cases/{id}/leads", post(leads::add))
+        .route("/api/cases/{id}/leads/{lid}/dismiss", post(leads::dismiss))
+        .route("/api/cases/{id}/evidence/{eid}/reject", post(leads::reject))
+        .route(
+            "/api/cases/{id}/evidence/{eid}/restore",
+            post(leads::restore),
+        )
+        .route("/api/cases/{id}/status", put(leads::status))
         .route("/api/teams/{team_id}/connectors", get(connectors))
         .route("/api/evidence/{id}", get(evidence))
 }
@@ -363,6 +371,7 @@ struct EvidenceView {
     raw_chars: i64,
     truncated: bool,
     compact: String,
+    admission: String,
 }
 
 impl TryFrom<&Evidence> for EvidenceView {
@@ -382,6 +391,7 @@ impl TryFrom<&Evidence> for EvidenceView {
             raw_chars: e.raw_chars.0,
             truncated: e.truncated.0,
             compact: e.compact.0.clone(),
+            admission: e.admission.to_string(),
         })
     }
 }
@@ -420,6 +430,52 @@ async fn detail(
         .iter()
         .map(EvidenceView::try_from)
         .collect::<ApiResult<Vec<_>>>()?;
+    let (lead_rows, link_rows, assessment) = leads::snapshot(&mut conn, id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let lead_views: Vec<Value> = lead_rows
+        .iter()
+        .map(|lead| {
+            let lead_id = lead.id.0.unwrap_or_default();
+            let score = assessment.scores.get(&lead_id);
+            let links: Vec<Value> = link_rows
+                .iter()
+                .filter(|k| k.lead_id.0 == lead_id)
+                .map(|k| {
+                    json!({
+                        "evidence_id": k.evidence_id.0,
+                        "stance": &*k.stance,
+                        "strength": &*k.strength,
+                    })
+                })
+                .collect();
+            json!({
+                "id": lead_id,
+                "title": &*lead.title,
+                "status": &*lead.status,
+                "origin": &*lead.origin,
+                "reason": lead.reason.as_deref(),
+                "level": score.map(|s| s.level.as_str()),
+                "net": score.map(|s| s.net),
+                "links": links,
+            })
+        })
+        .collect();
+    // A discovery case has no team, no leads and no human controls.
+    let rights = match team_id {
+        Some(team) => {
+            let is_author = case.created_by.0 == user.user_id;
+            json!({
+                "act": policy::can(&user.principal, Action::RunTool, Scope::Team(team)),
+                "close": policy::can(
+                    &user.principal,
+                    Action::CloseCase,
+                    Scope::Case { team, is_author },
+                ),
+            })
+        }
+        None => json!({ "act": false, "close": false }),
+    };
     Ok(Json(json!({
         "case": {
             "id": case.id.0,
@@ -428,9 +484,14 @@ async fn detail(
             "question": case.question.0,
             "status": &*case.status,
             "created_at": case.created_at.0,
+            "retained_lead_id": case.retained_lead_id.as_ref().map(|r| r.0),
+            "closed_at": case.closed_at.as_ref().map(|t| t.0),
         },
         "runs": runs,
         "evidence": evidence,
+        "leads": lead_views,
+        "ambiguous": assessment.ambiguous.map(|(a, b)| [a, b]),
+        "rights": rights,
     })))
 }
 
