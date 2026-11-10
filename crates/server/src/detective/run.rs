@@ -164,19 +164,20 @@ impl Ctx<'_> {
             return Ok(());
         }
         loop {
-            let mut conn = self.conn().await?;
-            let cancelled = cases::get_run(&mut conn, self.run_id)
-                .await?
-                .is_some_and(|run| run.cancel_requested.0);
-            drop(conn);
-            if cancelled {
+            if self.cancelled().await? {
                 return self.finish(RunStatus::Cancelled, None, None, None).await;
             }
 
             let steps = self.steps().await?;
+            if let Some((_, payload)) = steps.last().filter(|(kind, _)| kind == "conclusion") {
+                return self.resume_concluded(&steps, payload).await;
+            }
             let pending = pending_calls(&steps);
             if !pending.is_empty() {
                 for call in pending {
+                    if self.cancelled().await? {
+                        break;
+                    }
                     self.handle_call(call).await?;
                 }
                 continue;
@@ -192,6 +193,39 @@ impl Ctx<'_> {
         }
     }
 
+    async fn cancelled(&self) -> anyhow::Result<bool> {
+        let mut conn = self.conn().await?;
+        Ok(cases::get_run(&mut conn, self.run_id)
+            .await?
+            .is_some_and(|run| run.cancel_requested.0))
+    }
+
+    /// A crash after the conclusion step but before the run state: finish from the log, without
+    /// another model call.
+    async fn resume_concluded(
+        &self,
+        steps: &[(String, Value)],
+        conclusion: &Value,
+    ) -> anyhow::Result<()> {
+        let exhausted = steps
+            .iter()
+            .any(|(kind, p)| kind == "notice" && p["text"] == BUDGET_NOTICE);
+        let unsupported: Vec<i64> =
+            serde_json::from_value(conclusion["unsupported"].clone()).unwrap_or_default();
+        let status = if exhausted {
+            RunStatus::BudgetExhausted
+        } else {
+            RunStatus::Succeeded
+        };
+        self.finish(
+            status,
+            conclusion["text"].as_str(),
+            Some(&unsupported),
+            None,
+        )
+        .await
+    }
+
     /// One model turn. `Some` ends the loop with that outcome.
     async fn ask(
         &mut self,
@@ -202,9 +236,12 @@ impl Ctx<'_> {
         };
         let messages = prompt::messages(steps, &self.evidence_texts().await?);
         let tools = prompt::tools_json(&self.toolset);
-        let Ok(completion) = llm.chat(prompt::SYSTEM, messages, tools).await else {
-            tracing::warn!(run = %self.run_id, "model call failed");
-            return Ok(Some(self.fail("model_error").await));
+        let completion = match llm.chat(prompt::SYSTEM, messages, tools).await {
+            Ok(completion) => completion,
+            Err(error) => {
+                self.log_model_error(&error);
+                return Ok(Some(self.fail("model_error").await));
+            }
         };
         self.record(&completion, llm.model()).await?;
 
@@ -235,6 +272,21 @@ impl Ctx<'_> {
         )
         .await?;
         Ok(None)
+    }
+
+    /// Only the class of a model error is logged: its text can echo the prompt or the response.
+    fn log_model_error(&self, error: &anyhow::Error) {
+        let text = error.to_string();
+        let class = if text.contains("did not answer") {
+            "timeout"
+        } else if text.contains("LLM HTTP") {
+            "http_status"
+        } else if text.contains("bad SSE chunk") || text.contains("LLM error") {
+            "parse"
+        } else {
+            "other"
+        };
+        tracing::warn!(run = %self.run_id, class, "model call failed");
     }
 
     async fn record(
@@ -291,9 +343,9 @@ impl Ctx<'_> {
                     .as_str()
                     .is_some_and(|t| t.starts_with(CITATION_NOTICE))
         });
-        self.step("assistant", json!({ "content": text, "tool_calls": [] }))
-            .await?;
         if !unsupported.is_empty() && !corrected {
+            self.step("assistant", json!({ "content": text, "tool_calls": [] }))
+                .await?;
             let ids = unsupported
                 .iter()
                 .map(|id| format!("E-{id}"))
@@ -324,7 +376,10 @@ impl Ctx<'_> {
 
     /// Out of budget: one last model call without tools for a partial answer.
     async fn wrap_up(&mut self, steps: &[(String, Value)]) -> anyhow::Result<()> {
-        if steps.last().is_none_or(|(kind, _)| kind != "notice") {
+        let noticed = steps
+            .last()
+            .is_some_and(|(kind, payload)| kind == "notice" && payload["text"] == BUDGET_NOTICE);
+        if !noticed {
             self.step("notice", json!({ "text": BUDGET_NOTICE }))
                 .await?;
         }
@@ -337,9 +392,9 @@ impl Ctx<'_> {
                         self.record(&completion, llm.model()).await?;
                         Some(completion.content)
                     }
-                    Err(_) => {
-                        tracing::warn!(run = %self.run_id, "model call failed");
-                        None
+                    Err(error) => {
+                        self.log_model_error(&error);
+                        return self.fail("model_error").await;
                     }
                 }
             }
@@ -351,8 +406,6 @@ impl Ctx<'_> {
                 .await;
         };
         let unsupported = self.unsupported(&text).await?;
-        self.step("assistant", json!({ "content": text, "tool_calls": [] }))
-            .await?;
         self.step(
             "conclusion",
             json!({ "text": text, "unsupported": unsupported }),
@@ -378,8 +431,10 @@ impl Ctx<'_> {
             let (kind, payload) = answer("rejected", "reason", "tool not available");
             return self.step(kind, payload).await;
         };
-        if self.used.tool_calls >= self.budget.max_tool_calls {
-            let (kind, payload) = answer("rejected", "reason", "tool call budget reached");
+        if self.used.tool_calls >= self.budget.max_tool_calls
+            || self.used.steps >= self.budget.max_steps
+        {
+            let (kind, payload) = answer("rejected", "reason", "budget reached");
             return self.step(kind, payload).await;
         }
         let arguments = if call.arguments.trim().is_empty() {
@@ -436,7 +491,8 @@ impl Ctx<'_> {
             return self.step(kind, payload).await;
         }
 
-        let stored = redact(&extract_text(&result));
+        // Scrubbed before hashing so the stored hash matches the stored text.
+        let stored = redact(&cases::scrub(&extract_text(&result)));
         let raw_chars = i64::try_from(stored.chars().count()).unwrap_or(i64::MAX);
         let (raw, truncated) = cap(&stored, RAW_MAX_CHARS);
         let mut conn = self.conn().await?;

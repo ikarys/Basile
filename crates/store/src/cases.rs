@@ -22,6 +22,25 @@ pub struct CaseSummary {
     pub run_status: Option<String>,
 }
 
+/// Postgres text and jsonb reject NUL. Hostile tool output and model text can carry it, so every
+/// insert in this module goes through these two before binding.
+pub fn scrub(text: &str) -> String {
+    text.replace('\0', "\u{fffd}")
+}
+
+fn scrub_json(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(scrub(&s)),
+        Value::Array(items) => Value::Array(items.into_iter().map(scrub_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (scrub(&k), scrub_json(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// Evidence to store. The caller redacts and caps `raw` first; `raw_sha256` is the hash of that
 /// stored content.
 #[derive(Clone, Debug)]
@@ -164,7 +183,7 @@ pub async fn append_step(
     )
     .bind(run_id)
     .bind(kind)
-    .bind(payload)
+    .bind(scrub_json(payload))
     .fetch_one(&mut *conn)
     .await
     .map_err(db)
@@ -203,7 +222,7 @@ pub async fn set_run_state(
     .bind(run_id)
     .bind(status.as_str())
     .bind(used)
-    .bind(conclusion)
+    .bind(conclusion.map(scrub))
     .bind(unsupported.map(|ids| serde_json::json!(ids)))
     .bind(error)
     .execute(&mut *conn)
@@ -238,12 +257,12 @@ pub async fn add_evidence(conn: &mut PgConnection, e: NewEvidence) -> Result<i64
     .bind(e.run_id)
     .bind(e.source)
     .bind(e.tool)
-    .bind(e.arguments)
-    .bind(e.raw)
+    .bind(scrub_json(e.arguments))
+    .bind(scrub(&e.raw))
     .bind(e.raw_sha256)
     .bind(e.raw_chars)
     .bind(e.truncated)
-    .bind(e.compact)
+    .bind(scrub(&e.compact))
     .bind(e.admission)
     .fetch_one(&mut *conn)
     .await

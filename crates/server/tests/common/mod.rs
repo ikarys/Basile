@@ -258,6 +258,18 @@ pub async fn start_fake_mcp(
     tools: serde_json::Value,
     results: HashMap<String, serde_json::Value>,
 ) -> (String, Arc<AtomicUsize>) {
+    start_fake_mcp_with(tools, results, None).await
+}
+
+/// Awaited by the fake MCP server after it counts a `tools/call`, before it answers.
+pub type OnCall = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// Like [`start_fake_mcp`], with a hook that runs on every `tools/call`.
+pub async fn start_fake_mcp_with(
+    tools: serde_json::Value,
+    results: HashMap<String, serde_json::Value>,
+    on_call: Option<OnCall>,
+) -> (String, Arc<AtomicUsize>) {
     use serde_json::{Value, json};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -270,6 +282,7 @@ pub async fn start_fake_mcp(
         let tools = tools.clone();
         let results = results.clone();
         let counter = counter.clone();
+        let on_call = on_call.clone();
         async move {
             let Some(id) = req.get("id").cloned() else {
                 return (axum::http::StatusCode::ACCEPTED, axum::Json(Value::Null));
@@ -282,6 +295,9 @@ pub async fn start_fake_mcp(
                 }),
                 Some("tools/call") => {
                     counter.fetch_add(1, Ordering::SeqCst);
+                    if let Some(hook) = &on_call {
+                        hook().await;
+                    }
                     let text = match results.get(req["params"]["name"].as_str().unwrap_or("")) {
                         Some(Value::String(text)) => text.clone(),
                         Some(other) => other.to_string(),
