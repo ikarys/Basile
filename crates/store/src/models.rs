@@ -170,6 +170,11 @@ pub struct Case {
     #[field(on_delete = "restrict")]
     pub created_by: ForeignKey<AppUser>,
     pub created_at: FieldDateTime,
+    /// BIGINT foreign key to `lead` (ON DELETE SET NULL), which `ForeignKey` cannot express.
+    pub retained_lead_id: Option<FieldBigInt>,
+    #[field(on_delete = "set_null")]
+    pub closed_by: Option<ForeignKey<AppUser>>,
+    pub closed_at: Option<FieldDateTime>,
 }
 
 #[derive(Model, Clone, Debug)]
@@ -223,6 +228,40 @@ pub struct Evidence {
     pub compact: FieldText,
     #[field(default = "'admitted'")]
     pub admission: FieldVarchar<1, 16>,
+    pub admission_reason: Option<FieldVarchar<1, 500>>,
+    #[field(on_delete = "set_null")]
+    pub admission_by: Option<ForeignKey<AppUser>>,
+}
+
+/// A hypothesis of a case.
+#[derive(Model, Clone, Debug)]
+#[model(table = "lead")]
+pub struct Lead {
+    pub id: FieldAutoBigInt,
+    pub case_id: ForeignKey<Case>,
+    pub title: FieldVarchar<1, 200>,
+    #[field(default = "'open'")]
+    pub status: FieldVarchar<1, 16>,
+    pub origin: FieldVarchar<1, 16>,
+    pub reason: Option<FieldVarchar<1, 500>>,
+    #[field(on_delete = "set_null")]
+    pub created_by: Option<ForeignKey<AppUser>>,
+    pub created_at: FieldDateTime,
+    pub updated_at: FieldDateTime,
+}
+
+/// Evidence weighed for or against a lead. Both ids are BIGINT foreign keys (ON DELETE CASCADE)
+/// that `ForeignKey` cannot express; the migration carries them.
+#[derive(Model, Clone, Debug)]
+#[model(table = "lead_link")]
+pub struct LeadLink {
+    #[field(primary_key)]
+    pub lead_id: FieldBigInt,
+    #[field(primary_key)]
+    pub evidence_id: FieldBigInt,
+    pub stance: FieldVarchar<1, 8>,
+    pub strength: FieldVarchar<1, 8>,
+    pub created_at: FieldDateTime,
 }
 
 #[derive(Model, Clone, Debug)]

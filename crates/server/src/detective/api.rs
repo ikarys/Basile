@@ -223,11 +223,12 @@ async fn follow_up(
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
+        "",
     )
     .await?
     {
         AddRun::Added(run) => run,
-        AddRun::Busy => return Err(ApiError::Conflict("run_in_progress")),
+        AddRun::Busy | AddRun::Closed => return Err(ApiError::Conflict("run_in_progress")),
     };
     jobs::enqueue(
         &mut tx,

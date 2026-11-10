@@ -39,6 +39,11 @@ pub enum AuditAction {
     MapNoteUpdated,
     DiscoveryStarted,
     PlatformSettingUpdated,
+    LeadAdded,
+    LeadDismissed,
+    EvidenceRejected,
+    EvidenceRestored,
+    CaseStatusChanged,
 }
 
 impl AuditAction {
@@ -66,6 +71,11 @@ impl AuditAction {
             Self::MapNoteUpdated => "map.note_updated",
             Self::DiscoveryStarted => "discovery.started",
             Self::PlatformSettingUpdated => "platform.setting_updated",
+            Self::LeadAdded => "lead.added",
+            Self::LeadDismissed => "lead.dismissed",
+            Self::EvidenceRejected => "evidence.rejected",
+            Self::EvidenceRestored => "evidence.restored",
+            Self::CaseStatusChanged => "case.status_changed",
         }
     }
 }
@@ -183,6 +193,14 @@ mod tests {
         assert_eq!(
             AuditAction::PlatformSettingUpdated.as_str(),
             "platform.setting_updated"
+        );
+        assert_eq!(AuditAction::LeadAdded.as_str(), "lead.added");
+        assert_eq!(AuditAction::LeadDismissed.as_str(), "lead.dismissed");
+        assert_eq!(AuditAction::EvidenceRejected.as_str(), "evidence.rejected");
+        assert_eq!(AuditAction::EvidenceRestored.as_str(), "evidence.restored");
+        assert_eq!(
+            AuditAction::CaseStatusChanged.as_str(),
+            "case.status_changed"
         );
     }
 }
