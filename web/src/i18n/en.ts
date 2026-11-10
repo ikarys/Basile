@@ -299,6 +299,7 @@ export const en = {
     outcomeError: (message: string) => `failed: ${message}`,
     connectors: "Connectors",
     connectorsHint: "Sources the agent may query on your next turn. All are off until you enable them.",
+    connectorsRemoved: (ids: string) => `No longer available, turned off: ${ids}`,
     noConnectors: "No connector is available to this team.",
     manageConnectors: "Manage MCP tools",
     sources: "Sources",

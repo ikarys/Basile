@@ -310,6 +310,7 @@ function timelineOf(
 function ConnectorsPanel({
   available,
   selected,
+  removed,
   onToggle,
   disabled,
   manageHref,
@@ -317,6 +318,7 @@ function ConnectorsPanel({
 }: {
   available: Connector[] | null;
   selected: string[];
+  removed: string[];
   onToggle: (id: string) => void;
   disabled: boolean;
   manageHref: string | null;
@@ -324,9 +326,16 @@ function ConnectorsPanel({
 }) {
   const { t } = useI18n();
   if (available === null) return <p className="text-sm text-drift">{t.nav.loading}</p>;
+  const notice =
+    removed.length > 0 ? (
+      <p role="status" className="mb-3 text-[13px] text-signal">
+        {t.caseView.connectorsRemoved(removed.join(", "))}
+      </p>
+    ) : null;
   if (available.length === 0) {
     return (
       <div className="space-y-2 text-sm text-drift">
+        {notice}
         <p>{t.caseView.noConnectors}</p>
         {manageHref !== null && (
           <a
@@ -345,6 +354,7 @@ function ConnectorsPanel({
   }
   return (
     <div>
+      {notice}
       <p className="mb-3 text-[13px] text-drift">{t.caseView.connectorsHint}</p>
       <ul className="space-y-1">
         {available.map((connector) => {
@@ -386,6 +396,7 @@ export default function Conversation({
   const [steps, setSteps] = useState<Record<string, StepView[]>>({});
   const [available, setAvailable] = useState<Connector[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [removed, setRemoved] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -432,6 +443,7 @@ export default function Conversation({
     setSteps({});
     setError(null);
     setSelected([]);
+    setRemoved([]);
     setTab(id === null ? "connectors" : null);
     void refresh().then((first) => {
       const last = first?.runs[first.runs.length - 1];
@@ -484,6 +496,15 @@ export default function Conversation({
     return () => controller.abort();
   }, [teamId, canAsk]);
 
+  // A chosen connector the team no longer has is turned off visibly, never dropped at submit.
+  useEffect(() => {
+    if (available === null) return;
+    const gone = selected.filter((s) => !available.some((a) => a.id === s));
+    if (gone.length === 0) return;
+    setSelected((current) => current.filter((s) => !gone.includes(s)));
+    setRemoved((current) => [...new Set([...current, ...gone])]);
+  }, [available, selected]);
+
   useEffect(() => {
     if (focusSource === null || tab !== "sources") return;
     const target = document.getElementById(`source-${focusSource}`);
@@ -499,14 +520,14 @@ export default function Conversation({
 
   // Same unit as the server's limit: characters, not UTF-16 units.
   const length = Array.from(question.trim()).length;
-  const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null;
+  const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!valid || busy) return;
     setBusy(true);
     setError(null);
-    const connectors = selected.filter((s) => available?.some((a) => a.id === s));
+    const connectors = [...selected].sort();
     try {
       if (id === null) {
         const opened = await openCase(me.csrf_token, teamId, question.trim(), connectors);
@@ -577,6 +598,7 @@ export default function Conversation({
         <ConnectorsPanel
           available={available}
           selected={selected}
+          removed={removed}
           disabled={streamRun !== null}
           onToggle={(connector) =>
             setSelected((current) =>

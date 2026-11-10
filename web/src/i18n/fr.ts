@@ -306,6 +306,7 @@ export const fr: Messages = {
     outcomeError: (message: string) => `échec : ${message}`,
     connectors: "Connecteurs",
     connectorsHint: "Sources que l'agent peut interroger au prochain tour. Tout est désactivé tant que vous ne l'activez pas.",
+    connectorsRemoved: (ids: string) => `Plus disponible, désactivé : ${ids}`,
     noConnectors: "Aucun connecteur n'est disponible pour cette équipe.",
     manageConnectors: "Gérer les outils MCP",
     sources: "Sources",
