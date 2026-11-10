@@ -412,7 +412,7 @@ function Shell({
     path === "/ask" ? (
       <Ask me={me} onOpen={onNavigate} />
     ) : path === "/history" ? (
-      <History me={me} onOpen={onNavigate} />
+      <History onOpen={onNavigate} />
     ) : caseId ? (
       <Case me={me} id={caseId} />
     ) : path === "/audit" ? (

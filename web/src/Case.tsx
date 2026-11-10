@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   HttpError,
   cancelCase,
@@ -202,6 +202,7 @@ function Evidence({ item }: { item: EvidenceView }) {
         <button
           type="button"
           onClick={toggle}
+          aria-expanded={open}
           disabled={busy}
           className="rounded-md border border-rule px-2 py-0.5 text-[13px] text-fog hover:bg-deck disabled:opacity-50"
         >
@@ -233,8 +234,12 @@ export default function Case({ me, id }: { me: Me; id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [live, setLive] = useState(false);
+  // Only the newest fetch may land; a slow older one must not undo the `end` refetch.
+  const latest = useRef(0);
+  const knownEvidence = useRef(new Set<number>());
 
   const apply = useCallback((next: CaseDetail) => {
+    knownEvidence.current = new Set(next.evidence.map((e) => e.id));
     setDetail(next);
     setSteps((current) => mergeSteps(current, next.steps));
     return next;
@@ -248,14 +253,26 @@ export default function Case({ me, id }: { me: Me; id: string }) {
     setError(null);
     setLive(false);
 
-    const finish = () =>
-      fetchCase(id, controller.signal).then(apply, (failure) => {
-        if (!controller.signal.aborted) setError(errorMessage(failure));
-      });
+    const load = () => {
+      const ticket = ++latest.current;
+      return fetchCase(id, controller.signal).then(
+        (next) => {
+          if (ticket === latest.current) apply(next);
+          return next;
+        },
+        (failure) => {
+          if (!controller.signal.aborted) setError(errorMessage(failure));
+          return null;
+        },
+      );
+    };
+    const finish = () => void load();
+    // Ids already asked for, so a replayed burst of tool results costs one refetch per new row.
+    const requested = new Set<number>();
 
-    fetchCase(id, controller.signal).then(
+    load().then(
       (first) => {
-        apply(first);
+        if (!first) return;
         if (TERMINAL.includes(first.run.status)) return;
         setLive(true);
         // The browser reconnects by itself and resends Last-Event-ID; merging by seq absorbs replays.
@@ -265,7 +282,11 @@ export default function Case({ me, id }: { me: Me; id: string }) {
             const step = JSON.parse(event.data) as StepView;
             setSteps((current) => mergeSteps(current, [step]));
             // Evidence rows appear with their tool_result; the list must have them for the links.
-            if (step.kind === "tool_result") void finish();
+            const row = step.evidence_id;
+            if (step.kind === "tool_result" && row !== undefined && !knownEvidence.current.has(row) && !requested.has(row)) {
+              requested.add(row);
+              finish();
+            }
           } catch {
             // A frame that is not a step view is ignored; the final refetch is authoritative.
           }
@@ -273,11 +294,15 @@ export default function Case({ me, id }: { me: Me; id: string }) {
         source.addEventListener("end", () => {
           source?.close();
           setLive(false);
-          void finish();
+          finish();
         });
-      },
-      (failure) => {
-        if (!controller.signal.aborted) setError(errorMessage(failure));
+        // Transient errors reconnect natively; CLOSED means the browser gave up (401, 403, 404).
+        source.onerror = () => {
+          if (source?.readyState === EventSource.CLOSED) {
+            setLive(false);
+            setError(t.caseView.streamLost);
+          }
+        };
       },
     );
 
@@ -361,7 +386,7 @@ export default function Case({ me, id }: { me: Me; id: string }) {
         {steps.length === 0 ? (
           <p className="mt-2 text-sm text-drift">{t.caseView.noSteps}</p>
         ) : (
-          <ol className="mt-2">
+          <ol className="mt-2" aria-live="polite">
             {steps.map((step) => (
               <StepRow key={step.seq} step={step} />
             ))}

@@ -67,10 +67,12 @@ export default function Ask({ me, onOpen }: { me: Me; onOpen: (path: string) => 
           onChange={(e) => setQuestion(e.target.value)}
           placeholder={t.ask.placeholder}
           rows={6}
+          aria-describedby="question-count"
           className="mt-1 w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus:border-signal"
         />
         <div className="mt-3 flex items-center justify-between gap-3">
           <span
+            id="question-count"
             className={`text-[13px] ${length > MAX_CHARS ? "text-down" : "text-drift"}`}
           >
             {t.ask.counter(formatNumber(length), formatNumber(MAX_CHARS))}
