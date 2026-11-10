@@ -14,7 +14,9 @@ async fn local_state(ip_header: Option<&str>) -> AppState {
     state_with(
         |config| {
             config.auth_sources.local = true;
-            config.client_ip_header = ip_header.map(str::to_string);
+            // Always trust the header: without it every test would share one "ip:unknown" bucket,
+            // and failures left in the shared test database would throttle later runs.
+            config.client_ip_header = Some(ip_header.unwrap_or("x-forwarded-for").to_string());
         },
         |_| {},
     )
@@ -41,9 +43,8 @@ fn post_json(path: &str, body: serde_json::Value, ip: Option<&str>) -> Request<B
         .method("POST")
         .uri(path)
         .header("content-type", "application/json");
-    if let Some(ip) = ip {
-        builder = builder.header("x-forwarded-for", ip);
-    }
+    let ip = ip.map_or_else(random_ip, str::to_string);
+    builder = builder.header("x-forwarded-for", ip);
     builder.body(Body::from(body.to_string())).expect("request")
 }
 
@@ -300,4 +301,67 @@ async fn secrets_never_reach_audit_rows() {
     .await
     .expect("count");
     assert_eq!(leaked, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_guesses_cannot_outrun_the_user_limit() {
+    let state = local_state(None).await;
+    let username = account(&state, true).await;
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let state = state.clone();
+        let username = username.clone();
+        tasks.spawn(async move {
+            request(state, login_request(&username, "wrong password!", None))
+                .await
+                .status()
+        });
+    }
+    let mut verified = 0;
+    let mut throttled = 0;
+    while let Some(status) = tasks.join_next().await {
+        match status.expect("task") {
+            StatusCode::UNAUTHORIZED => verified += 1,
+            StatusCode::TOO_MANY_REQUESTS => throttled += 1,
+            other => panic!("unexpected {other}"),
+        }
+    }
+
+    assert_eq!(verified, 5);
+    assert_eq!(throttled, 7);
+}
+
+#[tokio::test]
+async fn set_password_checks_the_token_before_the_password() {
+    let state = local_state(None).await;
+    // A short password with an unknown token must be answered as an invalid token: the
+    // token is validated first, so junk requests never reach the (expensive) hashing step.
+    let response = request(
+        state,
+        post_json(
+            "/auth/local/set-password",
+            serde_json::json!({ "token": "nonsense", "password": "short" }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(response).await["error"], "invalid_token");
+}
+
+#[tokio::test]
+async fn audit_actor_of_an_invalid_username_is_a_placeholder() {
+    let state = local_state(None).await;
+    let nonce = uuid::Uuid::new_v4().simple();
+    let bad = format!("evil\nname-{nonce}");
+
+    request(state.clone(), login_request(&bad, "wrong password!", None)).await;
+
+    let raw: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_event WHERE actor LIKE $1")
+        .bind(format!("%{nonce}%"))
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+    assert_eq!(raw, 0, "raw username must not reach the audit actor");
 }

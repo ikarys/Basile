@@ -126,6 +126,53 @@ pub async fn consume_set_token(
     .map_err(db)
 }
 
+/// Lock a live set-password token (unspent, unexpired) for the rest of the transaction and
+/// return its user. Lets a caller refuse a junk token before doing any expensive work, and
+/// guarantees the later [`consume_set_token`] in the same transaction finds it.
+pub async fn lock_set_token(conn: &mut PgConnection, token: &str) -> Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT user_id FROM local_credential \
+         WHERE set_token_hash = $1 AND set_token_expires_at > now() FOR UPDATE",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Admit one login attempt against its throttle keys, atomically. Run it in a transaction: the
+/// advisory locks serialise concurrent attempts per key, so parallel guesses cannot all pass
+/// the count before any of them is recorded. When both keys are under their limits the attempt
+/// is recorded on both (the caller clears the user key on success) and `true` is returned;
+/// otherwise nothing is recorded.
+pub async fn admit_attempt(
+    conn: &mut PgConnection,
+    user_key: &str,
+    ip_key: &str,
+    since: DateTime<Utc>,
+    max_user: i64,
+    max_ip: i64,
+) -> Result<bool> {
+    // A fixed order keeps two attempts that share both keys from deadlocking.
+    let mut keys = [user_key, ip_key];
+    keys.sort_unstable();
+    for key in keys {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(key)
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+    }
+    if recent_failures(conn, user_key, since).await? >= max_user
+        || recent_failures(conn, ip_key, since).await? >= max_ip
+    {
+        return Ok(false);
+    }
+    record_failure(conn, user_key).await?;
+    record_failure(conn, ip_key).await?;
+    Ok(true)
+}
+
 /// Record a failed login for a throttle key (for example username plus IP).
 pub async fn record_failure(conn: &mut PgConnection, key: &str) -> Result<()> {
     sqlx::query("INSERT INTO login_failure (key, failed_at) VALUES ($1, now())")
