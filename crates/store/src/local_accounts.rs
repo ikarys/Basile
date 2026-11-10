@@ -143,8 +143,8 @@ pub async fn lock_set_token(conn: &mut PgConnection, token: &str) -> Result<Opti
 /// Admit one login attempt against its throttle keys, atomically. Run it in a transaction: the
 /// advisory locks serialise concurrent attempts per key, so parallel guesses cannot all pass
 /// the count before any of them is recorded. When both keys are under their limits the attempt
-/// is recorded on both (the caller clears the user key on success) and `true` is returned;
-/// otherwise nothing is recorded.
+/// is recorded on both and the id of the IP row is returned (the caller clears the user key and
+/// calls [`forget_attempt`] with that id on success); otherwise nothing is recorded.
 pub async fn admit_attempt(
     conn: &mut PgConnection,
     user_key: &str,
@@ -152,7 +152,7 @@ pub async fn admit_attempt(
     since: DateTime<Utc>,
     max_user: i64,
     max_ip: i64,
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     // A fixed order keeps two attempts that share both keys from deadlocking.
     let mut keys = [user_key, ip_key];
     keys.sort_unstable();
@@ -166,11 +166,28 @@ pub async fn admit_attempt(
     if recent_failures(conn, user_key, since).await? >= max_user
         || recent_failures(conn, ip_key, since).await? >= max_ip
     {
-        return Ok(false);
+        return Ok(None);
     }
     record_failure(conn, user_key).await?;
-    record_failure(conn, ip_key).await?;
-    Ok(true)
+    let id = sqlx::query_scalar(
+        "INSERT INTO login_failure (key, failed_at) VALUES ($1, now()) RETURNING id",
+    )
+    .bind(ip_key)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(Some(id))
+}
+
+/// Drop one attempt row by the id [`admit_attempt`] returned, so a successful login does not
+/// spend the IP budget while other attempts from the same address still count.
+pub async fn forget_attempt(conn: &mut PgConnection, id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM login_failure WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(())
 }
 
 /// Record a failed login for a throttle key (for example username plus IP).
