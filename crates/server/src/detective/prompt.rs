@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use super::ToolSpec;
 
+/// Stored as a `notice` step when a run hits its budget; see [`earlier_turn`].
+pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far.";
+
 /// The fixed system prompt.
 pub const SYSTEM: &str = "\
 You are the detective of an operations platform. You investigate a question from an SRE or \
@@ -155,9 +158,35 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
         .collect()
 }
 
+/// The messages of a finished turn, replayed ahead of a later one. The budget notice only made
+/// sense inside its own turn; replayed, it would tell the model not to use tools in the next
+/// one. Dropping it is deterministic, so the prefix is stable from then on.
+pub fn earlier_turn(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Vec<Value> {
+    let kept: Vec<(String, Value)> = steps
+        .iter()
+        .filter(|(kind, payload)| !(kind == "notice" && payload["text"] == BUDGET_NOTICE))
+        .cloned()
+        .collect();
+    close_orphans(messages(&kept, compact))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_turn_drops_the_budget_notice_but_the_current_turn_keeps_it() {
+        let steps = vec![
+            step("question", json!({ "text": "why?" })),
+            step("notice", json!({ "text": BUDGET_NOTICE })),
+            step("conclusion", json!({ "text": "partial" })),
+        ];
+        let earlier = earlier_turn(&steps, &HashMap::new());
+        assert!(!earlier.iter().any(|m| m["content"] == BUDGET_NOTICE));
+        assert_eq!(earlier.len(), 2);
+        let current = messages(&steps, &HashMap::new());
+        assert!(current.iter().any(|m| m["content"] == BUDGET_NOTICE));
+    }
 
     fn step(kind: &str, payload: Value) -> (String, Value) {
         (kind.to_string(), payload)
