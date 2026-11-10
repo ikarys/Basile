@@ -1006,3 +1006,56 @@ async fn deleting_user_with_cases_is_refused() {
     assert!(res.is_err());
     assert!(cases::get(&mut conn, case.id.0).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn local_account_delete_cascades_and_keeps_case_authors() {
+    use local_accounts::DeleteOutcome;
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let suffix = Uuid::new_v4().simple();
+
+    let (plain, _) = local_accounts::create(&mut conn, &format!("del-{suffix}"), "A", None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        local_accounts::delete(&mut conn, plain.id.0).await.unwrap(),
+        DeleteOutcome::Deleted
+    );
+    assert!(
+        local_accounts::username(&mut conn, plain.id.0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let sso = users::upsert_on_login(&mut conn, &format!("sso-{suffix}"), None, "Sso")
+        .await
+        .unwrap();
+    assert_eq!(
+        local_accounts::delete(&mut conn, sso.id.0).await.unwrap(),
+        DeleteOutcome::NotFound
+    );
+
+    let (author, _) =
+        local_accounts::create(&mut conn, &format!("auth-{suffix}"), "B", None, false)
+            .await
+            .unwrap();
+    let team = teams::create(&mut conn, &format!("team-{suffix}"))
+        .await
+        .unwrap();
+    cases::create(&mut conn, team.id.0, "q", author.id.0, json!([]), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        local_accounts::delete(&mut conn, author.id.0)
+            .await
+            .unwrap(),
+        DeleteOutcome::HasCases
+    );
+    assert!(
+        local_accounts::username(&mut conn, author.id.0)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

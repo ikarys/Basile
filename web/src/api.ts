@@ -346,6 +346,8 @@ export const createAccount = (
 ) => send<{ id: string; set_password_url: string }>("POST", "/api/accounts", csrf, account);
 export const resetLink = (csrf: string, id: string) =>
   send<{ set_password_url: string }>("POST", `/api/accounts/${id}/reset-link`, csrf);
+export const deleteAccount = (csrf: string, id: string) =>
+  send("DELETE", `/api/accounts/${id}`, csrf);
 
 export const fetchMcpSources = () => getJson<McpSource[]>("/api/mcp/sources");
 export const fetchMcpTools = (source: string, team: string | null, signal?: AbortSignal) =>

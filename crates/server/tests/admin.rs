@@ -324,6 +324,7 @@ async fn platform_routes_refuse_non_admins_and_missing_csrf() {
             format!("/api/accounts/{id}/reset-link"),
             Value::Null,
         ),
+        ("DELETE", format!("/api/accounts/{id}"), Value::Null),
     ];
     for (method, path, body) in &routes {
         let (status, _) = send(&state, call(method, path, &user, Some(body.clone()))).await;
@@ -865,4 +866,131 @@ async fn account_links_are_refused_when_local_sign_in_is_off() {
     let (status, body) = send(&state, call("POST", &path, &admin, None)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"], "local_auth_disabled");
+}
+
+fn delete_account(id: Uuid, s: &Session) -> Request<Body> {
+    call("DELETE", &format!("/api/accounts/{id}"), s, None)
+}
+
+#[tokio::test]
+async fn deleting_an_account_cancels_the_invitation_and_audits() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (username, id, token) = account(&state, &admin).await;
+
+    let (status, _) = send(&state, delete_account(id, &admin)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, list) = send(&state, call("GET", "/api/accounts", &admin, None)).await;
+    assert!(
+        !list
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|a| a["username"] == username.as_str())
+    );
+    assert_eq!(set_password(&state, &token).await, StatusCode::BAD_REQUEST);
+    let targets: Vec<String> = sqlx::query_scalar(
+        "SELECT target FROM audit_event WHERE actor = $1 AND action = 'account.delete'",
+    )
+    .bind(&admin.subject)
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit");
+    assert_eq!(targets, vec![format!("local:{username}")]);
+}
+
+#[tokio::test]
+async fn deleting_an_account_kills_its_sessions() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (_, id, _) = account(&state, &admin).await;
+    let cookie = session_for(&state, id).await;
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &cookie)).await.0,
+        StatusCode::FORBIDDEN,
+        "session is live"
+    );
+
+    assert_eq!(
+        send(&state, delete_account(id, &admin)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&state, get_with_cookie("/api/me", &cookie)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn an_admin_cannot_delete_their_own_account() {
+    let state = local_state().await;
+    let name = unique("self");
+    let mut conn = state.pool.acquire().await.expect("conn");
+    let (user, _) = local_accounts::create(&mut conn, &name, "Self", None, true)
+        .await
+        .expect("account");
+    let access = Access {
+        platform_admin: true,
+        memberships: vec![],
+    };
+    let (token, row) = alert_sleuth_store::sessions::create(&mut conn, user.id.0, &access, HOUR)
+        .await
+        .expect("session");
+    let me = Session {
+        subject: format!("local:{name}"),
+        cookie: format!("as_session={token}"),
+        csrf: row.csrf_token.to_string(),
+    };
+
+    let (status, body) = send(&state, delete_account(user.id.0, &me)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "cannot_delete_self");
+    assert!(
+        local_accounts::username(&mut conn, user.id.0)
+            .await
+            .expect("lookup")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn account_delete_is_admin_only_and_unknown_ids_are_not_found() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (_, id, _) = account(&state, &admin).await;
+    let team = new_team(&state, &admin).await;
+    let user = session(&state, &member_of(team, TeamRole::TeamAdmin)).await;
+
+    assert_eq!(
+        send(&state, delete_account(id, &user)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&state, delete_account(Uuid::new_v4(), &admin)).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn an_account_with_cases_is_kept_for_the_history() {
+    let state = local_state().await;
+    let admin = admin(&state).await;
+    let (_, id, _) = account(&state, &admin).await;
+    let team = new_team(&state, &admin).await;
+    let mut conn = state.pool.acquire().await.expect("conn");
+    alert_sleuth_store::cases::create(
+        &mut conn,
+        team,
+        "why?",
+        id,
+        json!([]),
+        json!({"max_steps": 30}),
+    )
+    .await
+    .expect("case");
+
+    let (status, body) = send(&state, delete_account(id, &admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "account_has_cases");
 }

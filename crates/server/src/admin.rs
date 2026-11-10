@@ -37,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/teams/{id}/members", get(get_members).put(put_members))
         .route("/api/accounts", get(list_accounts).post(create_account))
         .route("/api/accounts/{id}/reset-link", post(reset_link))
+        .route("/api/accounts/{id}", axum::routing::delete(delete_account))
 }
 
 fn invalid() -> ApiError {
@@ -462,4 +463,39 @@ async fn reset_link(
     Ok(Json(ResetLink {
         set_password_url: set_password_url(&state, &token),
     }))
+}
+
+/// Delete a local account; for a pending one this is how an invitation is cancelled. Allowed
+/// with local sign-in off so cleanup always works. Deleting yourself is refused to avoid
+/// locking the platform out. An account that opened cases stays, for the investigation history.
+async fn delete_account(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    require_platform(&state, &user).await?;
+    if user.user_id == id {
+        return Err(ApiError::Conflict("cannot_delete_self"));
+    }
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let username = local_accounts::username(&mut tx, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    match local_accounts::delete(&mut tx, id).await? {
+        local_accounts::DeleteOutcome::Deleted => {}
+        local_accounts::DeleteOutcome::NotFound => return Err(ApiError::NotFound),
+        local_accounts::DeleteOutcome::HasCases => {
+            return Err(ApiError::Conflict("account_has_cases"));
+        }
+    }
+    audit_ok(
+        &mut tx,
+        &user,
+        AuditAction::AccountDelete,
+        &format!("local:{username}"),
+        json!({}),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

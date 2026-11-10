@@ -30,6 +30,39 @@ pub async fn username(conn: &mut PgConnection, user_id: Uuid) -> Result<Option<S
         .map_err(db)
 }
 
+/// What [`delete`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    /// No local credential for this user; OIDC users are never deleted here.
+    NotFound,
+    /// The user opened investigations, which are kept as history.
+    HasCases,
+}
+
+/// Delete a local account. Sessions, credential and team memberships go with the user row
+/// (ON DELETE CASCADE); cases do not (RESTRICT), so an author is refused rather than erasing history.
+pub async fn delete(conn: &mut PgConnection, user_id: Uuid) -> Result<DeleteOutcome> {
+    if username(conn, user_id).await?.is_none() {
+        return Ok(DeleteOutcome::NotFound);
+    }
+    let has_cases: bool =
+        sqlx::query_scalar(r#"SELECT EXISTS (SELECT 1 FROM "case" WHERE created_by = $1)"#)
+            .bind(user_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db)?;
+    if has_cases {
+        return Ok(DeleteOutcome::HasCases);
+    }
+    sqlx::query("DELETE FROM app_user WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(DeleteOutcome::Deleted)
+}
+
 /// Create a local account without a password. Returns the user and a
 /// single-use raw token that lets them set one; only its hash is stored.
 /// A taken username fails with [`Error::UniqueViolation`].
