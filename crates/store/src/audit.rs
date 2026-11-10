@@ -29,6 +29,8 @@ pub enum AuditAction {
     TeamGroupsSet,
     TeamMembersSet,
     AccountResetLink,
+    ToolPolicySet,
+    ToolReviewed,
 }
 
 impl AuditAction {
@@ -46,6 +48,8 @@ impl AuditAction {
             Self::TeamGroupsSet => "team.groups_set",
             Self::TeamMembersSet => "team.members_set",
             Self::AccountResetLink => "account.reset_link",
+            Self::ToolPolicySet => "tool.policy_set",
+            Self::ToolReviewed => "tool.reviewed",
         }
     }
 }

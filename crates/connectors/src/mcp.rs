@@ -37,6 +37,9 @@ impl std::fmt::Debug for McpServer {
 pub struct McpTool {
     pub name: String,
     pub description: String,
+    /// The server's own claim; untrusted. `None` when it sent no hint.
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -193,6 +196,8 @@ impl McpServer {
                     .description
                     .map(|description| description.into_owned())
                     .unwrap_or_default(),
+                read_only_hint: tool.annotations.as_ref().and_then(|a| a.read_only_hint),
+                destructive_hint: tool.annotations.as_ref().and_then(|a| a.destructive_hint),
             })
             .filter(|tool| self.allows(&tool.name))
             .collect();
