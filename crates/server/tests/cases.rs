@@ -332,6 +332,21 @@ async fn list_shows_only_own_teams() {
         .to_string();
     assert!(listed.contains(&case_a.to_string()));
     assert!(!listed.contains(&case_b.to_string()));
+    let name_a = {
+        let mut conn = state.pool.acquire().await.expect("connection");
+        teams::list(&mut conn)
+            .await
+            .expect("teams")
+            .into_iter()
+            .find(|t| t.id.0 == team_a)
+            .expect("exists")
+            .name
+            .to_string()
+    };
+    assert!(
+        listed.contains(&format!("\"team_name\":\"{name_a}\"")),
+        "{listed}"
+    );
 
     let (_, admin_cookie, _) = login(&state, &["admin"], HOUR).await;
     let all = body_json(request(state, get_with_cookie("/api/cases", &admin_cookie)).await)

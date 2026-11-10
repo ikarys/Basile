@@ -274,6 +274,7 @@ export const en = {
     viewerOnly: "Operators ask questions. Ask a team operator to run this for you; you can read the team's cases in History.",
   },
   caseView: {
+    streamLost: "Lost the live connection. Reload the page to see the latest state.",
     loadError: "Could not load this case.",
     question: "Question",
     steps: "Steps",

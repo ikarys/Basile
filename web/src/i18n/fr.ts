@@ -281,6 +281,7 @@ export const fr: Messages = {
     viewerOnly: "Les opérateurs posent les questions. Demandez à un opérateur de l'équipe de le faire ; vous pouvez lire les dossiers de l'équipe dans l'historique.",
   },
   caseView: {
+    streamLost: "Connexion en direct perdue. Rechargez la page pour voir l'état à jour.",
     loadError: "Impossible de charger ce dossier.",
     question: "Question",
     steps: "Étapes",

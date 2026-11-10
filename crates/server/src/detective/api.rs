@@ -5,7 +5,7 @@
 //! (broken object-level authorization). A missing id is 404; an existing one the policy denies
 //! is 403 and an audit row.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -117,19 +117,35 @@ async fn open(
 async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
-) -> ApiResult<Json<Vec<CaseSummary>>> {
+) -> ApiResult<Json<Vec<ListedCase>>> {
     user.require(&state, Action::ViewPortal, Scope::Platform)
         .await?;
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    let visible: Vec<Uuid> = teams::list(&mut conn)
+    let visible: HashMap<Uuid, String> = teams::list(&mut conn)
         .await?
         .iter()
-        .map(|team| team.id.0)
-        .filter(|id| policy::can(&user.principal, Action::ViewTeam, Scope::Team(*id)))
+        .filter(|team| policy::can(&user.principal, Action::ViewTeam, Scope::Team(team.id.0)))
+        .map(|team| (team.id.0, team.name.to_string()))
         .collect();
-    Ok(Json(
-        cases::list_for_teams(&mut conn, &visible, LIST_LIMIT).await?,
-    ))
+    let ids: Vec<Uuid> = visible.keys().copied().collect();
+    let listed = cases::list_for_teams(&mut conn, &ids, LIST_LIMIT)
+        .await?
+        .into_iter()
+        .map(|case| ListedCase {
+            team_name: visible.get(&case.team_id).cloned().unwrap_or_default(),
+            case,
+        })
+        .collect();
+    Ok(Json(listed))
+}
+
+/// A case summary with its team's name, so the client needs no team lookup it may not be
+/// allowed to make.
+#[derive(Serialize)]
+struct ListedCase {
+    #[serde(flatten)]
+    case: CaseSummary,
+    team_name: String,
 }
 
 /// The case, 404 when unknown, 403 when `action` is denied on its team.

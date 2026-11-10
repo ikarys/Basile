@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchCases, type CaseSummary, type Me } from "./api";
+import { fetchCases, type CaseSummary } from "./api";
 import { useI18n } from "./i18n";
 import { StatusBadge } from "./Case";
 
@@ -10,7 +10,7 @@ function preview(question: string): string {
   return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join("")}…` : chars.join("");
 }
 
-export default function History({ me, onOpen }: { me: Me; onOpen: (path: string) => void }) {
+export default function History({ onOpen }: { onOpen: (path: string) => void }) {
   const { t, formatDate, errorMessage } = useI18n();
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,8 +23,6 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
     return () => controller.abort();
     // errorMessage changes with the locale only; refetching then would be noise.
   }, []);
-
-  const teamName = (id: string) => me.memberships.find((m) => m.team_id === id)?.team_name ?? "";
 
   return (
     <div>
@@ -62,7 +60,7 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
                       {preview(c.question)}
                     </a>
                   </td>
-                  <td className="px-4 py-2 text-drift">{teamName(c.team_id)}</td>
+                  <td className="px-4 py-2 text-drift">{c.team_name}</td>
                   <td className="px-4 py-2">
                     <StatusBadge status={c.run_status ?? c.status} />
                   </td>

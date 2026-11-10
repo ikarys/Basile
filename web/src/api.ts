@@ -375,6 +375,7 @@ export const putMcpTool = (
 export interface CaseSummary {
   id: string;
   team_id: string;
+  team_name: string;
   question: string;
   status: string;
   created_at: string;
