@@ -26,7 +26,8 @@ Tools developed in other repositories can be listed in the portal as external to
 ## Development
 
 ```sh
-just sim-up # optional: local Grafana (:3300), Prometheus (:9090) and Grafana's MCP server (:8790)
+just sim-up # optional: local Grafana (:3300), Prometheus (:9090), Elasticsearch (:9200) and MCP servers (:8790, :8791)
+just sim-seed # optional: ~400 Elasticsearch log indices with a planted incident
 just dev    # API on 127.0.0.1:8080 and the UI on http://127.0.0.1:5180 (dev login)
 just test
 just lint

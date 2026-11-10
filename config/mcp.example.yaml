@@ -11,6 +11,11 @@ servers:
   - id: grafana
     name: Grafana
     url: http://127.0.0.1:8790/mcp
+  # Started by `just sim-up`, seeded by `just sim-seed`; read tools only.
+  - id: elasticsearch-sim
+    name: Elasticsearch (sim)
+    url: http://127.0.0.1:8791/mcp
+    allowed_tools: [list_indices, get_mappings, search]
 
   # Examples: turn on the ones your company uses and point them at your own MCP servers.
   - id: loki

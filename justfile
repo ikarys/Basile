@@ -35,13 +35,17 @@ dev: migrate web-install
   (cd web && BACKEND_URL="http://$BIND_ADDR" npm run dev) &
   wait -n
 
-# start local stand-ins for Grafana, Prometheus and Grafana's MCP server (dev/compose.yaml)
+# start local stand-ins for Grafana, Prometheus, Elasticsearch and their MCP servers (dev/compose.yaml)
 sim-up:
   docker compose -f dev/compose.yaml up -d
 
 # stop the local stand-ins
 sim-down:
   docker compose -f dev/compose.yaml down
+
+# load ~400 log indices with a planted incident into the local Elasticsearch (after sim-up)
+sim-seed *args:
+  python3 dev/elasticsearch/seed.py {{args}}
 
 # install web dependencies when package-lock.json changed
 web-install:
