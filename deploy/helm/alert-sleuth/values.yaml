@@ -18,8 +18,11 @@ config:
   platformAdminGroups: ""
   # Comma list of oidc, local (server default oidc).
   authSources: ""
+  # Header carrying the client address for login throttling. Empty means X-Forwarded-For when
+  # ingress.enabled (the server takes the rightmost value, which the ingress controller appends),
+  # and the socket peer otherwise. Behind an ingress without it, every client shares one address.
   clientIpHeader: ""
-  # "true" refuses every write.
+  # "true" turns off write and destructive MCP tools; administrators can still change settings.
   readOnlyMode: ""
   sessionTtlHours: ""
   llmBaseUrl: ""

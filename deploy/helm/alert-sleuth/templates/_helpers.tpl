@@ -60,8 +60,9 @@ PLATFORM_ADMIN_GROUPS: {{ $cfg.platformAdminGroups | quote }}
 {{- if $cfg.authSources }}
 AUTH_SOURCES: {{ $cfg.authSources | quote }}
 {{- end }}
-{{- if $cfg.clientIpHeader }}
-CLIENT_IP_HEADER: {{ $cfg.clientIpHeader | quote }}
+{{- $clientIpHeader := $cfg.clientIpHeader | default (ternary "X-Forwarded-For" "" .Values.ingress.enabled) }}
+{{- if $clientIpHeader }}
+CLIENT_IP_HEADER: {{ $clientIpHeader | quote }}
 {{- end }}
 {{- if $cfg.readOnlyMode }}
 READ_ONLY_MODE: {{ $cfg.readOnlyMode | quote }}
