@@ -70,8 +70,8 @@ Opening a conversation and following up both take `connectors: [string]`.
 - The run's toolset is `snapshot_toolset(state, team_id, &connectors)`: the existing computation
   restricted to the chosen servers. The worker keeps re-checking every call against the run's
   toolset, so a tool outside it is still rejected at call time.
-- With an empty toolset, no `tools` are sent to the model, and the system prompt states that no
-  source is enabled for this turn and that the agent must say so when the question needs data.
+- With an empty toolset, no `tools` are sent to the model, and the turn's question message states
+  that no source is enabled (see Context and prompt cache).
 
 The choice can change between turns; it applies to the next turn. The UI starts a follow-up with
 the previous turn's choice.
@@ -97,22 +97,36 @@ connector check and the `connectors` field in the question step.
 `ApiError` gains the codes `connector_not_allowed` and `run_in_progress`; `AuditAction` gains
 `CaseFollowUp` (`case.follow_up`).
 
-### Context
+### Context and prompt cache
 
-The worker builds the model's messages from a condensed history of the case's earlier runs, in
-creation order, followed by the current run's messages from `prompt::messages`:
+Each follow-up resends the conversation, so the request is laid out to keep the provider's prompt
+cache (and vLLM's prefix cache) hitting: what the model saw in turn N must be a byte-identical
+prefix of turn N+1's request.
 
-- Each earlier run contributes, in order: a user message with its question; if it collected
-  evidence, a user message listing each item as `[E-<id>] <tool>: <compact>`; an assistant
-  message with its conclusion, or `(no answer: <status>)` when it has none. Its tool calls are not
-  replayed: a cancelled run can end on a call with no result, which the chat API rejects.
-- The history is append-only, so the prefix stays byte-identical from one turn to the next and the
-  prompt cache keeps working.
-- Citations may name any admitted evidence of the case, from any turn; the existing citation check
-  already scopes to the case.
+- Messages are `prompt::messages` over the steps of every run of the case, oldest first, the
+  current run last. An earlier turn is replayed exactly as the model saw it, its final answer
+  included (it is already an `assistant` step). Turn N+1's request is then turn N's last request
+  plus that answer plus the new question, and only the new part is uncached.
+- A cancelled or failed run can end on tool calls with no result, which the chat API rejects:
+  each such call gets a `tool` message `Not run: the turn ended before this call.` right after
+  its assistant message. Deterministic, so it replays identically.
+- The system prompt is the same constant for every turn. Per-turn facts go in the turn's question
+  message instead, built from its stored step: `Sources enabled for this turn: grafana, loki.` or,
+  with none, `No source is enabled for this turn: if the question needs data from a system, say
+  so and that sources can be enabled in the Connectors panel.` A system prompt that changed with
+  the choice would invalidate the whole cache.
+- Tools come before messages in the cached prefix, so changing the connectors between turns costs
+  one full miss; keeping them hits. The UI starts a follow-up with the previous turn's choice, and
+  the tool list is sorted by name so the same choice serializes identically.
+- The token budget counts `prompt − cached + completion`: cached input is a fraction of the price,
+  and counting it in full would make a long conversation exhaust every turn's budget on history.
+  A provider that does not report cached tokens counts everything, as today.
+- Citations may name any evidence of the case, from any turn; the existing citation check already
+  scopes to the case.
 
-`ponytail:` the whole history is replayed each turn, bounded only by the per-run token budget;
-compaction (brain spec §14) is added when long conversations hit that budget.
+`ponytail:` the whole conversation is replayed each turn, bounded only by the context window and
+the per-run budget; compaction (brain spec §14) is added when long conversations hit them, and it
+will break the cache once at the compaction point by design.
 
 Each turn has its own budget (`Budget::DEFAULT`). Cancel (`POST /api/cases/{id}/cancel`) applies
 to the latest run.
@@ -215,8 +229,9 @@ be.
 ## 9. Testing
 
 - `store`: runs of a case in creation order; latest-run lookup unchanged.
-- `server` unit (`prompt`): two runs replay into messages with the first answer exactly once; the
-  messages of turn 1 are a byte-identical prefix of those of turn 2.
+- `server` unit (`prompt`): turn 1's last request messages plus its answer are a byte-identical
+  prefix of turn 2's; an orphan tool call is closed; the system prompt does not depend on the
+  connectors; the budget counts uncached tokens.
 - `server` unit: `snapshot_toolset` restricted to the chosen connectors; empty choice gives no
   specs.
 - `server` HTTP (LLM and MCP stubs): the table in section 8; a follow-up's model request contains
