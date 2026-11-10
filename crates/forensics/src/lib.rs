@@ -4,24 +4,32 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// (pattern, replacement). Order matters: structured credentials go first so the
-/// generic `secret_param` rule only sees what is left.
+/// generic `secret_param` rules only see what is left.
 static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
         (r"(?i)(Authorization:\s*Basic\s+)[A-Za-z0-9+/=]+", "${1}[redacted:basic_auth]"),
+        (r"(?i)(Authorization:\s*Token\s+)\S+", "${1}[redacted:bearer]"),
+        // The 8-char floor keeps prose such as "Bearer of bad news" intact.
         (r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}[redacted:bearer]"),
-        (r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)", "${1}[redacted:url_password]${2}"),
+        // Greedy up to the last '@' before a '/': an unencoded '@' in the password must not leak its tail.
+        (r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)[^\s/]+(@)", "${1}[redacted:url_password]${2}"),
         (r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[redacted:jwt]"),
-        (r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b", "[redacted:aws_key]"),
+        (r"\b(?:AKIA|ASIA)[A-Z0-9]{16}", "[redacted:aws_key]"),
         (r"\bgh[pousr]_[A-Za-z0-9]{36,}", "[redacted:github_token]"),
         (r"\bxox[abprs]-[A-Za-z0-9-]+", "[redacted:slack_token]"),
         (r"\bsk-[A-Za-z0-9_-]{20,}", "[redacted:api_key]"),
+        // Quoted values (key=, key:, JSON), then bare ones. The key prefix covers db_password, client_secret.
         (
-            r#"(?i)((?:password|passwd|secret|token|api_key|apikey|access_token)=)[^\s&"',;]+"#,
-            "${1}[redacted:secret_param]",
+            r#"(?i)([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|apikey|access_token)["']?\s*[=:]\s*")(?:[^"\\]|\\.)*(")"#,
+            "${1}[redacted:secret_param]${2}",
         ),
         (
-            r#"(?i)("(?:password|passwd|secret|token|api_key|apikey|access_token)"\s*:\s*")[^"]*(")"#,
+            r#"(?i)([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|apikey|access_token)["']?\s*[=:]\s*')(?:[^'\\]|\\.)*(')"#,
             "${1}[redacted:secret_param]${2}",
+        ),
+        (
+            r#"(?i)((?:password|passwd|secret|token|api[_-]?key|apikey|access_token)["']?\s*[=:]\s*)[^\s&"',;]+"#,
+            "${1}[redacted:secret_param]",
         ),
     ]
     .into_iter()
@@ -50,7 +58,7 @@ pub fn cap(text: &str, max_chars: usize) -> (String, bool) {
     }
 }
 
-/// Collapse whitespace runs and blank lines, then cap; a cut appends `\n[… <n> more chars]`.
+/// Collapse whitespace runs and blank lines (indentation is dropped), then cap; a cut appends `\n[… <n> more chars]`.
 pub fn compact(text: &str, max_chars: usize) -> String {
     let t = SPACE_RUNS.replace_all(text.trim(), " ");
     let t = BLANK_RUNS.replace_all(&t, "\n");
@@ -127,6 +135,45 @@ mod tests {
                 assert!(!out.contains(secret), "{kind} leaked {secret}: {out}");
             }
         }
+    }
+
+    #[test]
+    fn hardened_forms() {
+        let cases = [
+            (
+                r#"password="abc def" x"#,
+                r#"password="[redacted:secret_param]" x"#,
+            ),
+            ("password='abc' x", "password='[redacted:secret_param]' x"),
+            ("u://u:p@ss@h/x", "u://u:[redacted:url_password]@h/x"),
+            (
+                r#"{"db_password": "a\"b-leak"}"#,
+                r#"{"db_password": "[redacted:secret_param]"}"#,
+            ),
+            (
+                r#"{"client_secret":"v","x-api-key":"w"}"#,
+                r#"{"client_secret":"[redacted:secret_param]","x-api-key":"[redacted:secret_param]"}"#,
+            ),
+            ("token: abc123", "token: [redacted:secret_param]"),
+            ("api_key = abc123", "api_key = [redacted:secret_param]"),
+            ("x-api-key: abc123", "x-api-key: [redacted:secret_param]"),
+            (
+                "Authorization: Token xyz",
+                "Authorization: Token [redacted:bearer]",
+            ),
+            (
+                "authorization: bearer abcdef1234567890",
+                "authorization: bearer [redacted:bearer]",
+            ),
+            (
+                "the token expired; Bearer of bad news",
+                "the token expired; Bearer of bad news",
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        assert!(!redact(&format!("{}{}X", "AKIA", "ABCDEFGHIJKLMNOP")).contains("ABCDEF"));
     }
 
     #[test]
