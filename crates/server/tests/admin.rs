@@ -987,6 +987,7 @@ async fn an_account_with_cases_is_kept_for_the_history() {
         id,
         json!([]),
         json!({"max_steps": 30}),
+        "",
     )
     .await
     .expect("case");

@@ -158,6 +158,7 @@ async fn open(fx: &Fx) -> Uuid {
         fx.user,
         serde_json::to_value(&toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+        "",
     )
     .await
     .expect("create case");
@@ -943,6 +944,7 @@ async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
         &[],
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+        "",
     )
     .await
     .expect("add run")
