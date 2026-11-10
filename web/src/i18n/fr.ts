@@ -383,4 +383,8 @@ export const fr: Messages = {
   rail: {
     close: "Fermer le panneau",
   },
+  answer: {
+    unsupported: "Citation non étayée : cette affirmation n’est pas soutenue par la source citée",
+    source: (n: number) => `Source ${n}`,
+  },
 };

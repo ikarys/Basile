@@ -375,6 +375,10 @@ export const en = {
   rail: {
     close: "Close panel",
   },
+  answer: {
+    unsupported: "Unsupported citation: this claim is not backed by the cited source",
+    source: (n: number) => `Source ${n}`,
+  },
 };
 
 export type Messages = typeof en;
