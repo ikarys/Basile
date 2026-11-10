@@ -28,7 +28,6 @@ In:
   `compact` for new evidence.
 - The internal tool `evidence_search`, offered in Ask and discovery runs.
 - One system-prompt sentence (Ask and discovery) about digests and `evidence_search`.
-- Earlier turns replay each tool result as its first line only (section 5).
 - An Advanced page for platform admins to tune these limits and the run budgets (section 6).
 
 Out: anomaly and change-point detection against earlier periods, time correlation across sources,
@@ -143,13 +142,10 @@ Token cost rules:
 
 - Current turn: a tool result is its digest (≤ 1 500 chars) or its search page (≤ 3 000 chars).
   Within a run the history is append-only (2a rule, keeps the cached prefix stable).
-- Earlier turns (`prompt::earlier_turn`): every MCP tool result and every `evidence_search` result
-  is replayed as its first line only, followed by `(evidence <id>; use evidence_search to read it
-  again)` for MCP results. A small result without a `[digest]` header is replayed as its first 200
-  chars. The question, assistant messages and conclusions are replayed in full. Memory tool results
-  are unchanged (already short).
-- The digest header therefore carries what a later turn needs to decide whether to look again:
-  shape, counts, size.
+- Earlier turns (`prompt::earlier_turn`) are replayed exactly as they were sent, digests and
+  search pages included (user decision): the prefix stays byte-identical from one turn to the
+  next, so the provider's prompt cache keeps hitting. The volume is bounded by the digest and
+  search budgets times the run's tool calls; raw tool output is never replayed.
 
 ## 6. Advanced settings
 
@@ -163,15 +159,13 @@ Platform-internal settings live in the app (database, UI, audited), not in GitOp
   | `digest_max_chars` | 1 500 | 500 | 4 000 |
   | `search_page_lines` | 30 | 10 | 100 |
   | `search_max_chars` | 3 000 | 1 000 | 6 000 |
-  | `replay_first_chars` | 200 | 0 | 1 000 |
   | `run_max_steps` | 30 | 5 | 100 |
   | `run_max_tool_calls` | 20 | 1 | 100 |
   | `run_max_tokens` | 200 000 | 20 000 | 2 000 000 |
   | `run_max_seconds` | 600 | 60 | 3 600 |
   | `discovery_max_tool_calls` | 60 | 1 | 200 |
 
-  `replay_first_chars` is the length kept for a small, header-less result in earlier turns
-  (section 5). The run budgets replace `Budget::DEFAULT` and the discovery override; the defaults
+  The run budgets replace `Budget::DEFAULT` and the discovery override; the defaults
   are today's values.
 - Store: one table `platform_setting` (`key` VARCHAR(64) PRIMARY KEY, `value` BIGINT, `updated_by`
   UUID NULL, `updated_at`). A missing row means the default. Values are read once when a run
@@ -206,7 +200,7 @@ Each claim goes into `SECURITY.md` with its test.
   first), an alert list (records), JSON truncated at capture (falls back to text), a small result
   (unchanged `compact`), budget respected for every shape, deep nesting, 200 000 chars.
 - `server`, with the 2a fake LLM and fake MCP: a large tool result's digest is what the next LLM
-  request carries; in a follow-up turn the same result is replayed as its header line only; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
+  request carries; in a follow-up turn the earlier turn is replayed byte-identical; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
   evidence, budget counting.
 - Settings: domain range checks; store get/set/reset; server: a changed `digest_max_chars` and
   `run_max_tool_calls` apply to the next run, not the running one; 403 and 400 cases.

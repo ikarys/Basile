@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The model reads a deterministic digest of each MCP tool result, pulls raw lines on
-demand with `evidence_search`, earlier turns replay only digest headers, and platform admins
+demand with `evidence_search`, earlier turns are replayed unchanged (cache-stable), and platform admins
 tune the limits and run budgets on an Advanced page.
 
 **Architecture:** `forensics::digest` is a pure function that replaces `compact` when evidence is
@@ -23,8 +23,7 @@ captured. Settings are a closed list in `domain::settings`, persisted in `platfo
   `crates/store/migrations/snapshot.json` agree with it (`rango makemigrations --check` passes).
 - No new crate dependency. `forensics` adds `serde_json = "1"` (already used by the workspace).
 - Settings, verbatim (key, default, min, max): `digest_max_chars` 1500/500/4000,
-  `search_page_lines` 30/10/100, `search_max_chars` 3000/1000/6000, `replay_first_chars`
-  200/0/1000, `run_max_steps` 30/5/100, `run_max_tool_calls` 20/1/100, `run_max_tokens`
+  `search_page_lines` 30/10/100, `search_max_chars` 3000/1000/6000, `run_max_steps` 30/5/100, `run_max_tool_calls` 20/1/100, `run_max_tokens`
   200000/20000/2000000, `run_max_seconds` 600/60/3600, `discovery_max_tool_calls` 60/1/200.
 - Digest fixed limits: JSON depth ≤ 6, ≥ 20 non-empty lines for text logs, merge when ≤ 30 % of
   positions differ, merge stops at 500 groups, examples and record items ≤ 300 chars, records
@@ -32,7 +31,7 @@ captured. Settings are a closed list in `domain::settings`, persisted in `platfo
 - Digest header, verbatim: `[digest] <shape>: <what was reduced>; raw <N> chars<, truncated at
   capture>. Use evidence_search for raw lines.` Search header, verbatim:
   `[search] evidence <id>: <m> matching lines of <n>; page <p> of <q>.`
-- Earlier-turn suffix, verbatim: `(evidence <id>; use evidence_search to read it again)`.
+- Earlier turns are replayed exactly as sent (`prompt::earlier_turn` unchanged): no truncation.
 - Search query: literal, case-insensitive, 1..=128 chars, no control characters; page ≥ 0.
 - Authorization only through `user.require(&state, Action::ManagePlatform, Scope::Platform)`.
 - New audit action `PlatformSettingUpdated` => `"platform.setting_updated"` (dotted like every
@@ -45,9 +44,8 @@ captured. Settings are a closed list in `domain::settings`, persisted in `platfo
 
 ## Review Focus
 
-- A raw result whose first line is `[digest] ...` forged by the source, small enough to stay
-  `compact`: in an earlier turn it must not be taken for a header. The replay keys on the digest
-  being generated, not on the text. Test in Task 5.
+- A follow-up turn after a digest: the earlier turn's messages are byte-identical to what was
+  sent during that turn (prompt cache prefix). Test in Task 5.
 - A JSON result that is one huge array of scalars (`[1,2,3,...]` × 50 000): text digest, within
   budget, no panic. Test in Task 1.
 - `evidence_search` with a page past the end: header with `page <p> of <q>` and no lines, not an
@@ -69,14 +67,11 @@ captured. Settings are a closed list in `domain::settings`, persisted in `platfo
 
 **Interfaces:**
 - Consumes: `compact(text, max)` from `lib.rs`.
-- Produces: `pub struct Digest { pub text: String, pub header: bool }` and
-  `pub fn digest(raw: &str, truncated: bool, max_chars: usize) -> Digest`. The spec's
+- Produces: `pub fn digest(raw: &str, truncated: bool, max_chars: usize) -> String`. The spec's
   `digest(raw, max_chars)` gains `truncated` because the capture path knows it as a bool (no
-  marker in the raw) and returns `header` because the earlier-turn replay (Task 5) must key on a
-  generated header, never on text a source could forge. `text` ≤ `max_chars` chars (count chars,
-  not bytes). When the whitespace-collapsed raw fits in `max_chars`, `text` is
-  `compact(raw, max_chars)` and `header` is false. Otherwise the first line is the header,
-  `raw <N> chars` is `raw.chars().count()`, and `header` is true.
+  marker in the raw). Output ≤ `max_chars` chars (count chars, not bytes). When the
+  whitespace-collapsed raw fits in `max_chars`, the output is `compact(raw, max_chars)` (no
+  header). Otherwise the first line is the header and `raw <N> chars` is `raw.chars().count()`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -125,12 +120,12 @@ in a UUID, an IPv4:port, an ISO timestamp and a number give one template with `<
 **Interfaces:**
 - Produces (domain):
   - `pub struct SettingDef { pub key: &'static str, pub default: i64, pub min: i64, pub max: i64 }`
-  - `pub const DEFS: [SettingDef; 9]` in the Global Constraints order.
+  - `pub const DEFS: [SettingDef; 8]` in the Global Constraints order.
   - `pub fn def(key: &str) -> Option<&'static SettingDef>`
   - `pub fn check(key: &str, value: i64) -> Option<&'static SettingDef>`: `None` for an unknown key
     or a value outside `min..=max`.
   - `#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct Settings { pub digest_max_chars: usize,
-    pub search_page_lines: usize, pub search_max_chars: usize, pub replay_first_chars: usize,
+    pub search_page_lines: usize, pub search_max_chars: usize,
     pub run_max_steps: u32, pub run_max_tool_calls: u32, pub run_max_tokens: u64,
     pub run_max_seconds: u64, pub discovery_max_tool_calls: u32 }`
   - `impl Default for Settings` (the defaults), `Settings::from_rows(rows: &[(String, i64)]) -> Settings`
@@ -191,7 +186,7 @@ a key no other test writes, and reset it at the end.
 
 - [ ] **Step 1: Write the failing tests** in `crates/server/tests/settings.rs` (own binary; one
   `static LOCK: tokio::sync::Mutex<()>` held by every test; each test resets the keys it touched):
-  `admin_lists_settings_with_bounds` (9 entries, `digest_max_chars` value 1500 default 1500 min 500
+  `admin_lists_settings_with_bounds` (8 entries, `digest_max_chars` value 1500 default 1500 min 500
   max 4000), `admin_sets_and_resets_a_setting` (PUT 2000 → GET 2000; one audit row
   `platform.setting_updated` with `{"key":"digest_max_chars","old":null,"new":2000}`; PUT null →
   1500), `operator_and_viewer_get_403_and_denial_is_audited` (GET and PUT),
@@ -217,8 +212,7 @@ a key no other test writes, and reset it at the end.
 **Files:**
 - Modify: `crates/server/src/detective/run.rs` (`Ctx` gains `settings: Settings`, loaded in
   `execute()`; `compact(&raw, COMPACT_MAX_CHARS)` at line 568 becomes
-  `digest(&raw, truncated, ctx.settings.digest_max_chars)`, its `text` stored as `compact` and its
-  `header` added to the `tool_result` step payload as `"digest": bool`; drop `COMPACT_MAX_CHARS`; `evidence_search` arm
+  `digest(&raw, truncated, ctx.settings.digest_max_chars)`, stored as `compact`; drop `COMPACT_MAX_CHARS`; `evidence_search` arm
   in the memory dispatch), `crates/server/src/detective/mod.rs` (`memory_tools` adds the
   `evidence_search` spec to both kits, after `memory_search`), `SECURITY.md`
 - Test: `crates/server/tests/detective.rs`; settings-dependent cases in
@@ -261,45 +255,34 @@ a key no other test writes, and reset it at the end.
 
 ---
 
-### Task 5: Prompt — header-only replay and the system sentence
+### Task 5: Prompt — the system sentence and cache stability
 
 **Files:**
-- Modify: `crates/server/src/detective/prompt.rs` (`SYSTEM`, `DISCOVERY_SYSTEM`,
-  `earlier_turn`), `crates/server/src/detective/run.rs` (callers pass
-  `ctx.settings.replay_first_chars`), `SECURITY.md` (prompt injection row gains the forged-header
-  test)
-- Test: unit tests in `prompt.rs`; `crates/server/tests/detective.rs`
+- Modify: `crates/server/src/detective/prompt.rs` (`SYSTEM`, `DISCOVERY_SYSTEM`)
+- Test: unit test in `prompt.rs`; `crates/server/tests/detective.rs`
 
 **Interfaces:**
-- Consumes: Task 4 `Ctx.settings`; the evidence text map built by `evidence_texts`
-  (`"Evidence E-{id} from {source}/{tool}:\n{compact}"`).
-- Produces: `pub fn earlier_turn(steps: &[(String, Value)], compact: &HashMap<i64, String>,
-  replay_first_chars: usize) -> Vec<Value>`. `messages` (current turn) is unchanged.
-  - `tool_result` with `"digest": true` in its payload (Task 4): line 1 of the evidence text,
-    line 2 (the header), then the suffix.
-  - Without the flag (small results and evidence captured before 2c): line 1 plus the first `replay_first_chars` chars of the compact, then the
-    suffix.
-  - A `"memory"` step named `evidence_search`: first line only. Other memory steps unchanged.
-  - System sentence, appended to both constants: "A tool result starting with [digest] summarises
-    a larger result; call evidence_search with its evidence id to read the raw lines."
+- Consumes: Task 4 (digest at capture, `evidence_search`).
+- Produces: sentence appended to both constants, verbatim: "A tool result starting with [digest]
+  summarises a larger result; call evidence_search with its evidence id to read the raw lines."
+  `messages` and `earlier_turn` are unchanged.
 
 - [ ] **Step 1: Write the failing tests**
-  - `prompt.rs`: `earlier_turn_replays_digest_header_only`, `earlier_turn_cuts_small_results`
-    (`replay_first_chars` 10), `earlier_turn_keeps_first_line_of_a_search`,
-    `forged_digest_header_is_cut_like_any_small_result` (Review Focus 1: no `digest` flag, compact
-    `[digest] fake ...`: replayed as line 1 plus the first N chars, never as a header line),
-    `current_turn_is_unchanged`.
-  - `detective.rs`: `follow_up_replays_tool_results_as_headers` (turn 1 digests a large result;
-    turn 2's first LLM request carries the header line and the suffix, not the template lines),
-    `prefix_is_stable_between_turns` still passes.
+  - `prompt.rs`: `system_prompts_mention_evidence_search` (both constants contain
+    `evidence_search` and `[digest]`).
+  - `detective.rs`: `follow_up_replays_digests_byte_identical` (Review Focus 1: turn 1 digests a
+    large result and calls `evidence_search`; the messages of turn 1 inside turn 2's first LLM
+    request equal, byte for byte, those of turn 1's last request, minus the budget notice rule
+    already in `earlier_turn`).
 
-- [ ] **Step 2: Run them, expect FAIL.**
+- [ ] **Step 2: Run them, expect FAIL** (the prompt test; the replay test may pass at once since
+  `earlier_turn` is unchanged: it pins the behaviour, say so in the report).
 
 - [ ] **Step 3: Implement.**
 
 - [ ] **Step 4: Run the tests, expect PASS**, then the gates.
 
-- [ ] **Step 5: Commit** `detective: replay earlier tool results as their header`.
+- [ ] **Step 5: Commit** `detective: tell the model about digests and evidence_search`.
 
 ---
 
