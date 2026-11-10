@@ -2,7 +2,7 @@ use alert_sleuth_domain::run::RunStatus;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
 use alert_sleuth_store::{
-    PgPool, audit, cases, connect, jobs, local_accounts, sessions, teams, tool_policy, users,
+    PgPool, audit, cases, connect, jobs, local_accounts, map, sessions, teams, tool_policy, users,
 };
 use chrono::Duration;
 use rango::prelude::*;
@@ -722,6 +722,7 @@ async fn fresh_case(
         user.id.0,
         json!([]),
         json!({"max_steps": 30}),
+        "",
     )
     .await
     .unwrap();
@@ -750,7 +751,7 @@ async fn case_create_writes_question_step() {
     let mut conn = pool.acquire().await.unwrap();
     let (team, _, case, run) = fresh_case(&mut conn).await;
 
-    assert_eq!(case.team_id.0, team);
+    assert_eq!(case.team_id.unwrap().0, team);
     assert_eq!(&*run.status, "queued");
     let steps = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
     assert_eq!(steps.len(), 1);
@@ -1052,6 +1053,7 @@ async fn local_account_delete_cascades_and_keeps_case_authors() {
         author.id.0,
         json!([]),
         json!({}),
+        "",
     )
     .await
     .unwrap();
@@ -1076,9 +1078,17 @@ async fn add_run_in_tx(
     connectors: &[String],
 ) -> cases::AddRun {
     let mut tx = alert_sleuth_store::begin(pool).await.unwrap();
-    let out = cases::add_run(&mut tx, case_id, question, connectors, json!([]), json!({}))
-        .await
-        .unwrap();
+    let out = cases::add_run(
+        &mut tx,
+        case_id,
+        question,
+        connectors,
+        json!([]),
+        json!({}),
+        "",
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     out
 }
@@ -1171,4 +1181,375 @@ async fn cancelling_a_queued_run_ends_it_and_frees_the_case() {
         add_run_in_tx(&pool, case.id.0, "again", &[]).await,
         cases::AddRun::Added(_)
     ));
+}
+
+// The map tables are shared by every test, so each test works in its own random source.
+fn fresh_source() -> String {
+    format!("src-{}", Uuid::new_v4())
+}
+
+async fn alias(
+    conn: &mut alert_sleuth_store::PgConnection,
+    entity: &str,
+    source: &str,
+    selector: &str,
+    status: &str,
+) -> i64 {
+    map::store_alias(
+        conn, entity, "service", source, selector, "learned", status, None,
+    )
+    .await
+    .unwrap()
+    .alias_id
+}
+
+fn selectors(found: &[map::Alias]) -> Vec<&str> {
+    found.iter().map(|a| a.selector.as_str()).collect()
+}
+
+#[tokio::test]
+async fn discovery_case_needs_no_team() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, _, _) = fresh_case(&mut conn).await;
+
+    let (case, run) = cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}))
+        .await
+        .unwrap();
+    assert!(case.team_id.is_none());
+    assert_eq!(&*case.kind, "discovery");
+    assert_eq!(&*run.status, "queued");
+
+    let raw_ask = sqlx::query(
+        "INSERT INTO \"case\" (id, kind, question, created_by, created_at) \
+         VALUES ($1, 'ask', 'q', $2, now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user)
+    .execute(&mut *conn)
+    .await;
+    assert!(
+        raw_ask.is_err(),
+        "an ask case without a team must violate the CHECK"
+    );
+}
+
+#[tokio::test]
+async fn discovery_cases_stay_out_of_team_lists() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, _, _) = fresh_case(&mut conn).await;
+    let team_ids: Vec<Uuid> = teams::list(&mut conn)
+        .await
+        .unwrap()
+        .iter()
+        .map(|t| t.id.0)
+        .collect();
+    let (case, _) = cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}))
+        .await
+        .unwrap();
+
+    let listed = cases::list_for_teams(&mut conn, &team_ids, 10_000)
+        .await
+        .unwrap();
+    assert!(listed.iter().all(|c| c.id != case.id.0));
+    let discoveries = cases::list_discoveries(&mut conn).await.unwrap();
+    assert!(
+        discoveries
+            .iter()
+            .any(|c| c.id == case.id.0 && c.team_id.is_none())
+    );
+}
+
+#[tokio::test]
+async fn step_zero_carries_the_frozen_map() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (team, user, _, _) = fresh_case(&mut conn).await;
+
+    let (_, run) = cases::create(&mut conn, team, "q", &[], user, json!([]), json!({}), "MAP")
+        .await
+        .unwrap();
+    let steps = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
+    assert_eq!(steps[0].payload.0["map"], "MAP");
+}
+
+#[tokio::test]
+async fn step_zero_has_no_map_key_when_empty() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, _, run) = fresh_case(&mut conn).await;
+    let steps = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
+    assert!(steps[0].payload.0.get("map").is_none());
+}
+
+#[tokio::test]
+async fn rejected_alias_stays_rejected() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, name) = (fresh_source(), format!("e-{}", Uuid::new_v4()));
+    let id = alias(&mut conn, &name, &src, "{app=\"x\"}", "proposed").await;
+    assert!(map::set_status(&mut conn, id, "rejected").await.unwrap());
+
+    let again = map::store_alias(
+        &mut conn,
+        &name,
+        "service",
+        &src,
+        "{app=\"x\"}",
+        "learned",
+        "proposed",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!again.created);
+    assert_eq!(again.alias_id, id);
+    let all = map::list(&mut conn, Some(&src), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].status, "rejected");
+}
+
+#[tokio::test]
+async fn storing_twice_is_one_row() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, name) = (fresh_source(), format!("e-{}", Uuid::new_v4()));
+    let first = alias(&mut conn, &name, &src, "a", "proposed").await;
+    let second = alias(&mut conn, &name, &src, "a", "proposed").await;
+    assert_eq!(first, second);
+    assert_eq!(
+        map::list(&mut conn, Some(&src), None, None, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn usable_hides_rejected_evicted_and_other_sources() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, other) = (fresh_source(), fresh_source());
+    let name = format!("e-{}", Uuid::new_v4());
+    alias(&mut conn, &name, &src, "ok", "proposed").await;
+    alias(&mut conn, &name, &src, "confirmed", "confirmed").await;
+    let rejected = alias(&mut conn, &name, &src, "rejected", "proposed").await;
+    map::set_status(&mut conn, rejected, "rejected")
+        .await
+        .unwrap();
+    alias(&mut conn, &name, &src, "evicted", "proposed").await;
+    for _ in 0..3 {
+        map::record_use(&mut conn, &src, &json!({"q": "evicted"}), false)
+            .await
+            .unwrap();
+    }
+    alias(&mut conn, &name, &other, "elsewhere", "proposed").await;
+
+    let found = map::usable(&mut conn, std::slice::from_ref(&src))
+        .await
+        .unwrap();
+    assert_eq!(selectors(&found), ["confirmed", "ok"]);
+}
+
+#[tokio::test]
+async fn record_use_counts_hits_and_misses() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, name) = (fresh_source(), format!("e-{}", Uuid::new_v4()));
+    alias(&mut conn, &name, &src, "needle", "proposed").await;
+    let sources = [src.clone()];
+    let args = json!({"query": "rate(needle[5m])"});
+
+    map::record_use(&mut conn, &src, &json!({"query": "unrelated"}), false)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        map::record_use(&mut conn, &src, &args, false)
+            .await
+            .unwrap();
+    }
+    let a = &map::usable(&mut conn, &sources).await.unwrap()[0];
+    assert_eq!((a.hits, a.misses_in_a_row), (0, 2));
+    assert!(a.last_used_at.is_some());
+
+    map::record_use(&mut conn, &src, &args, true).await.unwrap();
+    let a = &map::usable(&mut conn, &sources).await.unwrap()[0];
+    assert_eq!((a.hits, a.misses_in_a_row), (1, 0));
+
+    for _ in 0..3 {
+        map::record_use(&mut conn, &src, &args, false)
+            .await
+            .unwrap();
+    }
+    assert!(map::usable(&mut conn, &sources).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn search_escapes_like_wildcards() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let src = fresh_source();
+    let sources = [src.clone()];
+    for (i, sel) in ["a%b", "a_b", "a\\b", "axb", "checkout"].iter().enumerate() {
+        alias(
+            &mut conn,
+            &format!("e{i}-{}", Uuid::new_v4().simple()),
+            &src,
+            sel,
+            "proposed",
+        )
+        .await;
+    }
+    for (q, want) in [("%", "a%b"), ("_", "a_b"), ("\\", "a\\b")] {
+        let (found, _) = map::search(&mut conn, &sources, q).await.unwrap();
+        // entity names are "e<i>-<hex>": none contains %, _ or \
+        assert_eq!(selectors(&found), [want], "query {q:?}");
+    }
+    let (found, _) = map::search(&mut conn, &sources, "CHECKOUT").await.unwrap();
+    assert_eq!(selectors(&found), ["checkout"]);
+}
+
+#[tokio::test]
+async fn search_finds_notes_and_caps_aliases() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let src = fresh_source();
+    map::set_note(
+        &mut conn,
+        &src,
+        "Retention is 7 days",
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await
+    .unwrap();
+    for i in 0..55 {
+        alias(
+            &mut conn,
+            &format!("cap-{}-{i}", Uuid::new_v4().simple()),
+            &src,
+            "sel",
+            "proposed",
+        )
+        .await;
+    }
+    let (found, notes) = map::search(&mut conn, std::slice::from_ref(&src), "retention")
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    assert_eq!(notes.len(), 1);
+    let (found, _) = map::search(&mut conn, std::slice::from_ref(&src), "sel")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 50);
+}
+
+#[tokio::test]
+async fn forget_rejects_proposed_and_misses_confirmed() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, other) = (fresh_source(), fresh_source());
+    let name = format!("e-{}", Uuid::new_v4());
+    let proposed = alias(&mut conn, &name, &src, "p", "proposed").await;
+    let confirmed = alias(&mut conn, &name, &src, "c", "confirmed").await;
+    let sources = [src.clone()];
+
+    assert_eq!(
+        map::forget(&mut conn, proposed, &[other]).await.unwrap(),
+        map::Forgot::Unknown
+    );
+    assert_eq!(
+        map::forget(&mut conn, proposed, &sources).await.unwrap(),
+        map::Forgot::Rejected
+    );
+    assert_eq!(
+        map::forget(&mut conn, proposed, &sources).await.unwrap(),
+        map::Forgot::Unknown
+    );
+    assert_eq!(
+        map::forget(&mut conn, confirmed, &sources).await.unwrap(),
+        map::Forgot::Missed
+    );
+    let all = map::list(&mut conn, Some(&src), None, Some("confirmed"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (all[0].status.as_str(), all[0].misses_in_a_row),
+        ("confirmed", 1)
+    );
+}
+
+#[tokio::test]
+async fn correct_and_confirm_reset_misses() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (src, name) = (fresh_source(), format!("e-{}", Uuid::new_v4()));
+    let a = alias(&mut conn, &name, &src, "old", "proposed").await;
+    let b = alias(&mut conn, &name, &src, "other", "proposed").await;
+    for _ in 0..3 {
+        map::record_use(&mut conn, &src, &json!("old other"), false)
+            .await
+            .unwrap();
+    }
+    assert!(
+        map::usable(&mut conn, std::slice::from_ref(&src))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(map::set_status(&mut conn, b, "confirmed").await.unwrap());
+    assert!(map::correct(&mut conn, a, "new").await.unwrap());
+    let all = map::list(&mut conn, Some(&src), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    for x in &all {
+        assert_eq!((x.status.as_str(), x.misses_in_a_row), ("confirmed", 0));
+    }
+    let fixed = all.iter().find(|x| x.id == a).unwrap();
+    assert_eq!(
+        (fixed.selector.as_str(), fixed.origin.as_str()),
+        ("new", "manual")
+    );
+
+    let clash = map::correct(&mut conn, a, "other").await.unwrap_err();
+    assert!(matches!(clash, Error::UniqueViolation { .. }), "{clash:?}");
+    assert!(!map::correct(&mut conn, i64::MAX, "x").await.unwrap());
+}
+
+#[tokio::test]
+async fn propose_note_never_overwrites_a_human_decision() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (a, b) = (fresh_source(), fresh_source());
+    map::propose_note(&mut conn, &a, "first").await.unwrap();
+    map::propose_note(&mut conn, &a, "second").await.unwrap();
+    map::set_note(&mut conn, &b, "human", "manual", "confirmed", None)
+        .await
+        .unwrap();
+    map::propose_note(&mut conn, &b, "robot").await.unwrap();
+    assert!(
+        map::set_note_status(&mut conn, &b, "rejected")
+            .await
+            .unwrap()
+    );
+    map::propose_note(&mut conn, &b, "robot").await.unwrap();
+
+    let notes = map::all_notes(&mut conn).await.unwrap();
+    let get = |s: &str| notes.iter().find(|n| n.source == s).unwrap();
+    assert_eq!(
+        (get(&a).body.as_str(), get(&a).status.as_str()),
+        ("second", "proposed")
+    );
+    assert_eq!(
+        (get(&b).body.as_str(), get(&b).status.as_str()),
+        ("human", "rejected")
+    );
+    assert!(map::notes(&mut conn, &[b]).await.unwrap().is_empty());
 }

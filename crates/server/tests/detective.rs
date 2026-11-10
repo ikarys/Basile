@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alert_sleuth_connectors::llm::LlmConfig;
+use alert_sleuth_domain::memory::Refusal;
 use alert_sleuth_domain::run::Budget;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_server::AppState;
@@ -158,6 +159,7 @@ async fn open(fx: &Fx) -> Uuid {
         fx.user,
         serde_json::to_value(&toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+        "",
     )
     .await
     .expect("create case");
@@ -943,6 +945,7 @@ async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
         &[],
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
+        "",
     )
     .await
     .expect("add run")
@@ -1064,4 +1067,572 @@ async fn cached_tokens_do_not_count_against_the_budget() {
     let used: alert_sleuth_domain::run::Used =
         serde_json::from_value(get_run(&fx, run_id).await.used.0).expect("used");
     assert_eq!(used.tokens, 110);
+}
+
+async fn alias(fx: &Fx, entity: &str, source: &str, selector: &str) {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    alert_sleuth_store::map::store_alias(
+        &mut conn,
+        entity,
+        "service",
+        source,
+        selector,
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("alias");
+}
+
+/// POST `body` to `path` as an operator of the fixture's team; returns the JSON answer.
+async fn post_as_operator(fx: &Fx, path: &str, body: Value) -> Value {
+    let access = alert_sleuth_domain::Access {
+        platform_admin: false,
+        memberships: vec![alert_sleuth_domain::Membership {
+            team_id: fx.team,
+            role: alert_sleuth_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("build request");
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    body_json(response).await
+}
+
+/// The latest run of a case. The HTTP route also queues its job; it is removed because the
+/// queue is global and the worker test would otherwise claim it.
+async fn run_of_case(fx: &Fx, case: &str) -> Uuid {
+    let run: Uuid = sqlx::query_scalar(
+        "SELECT id FROM run WHERE case_id = $1::uuid ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(case)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("run of case");
+    sqlx::query("DELETE FROM job WHERE payload->>'run_id' = $1")
+        .bind(run.to_string())
+        .execute(&fx.state.pool)
+        .await
+        .expect("drop queued job");
+    run
+}
+
+#[tokio::test]
+async fn turn_message_carries_the_map_of_enabled_sources_only() {
+    let fx = fx("ok", |_| vec![say("done")]).await;
+    let marker = Uuid::new_v4().simple().to_string();
+    alias(
+        &fx,
+        &format!("web-{marker}"),
+        &fx.source,
+        &format!("app=web-{marker}"),
+    )
+    .await;
+    alias(
+        &fx,
+        &format!("db-{marker}"),
+        "elsewhere",
+        &format!("app=db-{marker}"),
+    )
+    .await;
+
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
+    let opened = post_as_operator(&fx, "/api/cases", body).await;
+    let run_id = run_of_case(&fx, opened["id"].as_str().expect("case id")).await;
+    run::execute(&fx.state, run_id).await.expect("run");
+
+    let sent = requests(&fx);
+    let user = sent[0]["messages"][1]["content"]
+        .as_str()
+        .expect("user message");
+    assert!(user.contains(&format!("app=web-{marker}")));
+    assert!(
+        !user.contains(&format!("app=db-{marker}")),
+        "another source's map must not leak"
+    );
+}
+
+#[tokio::test]
+async fn follow_up_keeps_the_first_turns_map() {
+    let fx = fx("ok", |_| vec![say("one"), say("two")]).await;
+    let marker = Uuid::new_v4().simple().to_string();
+    alias(
+        &fx,
+        &format!("web-{marker}"),
+        &fx.source,
+        &format!("app=web-{marker}"),
+    )
+    .await;
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
+    let opened = post_as_operator(&fx, "/api/cases", body).await;
+    let case = opened["id"].as_str().expect("case id").to_string();
+    run::execute(&fx.state, run_of_case(&fx, &case).await)
+        .await
+        .expect("turn one");
+
+    alias(
+        &fx,
+        &format!("late-{marker}"),
+        &fx.source,
+        &format!("app=late-{marker}"),
+    )
+    .await;
+    let body = json!({ "question": "and then?", "connectors": [fx.source] });
+    post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
+    let second = run_of_case(&fx, &case).await;
+    run::execute(&fx.state, second).await.expect("turn two");
+
+    let sent = requests(&fx);
+    assert_eq!(sent[1]["messages"][1], sent[0]["messages"][1]);
+    let first = sent[0]["messages"][1]["content"].as_str().expect("text");
+    assert!(first.contains(&format!("app=web-{marker}")));
+    assert!(!first.contains("late-"));
+    let last = sent[1]["messages"]
+        .as_array()
+        .expect("messages")
+        .last()
+        .expect("last");
+    assert!(
+        last["content"]
+            .as_str()
+            .expect("text")
+            .contains(&format!("app=late-{marker}"))
+    );
+}
+
+/// Open a case over HTTP with the fixture's source, so the snapshot carries the memory tools.
+async fn open_http(fx: &Fx, connectors: &[&str]) -> Uuid {
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": connectors });
+    let opened = post_as_operator(fx, "/api/cases", body).await;
+    run_of_case(fx, opened["id"].as_str().expect("case id")).await
+}
+
+/// A tool call whose arguments may hold `{E}`, the newest evidence id, as a bare number.
+fn call_e(id: &str, name: &str, arguments: &Value) -> Value {
+    let text = arguments.to_string().replace("\"{E}\"", "{E}");
+    json!({ "id": id, "name": name, "arguments": text })
+}
+
+fn memory_texts(all: &[(i32, String, Value)]) -> Vec<String> {
+    of_kind(all, "memory")
+        .iter()
+        .map(|p| p["text"].as_str().expect("text").to_string())
+        .collect()
+}
+
+async fn alias_count(fx: &Fx, source: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM entity_alias WHERE source = $1")
+        .bind(source)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("count")
+}
+
+/// A turn that queries the source with `q`, then calls `memory_remember` with `entry` citing
+/// that call.
+fn remember_turn(src: &str, q: &str, entry: Value) -> Vec<Value> {
+    let mut entry = entry;
+    if entry.get("evidence_id").is_none() {
+        entry["evidence_id"] = json!("{E}");
+    }
+    entry["source"] = entry.get("source").cloned().unwrap_or_else(|| json!(src));
+    vec![
+        calls(vec![call(
+            "c1",
+            &format!("{src}__search"),
+            json!({ "q": q }),
+        )]),
+        calls(vec![call_e("m1", "memory_remember", &entry)]),
+        say("done"),
+    ]
+}
+
+#[tokio::test]
+async fn remembered_alias_reaches_the_next_conversation() {
+    let marker = Uuid::new_v4().simple().to_string();
+    let selector = format!("{{app=\"checkout-{marker}\"}}");
+    let entity = format!("checkout-{marker}");
+    let (sel, ent) = (selector.clone(), entity.clone());
+    let fx = fx("rows", move |src| {
+        remember_turn(
+            src,
+            &sel,
+            json!({ "entity": ent, "kind": "service", "selector": sel }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let all = steps(&fx, run_id).await;
+    assert!(memory_texts(&all)[0].contains("\"stored\""), "{all:?}");
+    assert!(
+        evidence(&fx, run_id).await.len() == 1,
+        "no evidence row for memory"
+    );
+
+    let second = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, second).await.expect("second run");
+    let sent = requests(&fx);
+    let first_of_second = sent[3]["messages"][1]["content"].as_str().expect("text");
+    assert!(first_of_second.contains("Learned, not yet confirmed by a human:"));
+    assert!(first_of_second.contains(&selector));
+}
+
+/// An id that no sequence will reach, for rows the script must name before they exist.
+fn fixed_id() -> i64 {
+    i64::try_from(Uuid::new_v4().as_u128() % 1_000_000_000_000).expect("fits") + 1_000_000_000_000
+}
+
+/// Add an evidence row to the case of `run_id` under a chosen id.
+async fn evidence_with_id(fx: &Fx, run_id: Uuid, id: i64, source: &str, arguments: Value) {
+    let case_id = get_run(fx, run_id).await.case_id.0;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let real = cases::add_evidence(
+        &mut conn,
+        NewEvidence {
+            case_id,
+            run_id,
+            source: source.into(),
+            tool: "search".into(),
+            arguments,
+            raw: "rows".into(),
+            raw_sha256: "0".repeat(64),
+            raw_chars: 4,
+            truncated: false,
+            compact: "rows".into(),
+            admission: "admitted".into(),
+        },
+    )
+    .await
+    .expect("evidence");
+    sqlx::query("UPDATE evidence SET id = $1 WHERE id = $2")
+        .bind(id)
+        .bind(real)
+        .execute(&fx.state.pool)
+        .await
+        .expect("rename evidence");
+}
+
+/// Run a turn whose only memory call is `memory_remember` with `entry`; returns its answer.
+async fn remember_answer(fx: &Fx, run_id: Uuid) -> String {
+    run::execute(&fx.state, run_id).await.expect("execute");
+    memory_texts(&steps(fx, run_id).await).remove(0)
+}
+
+fn lone_remember(src: &str, entry: &Value) -> Vec<Value> {
+    vec![
+        calls(vec![call("m1", "memory_remember", {
+            let mut e = entry.clone();
+            e["source"] = e.get("source").cloned().unwrap_or_else(|| json!(src));
+            e
+        })]),
+        say("done"),
+    ]
+}
+
+#[tokio::test]
+async fn remember_refuses_evidence_of_another_case() {
+    let foreign = foreign_evidence().await;
+    let fx = fx("rows", move |src| {
+        lone_remember(
+            src,
+            &json!({ "entity": "x", "kind": "app", "selector": "app=x", "evidence_id": foreign }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains(Refusal::EvidenceNotFound.message()), "{text}");
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
+async fn remember_refuses_a_source_mismatch() {
+    let id = fixed_id();
+    let fx = fx("rows", move |src| {
+        lone_remember(
+            src,
+            &json!({ "entity": "x", "kind": "app", "selector": "app=x", "evidence_id": id }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, id, "elsewhere", json!({ "q": "app=x" })).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains(Refusal::SourceMismatch.message()), "{text}");
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
+async fn remember_refuses_a_selector_not_in_the_arguments() {
+    let fx = fx("rows", |src| {
+        remember_turn(
+            src,
+            "app=alpha",
+            json!({ "entity": "x", "kind": "app", "selector": "app=beta" }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(
+        text.contains(Refusal::SelectorNotInArguments.message()),
+        "{text}"
+    );
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
+async fn remember_refuses_an_empty_result() {
+    let fx = fx("[]", |src| {
+        remember_turn(
+            src,
+            "app=alpha",
+            json!({ "entity": "x", "kind": "app", "selector": "app=alpha" }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains(Refusal::NoData.message()), "{text}");
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
+async fn remember_refuses_an_empty_result_envelope() {
+    let fx = fx(EMPTY_ENVELOPE, |src| {
+        remember_turn(
+            src,
+            "app=alpha",
+            json!({ "entity": "x", "kind": "app", "selector": "app=alpha" }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains(Refusal::NoData.message()), "{text}");
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
+async fn remember_refuses_an_unknown_source_and_a_bad_kind() {
+    let fx = fx("rows", |src| {
+        vec![
+            calls(vec![
+                call(
+                    "m1",
+                    "memory_remember",
+                    json!({ "entity": "x", "kind": "app", "source": "nope", "selector": "abc", "evidence_id": 1 }),
+                ),
+                call(
+                    "m2",
+                    "memory_remember",
+                    json!({ "entity": "x", "kind": "pizza", "source": src, "selector": "abc", "evidence_id": 1 }),
+                ),
+                call("m3", "memory_remember", json!("not an object")),
+            ]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let all = steps(&fx, run_id).await;
+    let texts = memory_texts(&all);
+    assert!(texts[0].contains(Refusal::UnknownSource.message()));
+    assert!(texts[1].contains(Refusal::UnknownKind.message()));
+    assert_eq!(of_kind(&all, "tool_error").len(), 1, "non-object arguments");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+}
+
+#[tokio::test]
+async fn remember_stores_a_secret_redacted() {
+    let marker = Uuid::new_v4().simple().to_string();
+    let selector = format!("app=s-{marker} token=abc123");
+    let sel = selector.clone();
+    let fx = fx("rows", move |src| {
+        remember_turn(
+            src,
+            &sel,
+            json!({ "entity": format!("s-{marker}"), "kind": "app", "selector": sel }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let stored: String = sqlx::query_scalar("SELECT selector FROM entity_alias WHERE source = $1")
+        .bind(&fx.source)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("alias");
+    assert!(stored.contains("[redacted:secret_param]"), "{stored}");
+    assert!(!stored.contains("abc123"));
+}
+
+/// Seed an alias of `source` under a chosen id.
+async fn alias_with_id(fx: &Fx, id: i64, source: &str, selector: &str, status: &str) {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let stored = alert_sleuth_store::map::store_alias(
+        &mut conn,
+        &format!("e-{}", Uuid::new_v4().simple()),
+        "app",
+        source,
+        selector,
+        "learned",
+        status,
+        None,
+    )
+    .await
+    .expect("alias");
+    sqlx::query("UPDATE entity_alias SET id = $1 WHERE id = $2")
+        .bind(id)
+        .bind(stored.alias_id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("rename alias");
+}
+
+async fn alias_status(fx: &Fx, id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM entity_alias WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("status")
+}
+
+fn forget_script(id: i64) -> Vec<Value> {
+    vec![
+        calls(vec![call(
+            "m1",
+            "memory_forget",
+            json!({ "alias_id": id, "reason": "wrong label" }),
+        )]),
+        say("done"),
+    ]
+}
+
+#[tokio::test]
+async fn forget_rejects_a_learned_alias() {
+    let id = fixed_id();
+    let fx = fx("rows", move |_| forget_script(id)).await;
+    alias_with_id(&fx, id, &fx.source, "app=gone", "proposed").await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains("rejected"), "{text}");
+    assert_eq!(alias_status(&fx, id).await, "rejected");
+}
+
+#[tokio::test]
+async fn forget_of_another_sources_alias_is_refused() {
+    let id = fixed_id();
+    let fx = fx("rows", move |_| forget_script(id)).await;
+    alias_with_id(&fx, id, "elsewhere", "app=theirs", "proposed").await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains("refused"), "{text}");
+    assert_eq!(alias_status(&fx, id).await, "proposed");
+}
+
+#[tokio::test]
+async fn search_is_limited_to_the_runs_sources() {
+    let marker = Uuid::new_v4().simple().to_string();
+    let query = format!("zz{marker}");
+    let q = query.clone();
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![call("m1", "memory_search", json!({ "query": q }))]),
+            say("done"),
+        ]
+    })
+    .await;
+    alias_with_id(
+        &fx,
+        fixed_id(),
+        &fx.source,
+        &format!("mine-{query}"),
+        "proposed",
+    )
+    .await;
+    alias_with_id(
+        &fx,
+        fixed_id(),
+        "elsewhere",
+        &format!("theirs-{query}"),
+        "proposed",
+    )
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains(&format!("mine-{query}")), "{text}");
+    assert!(!text.contains("theirs-"), "{text}");
+}
+
+const EMPTY_ENVELOPE: &str = r#"{"status":"success","data":{"resultType":"vector","result":[]}}"#;
+
+async fn counters_after(result: &str) -> (i64, i64) {
+    let marker = Uuid::new_v4().simple().to_string();
+    let selector = format!("app=c-{marker}");
+    let sel = selector.clone();
+    let fx = fx(result, move |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": sel }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    alias_with_id(&fx, fixed_id(), &fx.source, &selector, "confirmed").await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("execute");
+    sqlx::query_as("SELECT hits, misses_in_a_row FROM entity_alias WHERE source = $1")
+        .bind(&fx.source)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("counters")
+}
+
+#[tokio::test]
+async fn counters_follow_mcp_calls() {
+    assert_eq!(counters_after("rows").await, (1, 0));
+    assert_eq!(
+        counters_after(EMPTY_ENVELOPE).await,
+        (0, 0),
+        "no data is neither"
+    );
+}
+
+#[tokio::test]
+async fn internal_tools_are_not_offered_without_connectors() {
+    let fx = fx("rows", |_| vec![say("done")]).await;
+    let run_id = open_http(&fx, &[]).await;
+    assert_eq!(get_run(&fx, run_id).await.toolset.0, json!([]));
+    let with = open_http(&fx, &[&fx.source]).await;
+    let names: Vec<String> = get_run(&fx, with)
+        .await
+        .toolset
+        .0
+        .as_array()
+        .expect("toolset")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name").to_string())
+        .collect();
+    assert!(names.contains(&"memory_remember".to_string()));
+    assert!(names.windows(2).all(|w| w[0] <= w[1]), "sorted: {names:?}");
 }

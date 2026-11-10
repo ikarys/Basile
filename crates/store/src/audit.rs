@@ -35,6 +35,9 @@ pub enum AuditAction {
     CaseOpen,
     CaseFollowUp,
     RunCancel,
+    MapAliasUpdated,
+    MapNoteUpdated,
+    DiscoveryStarted,
 }
 
 impl AuditAction {
@@ -58,6 +61,9 @@ impl AuditAction {
             Self::CaseOpen => "case.open",
             Self::CaseFollowUp => "case.follow_up",
             Self::RunCancel => "run.cancel",
+            Self::MapAliasUpdated => "map.alias_updated",
+            Self::MapNoteUpdated => "map.note_updated",
+            Self::DiscoveryStarted => "discovery.started",
         }
     }
 }

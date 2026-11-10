@@ -15,7 +15,8 @@ pub use crate::models::{Case, Evidence, Run, RunStep as Step};
 #[derive(Clone, Debug, Serialize)]
 pub struct CaseSummary {
     pub id: Uuid,
-    pub team_id: Uuid,
+    /// `None` for discovery cases.
+    pub team_id: Option<Uuid>,
     pub question: String,
     pub status: String,
     pub created_at: DateTime<Utc>,
@@ -60,6 +61,7 @@ pub struct NewEvidence {
 
 /// Open a case and queue its run in one transaction. Step 0 is the `question` step.
 /// `toolset` is the run's tool snapshot; it is never recomputed afterwards.
+#[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 pub async fn create(
     conn: &mut PgConnection,
     team_id: Uuid,
@@ -68,6 +70,7 @@ pub async fn create(
     created_by: Uuid,
     toolset: Value,
     budget: Value,
+    map: &str,
 ) -> Result<(Case, Run)> {
     let mut tx = conn.begin().await.map_err(db)?;
     let case = raw::<_, Case>(
@@ -85,12 +88,48 @@ pub async fn create(
     .into_iter()
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
-    let run = insert_run(&mut tx, case.id.0, question, connectors, toolset, budget).await?;
+    let run = insert_run(
+        &mut tx, case.id.0, question, connectors, toolset, budget, map,
+    )
+    .await?;
     tx.commit().await.map_err(db)?;
     Ok((case, run))
 }
 
-/// Insert a queued run and its `question` step 0.
+/// Open a platform-wide discovery case (no team, empty map) and queue its run.
+pub async fn create_discovery(
+    conn: &mut PgConnection,
+    question: &str,
+    connectors: &[String],
+    created_by: Uuid,
+    toolset: Value,
+    budget: Value,
+) -> Result<(Case, Run)> {
+    let mut tx = conn.begin().await.map_err(db)?;
+    let case = raw::<_, Case>(
+        &mut *tx,
+        "INSERT INTO \"case\" (id, kind, question, created_by, created_at) \
+         VALUES ($1, 'discovery', $2, $3, now()) RETURNING *",
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Text(question.to_string()),
+            SqlValue::Uuid(created_by),
+        ],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| Error::abort("case insert returned no row"))?;
+    let run = insert_run(
+        &mut tx, case.id.0, question, connectors, toolset, budget, "",
+    )
+    .await?;
+    tx.commit().await.map_err(db)?;
+    Ok((case, run))
+}
+
+/// Insert a queued run and its `question` step 0. `map` is the rendered environment map frozen
+/// for this run; it is stored only when non-empty.
 async fn insert_run(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -98,6 +137,7 @@ async fn insert_run(
     connectors: &[String],
     toolset: Value,
     budget: Value,
+    map: &str,
 ) -> Result<Run> {
     let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
     let run = raw::<_, Run>(
@@ -116,12 +156,16 @@ async fn insert_run(
     .into_iter()
     .next()
     .ok_or_else(|| Error::abort("run insert returned no row"))?;
+    let mut payload = serde_json::json!({ "text": question, "connectors": connectors });
+    if !map.is_empty() {
+        payload["map"] = Value::String(map.to_string());
+    }
     sqlx::query(
         "INSERT INTO run_step (run_id, seq, kind, payload, created_at) \
          VALUES ($1, 0, 'question', $2, now())",
     )
     .bind(run.id.0)
-    .bind(serde_json::json!({ "text": question, "connectors": connectors }))
+    .bind(payload)
     .execute(&mut *conn)
     .await
     .map_err(db)?;
@@ -147,6 +191,7 @@ pub async fn add_run(
     connectors: &[String],
     toolset: Value,
     budget: Value,
+    map: &str,
 ) -> Result<AddRun> {
     sqlx::query("SELECT id FROM \"case\" WHERE id = $1 FOR UPDATE")
         .bind(case_id)
@@ -160,7 +205,7 @@ pub async fn add_run(
         return Ok(AddRun::Busy);
     }
     Ok(AddRun::Added(
-        insert_run(conn, case_id, question, connectors, toolset, budget).await?,
+        insert_run(conn, case_id, question, connectors, toolset, budget, map).await?,
     ))
 }
 
@@ -179,37 +224,59 @@ pub async fn get(conn: &mut PgConnection, id: Uuid) -> Result<Option<Case>> {
     rango::get::<_, Case>(conn, &SqlValue::Uuid(id)).await
 }
 
+type SummaryRow = (
+    Uuid,
+    Option<Uuid>,
+    String,
+    String,
+    DateTime<Utc>,
+    Option<String>,
+);
+
+const SUMMARY_COLUMNS: &str = "c.id, c.team_id, c.question, c.status, c.created_at, \
+     (SELECT r.status FROM run r WHERE r.case_id = c.id \
+      ORDER BY r.created_at DESC, r.id DESC LIMIT 1)";
+
+fn summary(row: SummaryRow) -> CaseSummary {
+    let (id, team_id, question, status, created_at, run_status) = row;
+    CaseSummary {
+        id,
+        team_id,
+        question,
+        status,
+        created_at,
+        run_status,
+    }
+}
+
 /// Cases of the given teams, newest first, at most `limit`.
 pub async fn list_for_teams(
     conn: &mut PgConnection,
     team_ids: &[Uuid],
     limit: i64,
 ) -> Result<Vec<CaseSummary>> {
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, DateTime<Utc>, Option<String>)>(
-        "SELECT c.id, c.team_id, c.question, c.status, c.created_at, \
-         (SELECT r.status FROM run r WHERE r.case_id = c.id \
-          ORDER BY r.created_at DESC, r.id DESC LIMIT 1) \
-         FROM \"case\" c WHERE c.team_id = ANY($1) \
-         ORDER BY c.created_at DESC, c.id LIMIT $2",
-    )
+    let rows = sqlx::query_as::<_, SummaryRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {SUMMARY_COLUMNS} FROM \"case\" c WHERE c.team_id = ANY($1) \
+         ORDER BY c.created_at DESC, c.id LIMIT $2"
+    )))
     .bind(team_ids)
     .bind(limit)
     .fetch_all(&mut *conn)
     .await
     .map_err(db)?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, team_id, question, status, created_at, run_status)| CaseSummary {
-                id,
-                team_id,
-                question,
-                status,
-                created_at,
-                run_status,
-            },
-        )
-        .collect())
+    Ok(rows.into_iter().map(summary).collect())
+}
+
+/// Discovery cases, newest first.
+pub async fn list_discoveries(conn: &mut PgConnection) -> Result<Vec<CaseSummary>> {
+    let rows = sqlx::query_as::<_, SummaryRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {SUMMARY_COLUMNS} FROM \"case\" c WHERE c.kind = 'discovery' \
+         ORDER BY c.created_at DESC, c.id"
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows.into_iter().map(summary).collect())
 }
 
 /// The latest run of a case.

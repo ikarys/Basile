@@ -12,6 +12,7 @@ import Home from "./Home";
 import Audit from "./Audit";
 import Connections from "./Connections";
 import Teams from "./Teams";
+import MapPage from "./Map";
 import McpTools from "./McpTools";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
@@ -359,7 +360,12 @@ function Shell({
         ...(admin || teamAdmin
           ? [{ label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> }]
           : []),
-        ...(admin ? [{ label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> }] : []),
+        ...(admin
+          ? [
+              { label: t.nav.map, href: "/platform/map", icon: <GridIcon /> },
+              { label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> },
+            ]
+          : []),
       ],
     },
   ].filter((group) => group.items.length > 0);
@@ -435,6 +441,14 @@ function Shell({
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.teamsAdminOnly}
+        </div>
+      )
+    ) : path === "/platform/map" ? (
+      admin ? (
+        <MapPage me={me} onOpen={onNavigate} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.mapAdminOnly}
         </div>
       )
     ) : path === "/mcp-tools" ? (
