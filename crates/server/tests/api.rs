@@ -149,7 +149,7 @@ async fn audit_lists_and_filters_for_admin() {
         audit::NewAuditEvent {
             actor: &actor,
             actor_name: "Test User",
-            action: "test.one",
+            action: audit::AuditAction::AuthLogin,
             target: "target",
             outcome: audit::Outcome::Ok,
             details: serde_json::json!({}),
@@ -163,7 +163,7 @@ async fn audit_lists_and_filters_for_admin() {
         audit::NewAuditEvent {
             actor: &actor,
             actor_name: "Test User",
-            action: "test.two",
+            action: audit::AuditAction::AuthLogout,
             target: "target",
             outcome: audit::Outcome::Ok,
             details: serde_json::json!({}),
@@ -182,13 +182,13 @@ async fn audit_lists_and_filters_for_admin() {
     let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["action"], "test.two");
-    assert_eq!(events[1]["action"], "test.one");
+    assert_eq!(events[0]["action"], "auth.logout");
+    assert_eq!(events[1]["action"], "auth.login");
 
     let response = request(
         state.clone(),
         get_with_cookie(
-            &format!("/api/audit?actor={actor}&action=test.one"),
+            &format!("/api/audit?actor={actor}&action=auth.login"),
             &admin_cookie,
         ),
     )
@@ -198,7 +198,7 @@ async fn audit_lists_and_filters_for_admin() {
     let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["action"], "test.one");
+    assert_eq!(events[0]["action"], "auth.login");
 
     let response = request(
         state.clone(),
@@ -227,7 +227,7 @@ async fn audit_lists_and_filters_for_admin() {
     let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["action"], "test.one");
+    assert_eq!(events[0]["action"], "auth.login");
 }
 
 #[tokio::test]

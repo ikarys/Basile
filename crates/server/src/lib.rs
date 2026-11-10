@@ -1,6 +1,7 @@
 //! alert-sleuth HTTP server: auth, API and portal.
 
 pub mod ai;
+mod audit_api;
 pub mod auth;
 pub mod config;
 mod connections;
@@ -10,21 +11,20 @@ pub mod tools;
 
 use alert_sleuth_domain::policy::Action;
 use alert_sleuth_store::PgPool;
-use alert_sleuth_store::audit;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Json;
 use axum::routing::{any, get, post};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::CurrentUser;
 use crate::config::Config;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::oidc::Oidc;
 use crate::tools::ToolStatus;
 
@@ -52,7 +52,7 @@ pub fn app(state: AppState) -> Router {
         .merge(auth::routes())
         .route("/api/me", get(me))
         .route("/api/tools", get(tools_handler))
-        .route("/api/audit", get(audit_handler))
+        .route("/api/audit", get(audit_api::audit_handler))
         .route("/api/connections", get(connections::status))
         .route("/api/connections/llm-test", post(connections::llm_test))
         .route("/api/usage", get(connections::usage));
@@ -148,90 +148,4 @@ async fn tools_handler(
     let tools = state.tools.statuses(&user.principal).await;
 
     Ok(Json(ToolsResponse { tools }))
-}
-
-#[derive(Deserialize)]
-struct AuditQuery {
-    #[serde(default)]
-    actor: Option<String>,
-    #[serde(default)]
-    action: Option<String>,
-    #[serde(default)]
-    before_id: Option<i64>,
-    #[serde(default = "default_audit_limit")]
-    limit: i64,
-}
-
-fn default_audit_limit() -> i64 {
-    50
-}
-
-#[derive(Serialize)]
-struct AuditEventResponse {
-    id: i64,
-    at: String,
-    actor: String,
-    actor_name: String,
-    action: String,
-    target: String,
-    outcome: String,
-    details: serde_json::Value,
-}
-
-#[derive(Serialize)]
-struct AuditListResponse {
-    events: Vec<AuditEventResponse>,
-    next_before_id: Option<i64>,
-}
-
-async fn audit_handler(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Query(query): Query<AuditQuery>,
-) -> ApiResult<Json<AuditListResponse>> {
-    user.require(Action::ViewAudit)?;
-
-    let actor = query.actor.filter(|value| !value.is_empty());
-    let action = query.action.filter(|value| !value.is_empty());
-    let limit = query.limit.clamp(1, 500);
-
-    let filter = audit::AuditFilter {
-        actor: actor.as_deref(),
-        action: action.as_deref(),
-        before_id: query.before_id,
-        limit,
-    };
-
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
-
-    let events = audit::list(&mut conn, &filter).await?;
-
-    let events: Vec<AuditEventResponse> = events
-        .iter()
-        .map(|event| AuditEventResponse {
-            id: event.id.0.unwrap_or_default(),
-            at: event.at.0.to_rfc3339(),
-            actor: event.actor.0.clone(),
-            actor_name: event.actor_name.0.clone(),
-            action: event.action.to_string(),
-            target: event.target.0.clone(),
-            outcome: event.outcome.to_string(),
-            details: event.details.0.clone(),
-        })
-        .collect();
-
-    let next_before_id = if events.len() == limit as usize {
-        events.last().map(|event| event.id)
-    } else {
-        None
-    };
-
-    Ok(Json(AuditListResponse {
-        events,
-        next_before_id,
-    }))
 }

@@ -84,7 +84,7 @@ async fn audit_record_and_list() {
     let event = audit::NewAuditEvent {
         actor: &actor,
         actor_name: "Test",
-        action: "test.action",
+        action: audit::AuditAction::LlmTest,
         target: "target",
         outcome: audit::Outcome::Ok,
         details: json!({"k": "v"}),
@@ -110,7 +110,7 @@ async fn audit_append_only() {
     let event = audit::NewAuditEvent {
         actor: &actor,
         actor_name: "Test",
-        action: "test.action",
+        action: audit::AuditAction::LlmTest,
         target: "target",
         outcome: audit::Outcome::Ok,
         details: json!({}),
@@ -152,7 +152,7 @@ async fn audit_rollback() {
     let event = audit::NewAuditEvent {
         actor: &actor,
         actor_name: "Test",
-        action: "test.action",
+        action: audit::AuditAction::LlmTest,
         target: "target",
         outcome: audit::Outcome::Ok,
         details: json!({}),
@@ -280,4 +280,36 @@ async fn claim_skips_locked_jobs() {
 async fn ping_succeeds_on_live_pool() {
     let pool = pool().await;
     assert!(alert_sleuth_store::ping(&pool).await.is_ok());
+}
+
+#[tokio::test]
+async fn audit_round_trips_cjk() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let actor = format!("actor-{}", Uuid::new_v4());
+
+    audit::record(
+        &mut conn,
+        audit::NewAuditEvent {
+            actor: &actor,
+            actor_name: "山田太郎",
+            action: audit::AuditAction::LlmTest,
+            target: "llm",
+            outcome: audit::Outcome::Ok,
+            details: json!({"note": "監視 🔥"}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let filter = audit::AuditFilter {
+        actor: Some(actor.as_str()),
+        action: None,
+        before_id: None,
+        limit: 10,
+    };
+    let rows = audit::list(&mut conn, &filter).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor_name.0, "山田太郎");
+    assert_eq!(rows[0].details.0, json!({"note": "監視 🔥"}));
 }

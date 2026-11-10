@@ -9,10 +9,31 @@ use crate::models::AuditEvent;
 pub struct NewAuditEvent<'a> {
     pub actor: &'a str,
     pub actor_name: &'a str,
-    pub action: &'a str,
+    pub action: AuditAction,
     pub target: &'a str,
     pub outcome: Outcome,
     pub details: serde_json::Value,
+}
+
+/// What an audit event records. The string form is stored and filtered on, so it never changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditAction {
+    AuthLogin,
+    AuthLogout,
+    AccessDenied,
+    LlmTest,
+}
+
+impl AuditAction {
+    /// Stable string form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AuthLogin => "auth.login",
+            Self::AuthLogout => "auth.logout",
+            Self::AccessDenied => "access.denied",
+            Self::LlmTest => "llm.test",
+        }
+    }
 }
 
 /// Audit outcome.
@@ -41,7 +62,7 @@ pub async fn record(conn: &mut PgConnection, event: NewAuditEvent<'_>) -> Result
         at: FieldDateTime::from(Utc::now()),
         actor: FieldText::from(event.actor.to_string()),
         actor_name: FieldText::from(event.actor_name.to_string()),
-        action: FieldVarchar::new(event.action)?,
+        action: FieldVarchar::new(event.action.as_str())?,
         target: FieldText::from(event.target.to_string()),
         outcome: FieldVarchar::new(event.outcome.as_str())?,
         details: FieldJson::from(event.details),
@@ -52,7 +73,7 @@ pub async fn record(conn: &mut PgConnection, event: NewAuditEvent<'_>) -> Result
     tracing::info!(
         target: "audit",
         actor = event.actor,
-        action = event.action,
+        action = event.action.as_str(),
         target_ref = event.target,
         outcome = event.outcome.as_str(),
         "audit"
@@ -70,9 +91,17 @@ pub struct AuditFilter<'a> {
     pub limit: i64,
 }
 
-/// List audit events newest first.
+/// Largest page `list` returns.
+pub const MAX_LIMIT: i64 = 500;
+
+/// The page size `list` actually uses for a requested one.
+pub fn effective_limit(requested: i64) -> i64 {
+    requested.clamp(1, MAX_LIMIT)
+}
+
+/// List audit events newest first, at most `effective_limit(filter.limit)` of them.
 pub async fn list(conn: &mut PgConnection, filter: &AuditFilter<'_>) -> Result<Vec<AuditEvent>> {
-    let limit = filter.limit.clamp(1, 500);
+    let limit = effective_limit(filter.limit);
     let mut sql = String::from("SELECT * FROM audit_event WHERE 1 = 1");
     let mut params: Vec<SqlValue> = Vec::new();
     let mut idx = 1;
@@ -103,4 +132,17 @@ pub async fn list(conn: &mut PgConnection, filter: &AuditFilter<'_>) -> Result<V
     params.push(SqlValue::BigInt(limit));
 
     raw::<_, AuditEvent>(conn, &sql, params).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_action_strings_are_stable() {
+        assert_eq!(AuditAction::AuthLogin.as_str(), "auth.login");
+        assert_eq!(AuditAction::AuthLogout.as_str(), "auth.logout");
+        assert_eq!(AuditAction::AccessDenied.as_str(), "access.denied");
+        assert_eq!(AuditAction::LlmTest.as_str(), "llm.test");
+    }
 }

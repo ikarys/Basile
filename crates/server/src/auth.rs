@@ -2,7 +2,7 @@
 
 use alert_sleuth_domain::policy::{self, Action};
 use alert_sleuth_domain::{Principal, Role};
-use alert_sleuth_store::audit::{self, NewAuditEvent, Outcome};
+use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use alert_sleuth_store::{sessions, users};
 use axum::Router;
 use axum::extract::{FromRequestParts, Query, State};
@@ -190,7 +190,7 @@ async fn callback(
             NewAuditEvent {
                 actor: &identity.subject,
                 actor_name: &identity.name,
-                action: "auth.login",
+                action: AuditAction::AuthLogin,
                 target: "platform",
                 outcome: Outcome::Denied,
                 details: json!({ "reason": "no role mapped from groups" }),
@@ -228,7 +228,7 @@ async fn logout(
         NewAuditEvent {
             actor: &user.principal.subject,
             actor_name: &user.principal.name,
-            action: "auth.logout",
+            action: AuditAction::AuthLogout,
             target: "platform",
             outcome: Outcome::Ok,
             details: json!({}),
@@ -278,7 +278,7 @@ async fn start_session(
         NewAuditEvent {
             actor: subject,
             actor_name: name,
-            action: "auth.login",
+            action: AuditAction::AuthLogin,
             target: "platform",
             outcome: Outcome::Ok,
             details,
