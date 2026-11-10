@@ -67,10 +67,14 @@ today shows nothing. It gains name patterns:
   `<k> more patterns`.
 - Pure, linear, no new dependency. The log templater is unchanged.
 
-Open point settled by the baseline run: if the Elasticsearch MCP server returns its index list as
-text rather than JSON, the list reaches the log templater instead, which masks a whole
-letters-and-digits token. The plan then applies the same digit-run pattern to text lines whose
-tokens all look like names (one token per line), and nowhere else.
+Measured on the sim: the Elasticsearch MCP server answers `list_indices` with two text blocks, a
+prose line (`Found 395 indices:`) and one JSON array of 27 000 chars. `extract_text` joins them,
+the join is not JSON, and the digest falls back to a 2-line text shape: the model sees about 17 of
+395 names, in no order. So `json_shape` gains one fallback: when `raw` does not parse, the first
+line that starts with `[` or `{` and parses to the end of `raw` is shaped instead, provided the
+lines before it total at most 200 chars. The header says `after a <k>-char preamble`; the
+preamble itself is never copied (the header stays generated). The array then reaches the records
+shape and its `index` field gets the name patterns above.
 
 ## 5. `fan_out`
 
@@ -117,7 +121,9 @@ Each claim goes into `SECURITY.md` with its test.
 ## 8. Testing
 
 - `forensics`: name patterns shown for a family of dated names, not shown for identifiers,
-  budget respected, ordering.
+  budget respected, ordering,
+  the preamble fallback (shaped after a short preamble, not after a 201-char one, preamble never
+  echoed, one parse attempt only).
 - `server`, with the fake LLM and fake MCP: a `fan_out` of 3 calls makes 3 MCP calls, 3 evidence
   rows and counts 1 tool call and 3 MCP calls; a failed sub-call is reported and the others
   succeed; the refusals of section 7; concurrency never exceeds 4.
