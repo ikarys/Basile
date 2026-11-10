@@ -22,6 +22,8 @@ pub enum AuditAction {
     AuthLogout,
     AccessDenied,
     LlmTest,
+    LocalAccountCreate,
+    PasswordSet,
 }
 
 impl AuditAction {
@@ -32,6 +34,8 @@ impl AuditAction {
             Self::AuthLogout => "auth.logout",
             Self::AccessDenied => "access.denied",
             Self::LlmTest => "llm.test",
+            Self::LocalAccountCreate => "account.create",
+            Self::PasswordSet => "account.password_set",
         }
     }
 }

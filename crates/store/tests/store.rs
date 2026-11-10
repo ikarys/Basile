@@ -629,3 +629,48 @@ async fn ceiling_and_team_layers_are_distinct() {
     );
     teams::delete(&mut conn, team.id.0).await.unwrap();
 }
+
+#[tokio::test]
+async fn duplicate_username_is_a_typed_unique_violation() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let username = format!("dup-{}", Uuid::new_v4().simple());
+    local_accounts::create(&mut conn, &username, "First", None, false)
+        .await
+        .unwrap();
+    let error = local_accounts::create(&mut conn, &username, "Second", None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::UniqueViolation { .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn purge_failures_drops_only_rows_before_the_cutoff() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let key = format!("user:purge-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO login_failure (key, failed_at) VALUES ($1, now() - interval '1 hour')",
+    )
+    .bind(&key)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    local_accounts::record_failure(&mut conn, &key)
+        .await
+        .unwrap();
+
+    let purged =
+        local_accounts::purge_failures(&mut conn, chrono::Utc::now() - Duration::minutes(15))
+            .await
+            .unwrap();
+
+    assert!(purged >= 1);
+    let since = chrono::Utc::now() - Duration::hours(2);
+    assert_eq!(
+        local_accounts::recent_failures(&mut conn, &key, since)
+            .await
+            .unwrap(),
+        1
+    );
+}

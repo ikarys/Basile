@@ -12,12 +12,14 @@ alert-sleuth-domain = { path = "../domain" }
 alert-sleuth-connectors = { path = "../connectors" }
 alert-sleuth-store = { path = "../store" }
 anyhow.workspace = true
+argon2 = "0.6.0"
 axum.workspace = true
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.22"
 chrono = "0.4"
 openidconnect = "4.1.0"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rpassword = "7.5.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"

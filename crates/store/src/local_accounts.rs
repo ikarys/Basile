@@ -23,6 +23,7 @@ pub struct LocalUser {
 
 /// Create a local account without a password. Returns the user and a
 /// single-use raw token that lets them set one; only its hash is stored.
+/// A taken username fails with [`Error::UniqueViolation`].
 pub async fn create(
     conn: &mut PgConnection,
     username: &str,
@@ -157,6 +158,16 @@ pub async fn clear_failures(conn: &mut PgConnection, key: &str) -> Result<()> {
         .await
         .map_err(db)?;
     Ok(())
+}
+
+/// Delete failures recorded before `cutoff`; returns how many rows went.
+pub async fn purge_failures(conn: &mut PgConnection, cutoff: DateTime<Utc>) -> Result<u64> {
+    let done = sqlx::query("DELETE FROM login_failure WHERE failed_at < $1")
+        .bind(cutoff)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(done.rows_affected())
 }
 
 /// All local accounts, by username.
