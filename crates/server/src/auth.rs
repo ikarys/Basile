@@ -1,9 +1,9 @@
 //! Authentication routes, session extraction, and CSRF enforcement.
 
-use alert_sleuth_domain::policy::{self, Action};
-use alert_sleuth_domain::{Principal, Role};
+use alert_sleuth_domain::policy::{self, Action, Scope};
+use alert_sleuth_domain::{Access, Principal};
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::{sessions, users};
+use alert_sleuth_store::{sessions, teams, users};
 use axum::Router;
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
@@ -35,8 +35,8 @@ pub struct CurrentUser {
 
 impl CurrentUser {
     /// Check whether the current user may perform an action; a denial is audited and logged.
-    pub async fn require(&self, state: &AppState, action: Action) -> ApiResult<()> {
-        if policy::can(&self.principal, action) {
+    pub async fn require(&self, state: &AppState, action: Action, scope: Scope) -> ApiResult<()> {
+        if policy::can(&self.principal, action, scope) {
             return Ok(());
         }
         tracing::warn!(target: "authz", subject = %self.principal.subject, action = action.as_str(), "access denied");
@@ -88,20 +88,14 @@ impl FromRequestParts<AppState> for CurrentUser {
             .await?
             .ok_or(ApiError::Unauthenticated)?;
 
-        let roles = session
-            .roles
-            .0
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|value| value.as_str().and_then(Role::parse))
-            .collect();
+        // An unreadable snapshot yields no access rather than an error: fail closed.
+        let access: Access = serde_json::from_value(session.access.0.clone()).unwrap_or_default();
 
         let principal = Principal {
             subject: user.subject.to_string(),
             name: user.name.0.clone(),
             email: user.email.as_ref().map(|email| email.0.clone()),
-            roles,
+            access,
         };
 
         if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
@@ -209,37 +203,41 @@ async fn callback(
         }
     };
 
-    let roles = state.config.role_mapping.roles_for(&identity.groups);
     let mut jar = jar.remove(Cookie::build((LOGIN_COOKIE, "")).path("/auth"));
 
-    if roles.is_empty() {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-        audit::record(
-            &mut conn,
-            NewAuditEvent {
-                actor: &identity.subject,
-                actor_name: &identity.name,
-                action: AuditAction::AuthLogin,
-                target: "platform",
-                outcome: Outcome::Denied,
-                details: json!({ "reason": "no role mapped from groups" }),
-            },
+    // Local accounts use the "local:" subject namespace; an IdP must not be able to claim one.
+    if identity.subject.starts_with(LOCAL_SUBJECT_PREFIX) {
+        record_login_denied(
+            &state,
+            &identity.subject,
+            &identity.name,
+            "reserved subject",
         )
         .await?;
         return Err(ApiError::Forbidden);
     }
 
-    let role_strings: Vec<String> = roles.iter().map(|role| role.as_str().to_string()).collect();
-    jar = start_session(
+    let platform_admin = identity
+        .groups
+        .iter()
+        .any(|group| state.config.platform_admin_groups.contains(group));
+    let session = start_session(
         &state,
-        jar,
-        &identity.subject,
-        identity.email.as_deref(),
-        &identity.name,
-        &role_strings,
-        json!({}),
+        jar.clone(),
+        Login {
+            subject: &identity.subject,
+            email: identity.email.as_deref(),
+            name: &identity.name,
+            groups: &identity.groups,
+            platform_admin,
+            details: json!({}),
+        },
     )
     .await?;
+    let Some(session_jar) = session else {
+        return Err(ApiError::Forbidden);
+    };
+    jar = session_jar;
 
     Ok((jar, Redirect::to("/")).into_response())
 }
@@ -273,44 +271,96 @@ async fn logout(
 
 #[cfg(feature = "dev-auth")]
 async fn dev_login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
-    let roles = vec![Role::Admin.as_str().to_string()];
-    let jar = start_session(
+    let session = start_session(
         &state,
         jar,
-        "dev-user",
-        Some("dev@example.invalid"),
-        "Dev User",
-        &roles,
-        json!({ "dev_auth": true }),
+        Login {
+            subject: "dev-user",
+            email: Some("dev@example.invalid"),
+            name: "Dev User",
+            groups: &[],
+            platform_admin: true,
+            details: json!({ "dev_auth": true }),
+        },
     )
     .await?;
+    let jar = session.ok_or(ApiError::Forbidden)?;
 
     Ok((jar, Redirect::to("/")).into_response())
 }
 
-async fn start_session(
-    state: &AppState,
-    jar: CookieJar,
-    subject: &str,
-    email: Option<&str>,
-    name: &str,
-    roles: &[String],
-    details: serde_json::Value,
-) -> ApiResult<CookieJar> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+/// Subject prefix reserved for local accounts.
+const LOCAL_SUBJECT_PREFIX: &str = "local:";
 
-    let user = users::upsert_on_login(&mut tx, subject, email, name).await?;
-    let (token, _session) =
-        sessions::create(&mut tx, user.id.0, roles, state.config.session_ttl).await?;
+struct Login<'a> {
+    subject: &'a str,
+    email: Option<&'a str>,
+    name: &'a str,
+    groups: &'a [String],
+    platform_admin: bool,
+    details: serde_json::Value,
+}
+
+async fn record_login_denied(
+    state: &AppState,
+    subject: &str,
+    name: &str,
+    reason: &str,
+) -> ApiResult<()> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     audit::record(
-        &mut tx,
+        &mut conn,
         NewAuditEvent {
             actor: subject,
             actor_name: name,
             action: AuditAction::AuthLogin,
             target: "platform",
+            outcome: Outcome::Denied,
+            details: json!({ "reason": reason }),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Resolve access and open a session; `None` means the user has no access and the denial is audited.
+async fn start_session(
+    state: &AppState,
+    jar: CookieJar,
+    login: Login<'_>,
+) -> ApiResult<Option<CookieJar>> {
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+
+    let user = users::upsert_on_login(&mut tx, login.subject, login.email, login.name).await?;
+    let access = teams::access_for(&mut tx, user.id.0, login.groups, login.platform_admin).await?;
+    if access.is_empty() {
+        audit::record(
+            &mut tx,
+            NewAuditEvent {
+                actor: login.subject,
+                actor_name: login.name,
+                action: AuditAction::AuthLogin,
+                target: "platform",
+                outcome: Outcome::Denied,
+                details: json!({ "reason": "no team or admin access" }),
+            },
+        )
+        .await?;
+        alert_sleuth_store::commit(tx).await?;
+        return Ok(None);
+    }
+
+    let (token, _session) =
+        sessions::create(&mut tx, user.id.0, &access, state.config.session_ttl).await?;
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: login.subject,
+            actor_name: login.name,
+            action: AuditAction::AuthLogin,
+            target: "platform",
             outcome: Outcome::Ok,
-            details,
+            details: login.details,
         },
     )
     .await?;
@@ -329,7 +379,7 @@ async fn start_session(
         cookie.set_secure(true);
     }
 
-    Ok(jar.add(cookie))
+    Ok(Some(jar.add(cookie)))
 }
 
 /// The comparison time does not depend on where the tokens differ.

@@ -2,7 +2,8 @@ export interface Me {
   subject: string;
   name: string;
   email: string | null;
-  roles: string[];
+  platform_admin: boolean;
+  memberships: { team_id: string; team_name: string; role: string }[];
   csrf_token: string;
   locale: string | null;
 }
@@ -116,7 +117,7 @@ export function logout(csrf: string): Promise<void> {
 }
 
 export function isAdmin(me: Me): boolean {
-  return me.roles.includes("admin");
+  return me.platform_admin;
 }
 
 export interface LlmStatus {

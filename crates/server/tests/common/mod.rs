@@ -3,8 +3,8 @@
 
 use alert_sleuth_connectors::llm::{Llm, LlmConfig};
 use alert_sleuth_connectors::mcp::McpServer;
-use alert_sleuth_domain::RoleMapping;
-use alert_sleuth_server::config::Config;
+use alert_sleuth_domain::{Access, Membership, TeamRole};
+use alert_sleuth_server::config::{AuthSources, Config};
 use alert_sleuth_server::tools::Registry;
 use alert_sleuth_server::{AppState, app};
 use alert_sleuth_store::{sessions, users};
@@ -23,7 +23,13 @@ pub fn test_config(database_url: String) -> Config {
         session_ttl: chrono::Duration::hours(1),
         cookie_secure: false,
         oidc: None,
-        role_mapping: RoleMapping::default(),
+        platform_admin_groups: Vec::new(),
+        auth_sources: AuthSources {
+            oidc: true,
+            local: false,
+        },
+        client_ip_header: None,
+        read_only_mode: false,
         tools_file: None,
         web_dir: None,
         llm: None,
@@ -81,9 +87,30 @@ pub async fn state_with_llm_mcp(llm: Option<LlmConfig>, mcp: Vec<McpServer>) -> 
     .await
 }
 
+/// Session for a user holding `role` in a fresh team; "admin" means platform admin, "" means no access.
 pub async fn login(
     state: &AppState,
     roles: &[&str],
+    ttl: chrono::Duration,
+) -> (String, String, String) {
+    let access = Access {
+        platform_admin: roles.contains(&"admin"),
+        memberships: roles
+            .iter()
+            .filter_map(|role| TeamRole::parse(role))
+            .map(|role| Membership {
+                team_id: uuid::Uuid::new_v4(),
+                role,
+            })
+            .collect(),
+    };
+    login_with(state, &access, ttl).await
+}
+
+/// Session carrying exactly `access`; returns (subject, cookie header, csrf token).
+pub async fn login_with(
+    state: &AppState,
+    access: &Access,
     ttl: chrono::Duration,
 ) -> (String, String, String) {
     let subject = format!("test-{}", uuid::Uuid::new_v4());
@@ -97,8 +124,7 @@ pub async fn login(
     .await
     .expect("upsert user");
 
-    let role_strings: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
-    let (token, session) = sessions::create(&mut conn, user.id.0, &role_strings, ttl)
+    let (token, session) = sessions::create(&mut conn, user.id.0, access, ttl)
         .await
         .expect("create session");
 

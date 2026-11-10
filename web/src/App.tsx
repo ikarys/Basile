@@ -275,7 +275,7 @@ function Shell({
   const admin = isAdmin(me);
   const roleLabel = admin
     ? t.nav.administrator
-    : me.roles.includes("operator")
+    : me.memberships.some((m) => m.role !== "viewer")
       ? t.nav.operator
       : t.nav.viewer;
 

@@ -1,7 +1,5 @@
 //! Runtime configuration loaded from environment variables.
 
-use alert_sleuth_domain::{Role, RoleMapping};
-
 /// Server configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -11,7 +9,14 @@ pub struct Config {
     pub session_ttl: chrono::Duration,
     pub cookie_secure: bool,
     pub oidc: Option<OidcConfig>,
-    pub role_mapping: RoleMapping,
+    /// IdP groups (`PLATFORM_ADMIN_GROUPS`) whose members become platform admins.
+    pub platform_admin_groups: Vec<String>,
+    /// Enabled sign-in methods (`AUTH_SOURCES`).
+    pub auth_sources: AuthSources,
+    /// Request header carrying the real client address (`CLIENT_IP_HEADER`), trusted only when set.
+    pub client_ip_header: Option<String>,
+    /// Refuse every write when set (`READ_ONLY_MODE`).
+    pub read_only_mode: bool,
     /// Path to the external tools file (`TOOLS_FILE`); no external tools when unset.
     pub tools_file: Option<String>,
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
@@ -20,6 +25,33 @@ pub struct Config {
     pub llm: Option<alert_sleuth_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
+}
+
+/// Sign-in methods the deployment accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthSources {
+    pub oidc: bool,
+    pub local: bool,
+}
+
+impl AuthSources {
+    fn parse(value: &str) -> anyhow::Result<Self> {
+        let mut sources = Self {
+            oidc: false,
+            local: false,
+        };
+        for item in parse_comma_list(value) {
+            match item.as_str() {
+                "oidc" => sources.oidc = true,
+                "local" => sources.local = true,
+                other => anyhow::bail!("AUTH_SOURCES: unknown source '{other}' (use oidc, local)"),
+            }
+        }
+        if !sources.oidc && !sources.local {
+            anyhow::bail!("AUTH_SOURCES must enable at least one of oidc, local");
+        }
+        Ok(sources)
+    }
 }
 
 /// OIDC provider configuration.
@@ -94,20 +126,15 @@ impl Config {
             _ => None,
         };
 
-        let default_role = get("DEFAULT_ROLE")
-            .filter(|role| !role.trim().is_empty())
-            .map(|role| {
-                Role::parse(role.trim()).ok_or_else(|| {
-                    anyhow::anyhow!("DEFAULT_ROLE must be viewer, operator, or admin")
-                })
-            })
-            .transpose()?;
-
-        let role_mapping = RoleMapping {
-            admin_groups: parse_comma_list(&get("ROLE_ADMIN_GROUPS").unwrap_or_default()),
-            operator_groups: parse_comma_list(&get("ROLE_OPERATOR_GROUPS").unwrap_or_default()),
-            viewer_groups: parse_comma_list(&get("ROLE_VIEWER_GROUPS").unwrap_or_default()),
-            default_role,
+        let auth_sources = AuthSources::parse(
+            non_empty_var(&get, "AUTH_SOURCES")
+                .as_deref()
+                .unwrap_or("oidc"),
+        )?;
+        let read_only_mode = match non_empty_var(&get, "READ_ONLY_MODE").as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => anyhow::bail!("READ_ONLY_MODE must be true or false"),
         };
 
         let llm = match non_empty_var(&get, "LLM_BASE_URL") {
@@ -150,7 +177,12 @@ impl Config {
             session_ttl: chrono::Duration::hours(session_ttl_hours),
             cookie_secure,
             oidc,
-            role_mapping,
+            platform_admin_groups: parse_comma_list(
+                &get("PLATFORM_ADMIN_GROUPS").unwrap_or_default(),
+            ),
+            auth_sources,
+            client_ip_header: non_empty_var(&get, "CLIENT_IP_HEADER"),
+            read_only_mode,
             tools_file: non_empty_var(&get, "TOOLS_FILE"),
             web_dir: non_empty_var(&get, "WEB_DIR"),
             llm,
@@ -237,10 +269,16 @@ mod tests {
         assert!(config.tools_file.is_none());
         assert!(config.web_dir.is_none());
         assert!(config.mcp_file.is_none());
-        assert!(config.role_mapping.default_role.is_none());
-        assert!(config.role_mapping.admin_groups.is_empty());
-        assert!(config.role_mapping.operator_groups.is_empty());
-        assert!(config.role_mapping.viewer_groups.is_empty());
+        assert!(config.platform_admin_groups.is_empty());
+        assert_eq!(
+            config.auth_sources,
+            AuthSources {
+                oidc: true,
+                local: false
+            }
+        );
+        assert!(config.client_ip_header.is_none());
+        assert!(!config.read_only_mode);
     }
 
     #[test]
@@ -303,36 +341,53 @@ mod tests {
     }
 
     #[test]
-    fn invalid_default_role_errors() {
-        let result = Config::from_lookup(lookup(&[
-            ("DATABASE_URL", "postgres://test"),
-            ("PUBLIC_URL", "http://localhost"),
-            ("DEFAULT_ROLE", "superuser"),
-        ]));
-        let err = result.expect_err("invalid default role is rejected");
+    fn auth_sources_parsing() {
+        let sources = |value| AuthSources::parse(value);
         assert_eq!(
-            err.to_string(),
-            "DEFAULT_ROLE must be viewer, operator, or admin"
+            sources("local").expect("local"),
+            AuthSources {
+                oidc: false,
+                local: true
+            }
         );
+        assert_eq!(
+            sources("oidc, local").expect("both"),
+            AuthSources {
+                oidc: true,
+                local: true
+            }
+        );
+        assert!(sources("ldap").is_err());
+        assert!(sources(" , ").is_err());
     }
 
     #[test]
-    fn role_groups_are_trimmed_and_empty_items_dropped() {
+    fn platform_admin_groups_are_trimmed_and_empty_items_dropped() {
         let config = Config::from_lookup(lookup(&[
             ("DATABASE_URL", "postgres://test"),
             ("PUBLIC_URL", "http://localhost"),
-            ("ROLE_ADMIN_GROUPS", " admin , , ops "),
-            ("ROLE_OPERATOR_GROUPS", "ops"),
-            ("ROLE_VIEWER_GROUPS", "view"),
+            ("PLATFORM_ADMIN_GROUPS", " admin , , ops "),
+            ("READ_ONLY_MODE", "true"),
+            ("CLIENT_IP_HEADER", "x-forwarded-for"),
         ]))
         .expect("config loads");
 
         assert_eq!(
-            config.role_mapping.admin_groups,
+            config.platform_admin_groups,
             vec!["admin".to_string(), "ops".to_string()]
         );
-        assert_eq!(config.role_mapping.operator_groups, vec!["ops".to_string()]);
-        assert_eq!(config.role_mapping.viewer_groups, vec!["view".to_string()]);
+        assert!(config.read_only_mode);
+        assert_eq!(config.client_ip_header.as_deref(), Some("x-forwarded-for"));
+    }
+
+    #[test]
+    fn invalid_read_only_mode_errors() {
+        let result = Config::from_lookup(lookup(&[
+            ("DATABASE_URL", "postgres://test"),
+            ("PUBLIC_URL", "http://localhost"),
+            ("READ_ONLY_MODE", "maybe"),
+        ]));
+        assert!(result.is_err());
     }
 
     #[test]

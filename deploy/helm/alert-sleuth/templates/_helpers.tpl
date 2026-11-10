@@ -54,17 +54,17 @@ OIDC_SCOPES: {{ $cfg.oidcScopes | quote }}
 {{- if $cfg.oidcGroupsClaim }}
 OIDC_GROUPS_CLAIM: {{ $cfg.oidcGroupsClaim | quote }}
 {{- end }}
-{{- if $cfg.roleAdminGroups }}
-ROLE_ADMIN_GROUPS: {{ $cfg.roleAdminGroups | quote }}
+{{- if $cfg.platformAdminGroups }}
+PLATFORM_ADMIN_GROUPS: {{ $cfg.platformAdminGroups | quote }}
 {{- end }}
-{{- if $cfg.roleOperatorGroups }}
-ROLE_OPERATOR_GROUPS: {{ $cfg.roleOperatorGroups | quote }}
+{{- if $cfg.authSources }}
+AUTH_SOURCES: {{ $cfg.authSources | quote }}
 {{- end }}
-{{- if $cfg.roleViewerGroups }}
-ROLE_VIEWER_GROUPS: {{ $cfg.roleViewerGroups | quote }}
+{{- if $cfg.clientIpHeader }}
+CLIENT_IP_HEADER: {{ $cfg.clientIpHeader | quote }}
 {{- end }}
-{{- if $cfg.defaultRole }}
-DEFAULT_ROLE: {{ $cfg.defaultRole | quote }}
+{{- if $cfg.readOnlyMode }}
+READ_ONLY_MODE: {{ $cfg.readOnlyMode | quote }}
 {{- end }}
 {{- if $cfg.sessionTtlHours }}
 SESSION_TTL_HOURS: {{ $cfg.sessionTtlHours | quote }}
