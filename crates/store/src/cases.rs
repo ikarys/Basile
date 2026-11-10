@@ -109,7 +109,7 @@ pub async fn list_for_teams(
     let rows = sqlx::query_as::<_, (Uuid, Uuid, String, String, DateTime<Utc>, Option<String>)>(
         "SELECT c.id, c.team_id, c.question, c.status, c.created_at, \
          (SELECT r.status FROM run r WHERE r.case_id = c.id \
-          ORDER BY r.created_at DESC LIMIT 1) \
+          ORDER BY r.created_at DESC, r.id DESC LIMIT 1) \
          FROM \"case\" c WHERE c.team_id = ANY($1) \
          ORDER BY c.created_at DESC, c.id LIMIT $2",
     )
@@ -137,7 +137,7 @@ pub async fn list_for_teams(
 pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Run>> {
     let rows = raw::<_, Run>(
         conn,
-        "SELECT * FROM run WHERE case_id = $1 ORDER BY created_at DESC LIMIT 1",
+        "SELECT * FROM run WHERE case_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",
         vec![SqlValue::Uuid(case_id)],
     )
     .await?;
@@ -184,7 +184,8 @@ pub async fn steps_after(
     .await
 }
 
-/// Set a run's status and what it consumed so far, plus its outcome fields.
+/// Set a run's status and what it consumed so far, plus its outcome fields. A terminal run is
+/// frozen: returns false, and nothing is written, when the run is already terminal or missing.
 pub async fn set_run_state(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -193,10 +194,11 @@ pub async fn set_run_state(
     conclusion: Option<&str>,
     unsupported: Option<&[i64]>,
     error: Option<&str>,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<bool> {
+    let changed = sqlx::query(
         "UPDATE run SET status = $2, used = $3, conclusion = $4, unsupported_citations = $5, \
-         error = $6, updated_at = now() WHERE id = $1",
+         error = $6, updated_at = now() WHERE id = $1 \
+         AND status NOT IN ('succeeded', 'failed', 'cancelled', 'budget_exhausted')",
     )
     .bind(run_id)
     .bind(status.as_str())
@@ -206,8 +208,9 @@ pub async fn set_run_state(
     .bind(error)
     .execute(&mut *conn)
     .await
-    .map_err(db)?;
-    Ok(())
+    .map_err(db)?
+    .rows_affected();
+    Ok(changed > 0)
 }
 
 /// Ask a run to stop. False when the run is already terminal.
