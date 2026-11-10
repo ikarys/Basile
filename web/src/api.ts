@@ -431,12 +431,43 @@ export interface EvidenceView {
   raw_chars: number;
   truncated: boolean;
   compact: string;
+  admission: "admitted" | "rejected";
 }
 
+export interface LeadView {
+  id: number;
+  title: string;
+  status: "open" | "supported" | "refuted" | "dismissed";
+  origin: "agent" | "human";
+  reason: string | null;
+  level: "hypothesis" | "low" | "medium" | "high" | null;
+  net: number | null;
+  links: { evidence_id: number; stance: "for" | "against"; strength: "weak" | "moderate" | "strong" }[];
+}
+
+export interface CaseRights {
+  act: boolean;
+  close: boolean;
+}
+
+export type CaseStatus = "open" | "solved" | "unsolved" | "cold";
+
 export interface CaseDetail {
-  case: { id: string; team_id: string | null; kind: "ask" | "discovery"; question: string; status: string; created_at: string };
+  case: {
+    id: string;
+    team_id: string | null;
+    kind: "ask" | "discovery";
+    question: string;
+    status: string;
+    created_at: string;
+    retained_lead_id: number | null;
+    closed_at: string | null;
+  };
   runs: RunView[];
   evidence: EvidenceView[];
+  leads: LeadView[];
+  ambiguous: [number, number] | null;
+  rights: CaseRights;
 }
 
 export const fetchCases = (signal?: AbortSignal) => getJson<CaseSummary[]>("/api/cases", signal);
@@ -456,6 +487,16 @@ export const followUp = (csrf: string, caseId: string, question: string, connect
   send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, { question, connectors });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
+export const addLead = (csrf: string, caseId: string, title: string) =>
+  send<{ id: number }>("POST", `/api/cases/${caseId}/leads`, csrf, { title });
+export const dismissLead = (csrf: string, caseId: string, leadId: number, reason: string) =>
+  send("POST", `/api/cases/${caseId}/leads/${leadId}/dismiss`, csrf, { reason });
+export const rejectEvidence = (csrf: string, caseId: string, id: number, reason: string) =>
+  send("POST", `/api/cases/${caseId}/evidence/${id}/reject`, csrf, { reason });
+export const restoreEvidence = (csrf: string, caseId: string, id: number) =>
+  send("POST", `/api/cases/${caseId}/evidence/${id}/restore`, csrf);
+export const setCaseStatus = (csrf: string, caseId: string, status: CaseStatus, retainedLead?: number) =>
+  send("PUT", `/api/cases/${caseId}/status`, csrf, { status, retained_lead: retainedLead ?? null });
 
 /** Teams where the user may ask questions (operator or above). */
 export const askableTeams = (me: Me) => me.memberships.filter((m) => m.role !== "viewer");
