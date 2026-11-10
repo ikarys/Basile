@@ -109,6 +109,28 @@ async fn supervise(
     job_id: Uuid,
     run_id: Uuid,
 ) -> anyhow::Result<()> {
+    let outcome = run_with_lease(state, worker_id, job_id, run_id).await;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    match outcome {
+        // The lease is gone: another worker owns the job, so leave it alone.
+        None => tracing::warn!(run = %run_id, "lease lost, run abandoned"),
+        Some(Ok(())) => jobs::complete(&mut conn, job_id, json!({})).await?,
+        Some(Err(error)) => {
+            tracing::warn!(run = %run_id, %error, "run failed, job will retry");
+            retry_later(&mut conn, job_id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The run's result, or `None` when the lease was lost first. The run is a separate task so a
+/// panic in it costs one attempt, not the worker.
+async fn run_with_lease(
+    state: &AppState,
+    worker_id: &str,
+    job_id: Uuid,
+    run_id: Uuid,
+) -> Option<anyhow::Result<()>> {
     let heartbeat = async {
         let mut tick = tokio::time::interval(HEARTBEAT);
         tick.tick().await;
@@ -120,26 +142,30 @@ async fn supervise(
             }
         }
     };
-    let outcome = tokio::select! {
-        result = run::execute(state, run_id) => Some(result),
-        _ = heartbeat => None,
-    };
-
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    match outcome {
-        // The lease is gone: another worker owns the job, so leave it alone.
-        None => tracing::warn!(run = %run_id, "lease lost, run abandoned"),
-        Some(Ok(())) => jobs::complete(&mut conn, job_id, json!({})).await?,
-        Some(Err(error)) => {
-            tracing::warn!(run = %run_id, %error, "run failed, job will retry");
-            jobs::fail(
-                &mut conn,
-                job_id,
-                "run error",
-                Some(chrono::Duration::from_std(RETRY_DELAY)?),
-            )
-            .await?;
+    let mut task = tokio::spawn({
+        let state = state.clone();
+        async move { run::execute(&state, run_id).await }
+    });
+    tokio::select! {
+        // The panic payload is dropped: it may hold tool output.
+        joined = &mut task => Some(joined.unwrap_or_else(|_| Err(anyhow::anyhow!("run task panicked")))),
+        _ = heartbeat => {
+            task.abort();
+            None
         }
     }
+}
+
+async fn retry_later(
+    conn: &mut alert_sleuth_store::PgConnection,
+    job_id: Uuid,
+) -> anyhow::Result<()> {
+    jobs::fail(
+        conn,
+        job_id,
+        "run error",
+        Some(chrono::Duration::from_std(RETRY_DELAY)?),
+    )
+    .await?;
     Ok(())
 }

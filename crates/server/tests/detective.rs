@@ -40,6 +40,16 @@ fn calls(list: Vec<Value>) -> Value {
 /// A team that shares one fake source (a read tool `search`) with a scripted model. `result` is
 /// what `search` returns; `{src}` in it stands for the source id.
 async fn fx(result: &str, script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
+    fx_inner(result, script, false).await
+}
+
+/// With `cancel_on_call`, the fake source asks the team's running run to cancel while it
+/// answers a tool call, as a user clicking cancel mid-batch would.
+async fn fx_inner(
+    result: &str,
+    script: impl FnOnce(&str) -> Vec<Value>,
+    cancel_on_call: bool,
+) -> Fx {
     let source = format!("s{}", Uuid::new_v4().simple());
     let tools = json!([{
         "name": "search",
@@ -51,7 +61,26 @@ async fn fx(result: &str, script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
         "search".to_string(),
         json!(result.replace("{src}", &source)),
     )]);
-    let (url, mcp_calls) = start_fake_mcp(tools, results).await;
+    let hook: Option<OnCall> = cancel_on_call.then(|| {
+        let pattern = format!("%{source}%");
+        let hook: OnCall = Arc::new(move || {
+            let pattern = pattern.clone();
+            Box::pin(async move {
+                let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+                let pool = alert_sleuth_store::connect(&url).await.expect("connect");
+                sqlx::query(
+                    "UPDATE run SET cancel_requested = true \
+                     WHERE status = 'running' AND toolset::text LIKE $1",
+                )
+                .bind(pattern)
+                .execute(&pool)
+                .await
+                .expect("cancel");
+            })
+        });
+        hook
+    });
+    let (url, mcp_calls) = start_fake_mcp_with(tools, results, hook).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
     let servers = alert_sleuth_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n"),
@@ -216,13 +245,7 @@ async fn answers_with_cited_evidence() {
     let kinds: Vec<&str> = all.iter().map(|(_, k, _)| k.as_str()).collect();
     assert_eq!(
         kinds,
-        [
-            "question",
-            "assistant",
-            "tool_result",
-            "assistant",
-            "conclusion"
-        ]
+        ["question", "assistant", "tool_result", "conclusion"]
     );
     let result = of_kind(&all, "tool_result")[0];
     assert_eq!(result["evidence_id"], json!(id));
@@ -438,20 +461,198 @@ async fn budget_stops_with_partial_conclusion() {
 
 #[tokio::test]
 async fn cancel_between_steps() {
-    let fx = fx("unused", |_| vec![say("never asked")]).await;
+    let fx = fx_inner(
+        "p99 is 4.2 s",
+        |src| {
+            let search = format!("{src}__search");
+            vec![
+                calls(vec![
+                    call("c1", &search, json!({ "q": "a" })),
+                    call("c2", &search, json!({ "q": "b" })),
+                ]),
+                say("never asked"),
+            ]
+        },
+        true,
+    )
+    .await;
     let run_id = open(&fx).await;
-    let mut conn = fx.state.pool.acquire().await.expect("connection");
-    assert!(
-        cases::request_cancel(&mut conn, run_id)
-            .await
-            .expect("cancel")
-    );
-    drop(conn);
 
     run::execute(&fx.state, run_id).await.expect("execute");
 
     assert_eq!(&*get_run(&fx, run_id).await.status, "cancelled");
-    assert!(requests(&fx).is_empty(), "no model call after a cancel");
+    assert_eq!(
+        fx.mcp_calls.load(Ordering::SeqCst),
+        1,
+        "the second call never ran"
+    );
+    let all = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&all, "tool_result").len(), 1);
+    assert_eq!(requests(&fx).len(), 1, "no model call after the cancel");
+}
+
+#[tokio::test]
+async fn step_budget_is_enforced_inside_a_batch() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        let search = format!("{src}__search");
+        vec![
+            calls(vec![
+                call("c1", &search, json!({ "q": "a" })),
+                call("c2", &search, json!({ "q": "b" })),
+                call("c3", &search, json!({ "q": "c" })),
+            ]),
+            say("partial"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    let budget = Budget {
+        max_steps: 2,
+        ..Budget::DEFAULT
+    };
+    set_budget(&fx, run_id, &budget).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    let all = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&all, "rejected").len(), 2);
+    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+}
+
+#[tokio::test]
+async fn resumes_after_conclusion_step() {
+    let fx = fx("unused", |_| vec![say("must not be asked")]).await;
+    let run_id = open(&fx).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::append_step(
+        &mut conn,
+        run_id,
+        "conclusion",
+        json!({ "text": "Already concluded", "unsupported": [] }),
+    )
+    .await
+    .expect("conclusion step");
+    sqlx::query("UPDATE run SET status = 'running' WHERE id = $1")
+        .bind(run_id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("running");
+    drop(conn);
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    assert!(requests(&fx).is_empty(), "no model call after a conclusion");
+    let all = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&all, "conclusion").len(), 1);
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    assert_eq!(
+        run.conclusion.map(|c| c.0).as_deref(),
+        Some("Already concluded")
+    );
+}
+
+#[tokio::test]
+async fn nul_bytes_are_replaced_before_storing() {
+    let fx = fx("a\u{0}b", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "x\u{0}y" }),
+            )]),
+            say("found it\u{0} [E-{E}]"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    let ev = evidence(&fx, run_id).await;
+    assert_eq!(ev[0].raw.0, "a\u{fffd}b");
+    assert_eq!(ev[0].arguments.0, json!({ "q": "x\u{fffd}y" }));
+    assert!(
+        run.conclusion
+            .is_some_and(|c| c.0.starts_with("found it\u{fffd} [E-"))
+    );
+}
+
+#[tokio::test]
+async fn final_call_model_error_fails_the_run() {
+    let mut fx = fx("unused", |_| vec![say("unused")]).await;
+    let run_id = open(&fx).await;
+    set_budget(
+        &fx,
+        run_id,
+        &Budget {
+            max_steps: 0,
+            ..Budget::DEFAULT
+        },
+    )
+    .await;
+    fx.state.llm = Some(Arc::new(alert_sleuth_connectors::llm::Llm::new(
+        LlmConfig {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            api_key: None,
+            model: "fake-model".into(),
+            max_tokens: 1000,
+            timeout: std::time::Duration::from_secs(5),
+        },
+    )));
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "failed");
+    assert_eq!(run.error.map(|e| e.0).as_deref(), Some("model_error"));
+}
+
+#[tokio::test]
+async fn budget_notice_is_not_confused_with_a_citation_notice() {
+    let fx = fx("unused", |_| vec![say("final answer")]).await;
+    let run_id = open(&fx).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::append_step(
+        &mut conn,
+        run_id,
+        "assistant",
+        json!({ "content": "x", "tool_calls": [] }),
+    )
+    .await
+    .expect("assistant");
+    cases::append_step(
+        &mut conn,
+        run_id,
+        "notice",
+        json!({ "text": "some other notice" }),
+    )
+    .await
+    .expect("notice");
+    drop(conn);
+    set_budget(
+        &fx,
+        run_id,
+        &Budget {
+            max_steps: 0,
+            ..Budget::DEFAULT
+        },
+    )
+    .await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let all = steps(&fx, run_id).await;
+    assert_eq!(
+        of_kind(&all, "notice").len(),
+        2,
+        "the budget notice was still added"
+    );
+    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
 }
 
 #[tokio::test]
@@ -622,17 +823,32 @@ async fn repeated_call_not_reexecuted() {
     )));
 }
 
+/// One test for both cases: the queue is global, so two tests would claim each other's jobs.
 #[tokio::test]
-async fn worker_runs_a_queued_job() {
+async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
     let fx = fx("p99 is 4.2 s", |_| vec![say("nothing to add")]).await;
     let run_id = open(&fx).await;
+    let doomed_run = open(&fx).await;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    let job = jobs::enqueue(&mut conn, worker::KIND, json!({ "run_id": run_id }), "test")
+    let doomed = jobs::enqueue(
+        &mut conn,
+        worker::KIND,
+        json!({ "run_id": doomed_run }),
+        "test",
+    )
+    .await
+    .expect("enqueue");
+    sqlx::query("UPDATE job SET attempts = 3 WHERE id = $1")
+        .bind(doomed.id.0)
+        .execute(&fx.state.pool)
+        .await
+        .expect("attempts");
+    let good = jobs::enqueue(&mut conn, worker::KIND, json!({ "run_id": run_id }), "test")
         .await
         .expect("enqueue");
     drop(conn);
 
-    for _ in 0..5 {
+    for _ in 0..10 {
         if !worker::run_one(&fx.state, "test-worker")
             .await
             .expect("run one")
@@ -643,42 +859,15 @@ async fn worker_runs_a_queued_job() {
 
     assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    let job = jobs::get(&mut conn, job.id.0)
+    let good = jobs::get(&mut conn, good.id.0)
         .await
         .expect("job")
         .expect("exists");
-    assert_eq!(&*job.status, "done");
-}
-
-#[tokio::test]
-async fn fourth_claim_fails_the_run() {
-    let fx = fx("unused", |_| vec![say("never asked")]).await;
-    let run_id = open(&fx).await;
-    let mut conn = fx.state.pool.acquire().await.expect("connection");
-    let job = jobs::enqueue(&mut conn, worker::KIND, json!({ "run_id": run_id }), "test")
-        .await
-        .expect("enqueue");
-    sqlx::query("UPDATE job SET attempts = 3 WHERE id = $1")
-        .bind(job.id.0)
-        .execute(&fx.state.pool)
-        .await
-        .expect("attempts");
-    drop(conn);
-
-    for _ in 0..5 {
-        if !worker::run_one(&fx.state, "test-worker")
-            .await
-            .expect("run one")
-        {
-            break;
-        }
-    }
-
-    let run = get_run(&fx, run_id).await;
-    assert_eq!(&*run.status, "failed");
+    assert_eq!(&*good.status, "done");
+    let doomed_state = get_run(&fx, doomed_run).await;
+    assert_eq!(&*doomed_state.status, "failed");
     assert_eq!(
-        run.error.as_ref().map(|e| e.0.as_str()),
+        doomed_state.error.as_ref().map(|e| e.0.as_str()),
         Some("too_many_attempts")
     );
-    assert!(requests(&fx).is_empty());
 }

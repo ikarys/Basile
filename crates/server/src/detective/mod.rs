@@ -31,12 +31,25 @@ pub struct ToolSpec {
     pub input_schema: serde_json::Value,
 }
 
+/// A listed tool is untrusted input that is sent to the model on every turn, so its size is capped.
+const DESCRIPTION_MAX_CHARS: usize = 1_000;
+const SCHEMA_MAX_CHARS: usize = 4_000;
+
 /// Function names must be `^[A-Za-z0-9_-]{1,64}$` for OpenAI-compatible APIs.
 fn function_safe(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// An oversized schema is replaced by an open object rather than cut, which would be invalid.
+fn capped_schema(schema: serde_json::Value) -> serde_json::Value {
+    if schema.to_string().chars().count() > SCHEMA_MAX_CHARS {
+        serde_json::json!({ "type": "object" })
+    } else {
+        schema
+    }
 }
 
 /// Turn the tools a source lists into specs, keeping only the allowed ones whose combined name
@@ -55,8 +68,12 @@ fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[String]) -> Vec<To
                 name,
                 source: source.to_string(),
                 tool: tool.name,
-                description: tool.description,
-                input_schema: tool.input_schema,
+                description: tool
+                    .description
+                    .chars()
+                    .take(DESCRIPTION_MAX_CHARS)
+                    .collect(),
+                input_schema: capped_schema(tool.input_schema),
             })
         })
         .collect()
@@ -137,5 +154,23 @@ mod tests {
             specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             ["src__b"]
         );
+    }
+
+    #[test]
+    fn descriptions_and_schemas_are_capped() {
+        let mut big = tool("a");
+        big.description = "d".repeat(DESCRIPTION_MAX_CHARS + 500);
+        big.input_schema =
+            serde_json::json!({ "type": "object", "x": "s".repeat(SCHEMA_MAX_CHARS) });
+        let mut small = tool("b");
+        small.input_schema = serde_json::json!({ "type": "object", "properties": {} });
+        let allowed = vec!["a".to_string(), "b".to_string()];
+        let specs = build_specs("src", vec![big, small.clone()], &allowed);
+        assert_eq!(specs[0].description.chars().count(), DESCRIPTION_MAX_CHARS);
+        assert_eq!(
+            specs[0].input_schema,
+            serde_json::json!({ "type": "object" })
+        );
+        assert_eq!(specs[1].input_schema, small.input_schema);
     }
 }
