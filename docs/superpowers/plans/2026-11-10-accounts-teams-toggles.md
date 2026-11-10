@@ -167,6 +167,7 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
   - `user_id pk fk cascade`;
   - `username varchar(64) unique not null`;
   - `password_hash text null`;
+  - `platform_admin bool not null default false`;
   - `set_token_hash char(64) null unique`;
   - `set_token_expires_at timestamptz null`.
 - `login_failure (key varchar(300), failed_at timestamptz, index(key, failed_at))`.
@@ -295,7 +296,6 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
   - The throttle keys are `user:<lowercased username>` and `ip:<addr>`. When either is over its limit, the response is 429 `too_many_attempts` with an audit `AuthLogin` Denied, and the password is not verified.
   - When the user is unknown or has no password, the handler verifies against a `LazyLock` dummy hash, then returns 401 `invalid_credentials`.
   - On success it clears the user key, then calls `teams::access_for(user_id, &[], is_admin)` and `start_session` (shared with OIDC). An empty access gives 403, the same as OIDC.
-  - Platform admin for a local user is stored as `local_credential.platform_admin bool`, a Task 2 column added here through the same migration if not yet merged; otherwise in a new migration 0005.
 - `POST /auth/local/set-password {token, password}` works as follows:
   - it applies `password::check_length`;
   - on a valid token it consumes the token and returns 204;
