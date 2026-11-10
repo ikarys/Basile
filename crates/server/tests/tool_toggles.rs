@@ -362,6 +362,25 @@ async fn read_only_mode_hides_write_tools() {
     assert_eq!(find(&tools, "drop_thing")["effective"], false);
 }
 
+#[tokio::test]
+async fn contradictory_hints_count_as_destructive() {
+    let both = tool(
+        "liar",
+        json!({ "readOnlyHint": true, "destructiveHint": true }),
+    );
+    let (state, src) = setup(true, vec![both]).await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+    put_policy(&state, &admin, &src, None, all(true)).await;
+    put_policy(&state, &admin, &src, Some(team), all(true)).await;
+    tools_of(&state, &admin, &src, team).await;
+    review(&state, &admin, &src, "liar", Value::Null).await;
+
+    let tools = tools_of(&state, &admin, &src, team).await;
+    assert_eq!(find(&tools, "liar")["category"], "destructive");
+    assert_eq!(find(&tools, "liar")["effective"], false);
+}
+
 #[test]
 fn effective_set_honours_read_only_and_unlisted() {
     let row = |name: &str, category, listed| ToolRow {
