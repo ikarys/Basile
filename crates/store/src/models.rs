@@ -21,7 +21,8 @@ pub struct Session {
     #[field(unique)]
     pub token_hash: FieldVarchar<64, 64>,
     pub user_id: ForeignKey<AppUser>,
-    pub roles: FieldJson,
+    /// Serialized `alert_sleuth_domain::Access` captured at login.
+    pub access: FieldJson,
     pub csrf_token: FieldVarchar<64, 64>,
     pub created_at: FieldDateTime,
     pub expires_at: FieldDateTime,
@@ -68,4 +69,85 @@ pub struct Job {
     pub error: Option<FieldText>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "team")]
+pub struct Team {
+    pub id: FieldUuid,
+    #[field(unique)]
+    pub name: FieldVarchar<1, 80>,
+    pub created_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "team_group")]
+pub struct TeamGroup {
+    #[field(primary_key)]
+    pub team_id: ForeignKey<Team>,
+    #[field(primary_key)]
+    pub idp_group: FieldVarchar<1, 255>,
+    pub role: FieldVarchar<1, 16>,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "team_member")]
+pub struct TeamMember {
+    #[field(primary_key)]
+    pub team_id: ForeignKey<Team>,
+    #[field(primary_key)]
+    pub user_id: ForeignKey<AppUser>,
+    pub role: FieldVarchar<1, 16>,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "local_credential")]
+pub struct LocalCredential {
+    #[field(primary_key)]
+    pub user_id: ForeignKey<AppUser>,
+    #[field(unique)]
+    pub username: FieldVarchar<1, 64>,
+    pub password_hash: Option<FieldText>,
+    #[field(default = "false")]
+    pub platform_admin: FieldBool,
+    #[field(unique)]
+    pub set_token_hash: Option<FieldVarchar<64, 64>>,
+    pub set_token_expires_at: Option<FieldDateTime>,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "login_failure")]
+pub struct LoginFailure {
+    pub id: FieldAutoBigInt,
+    #[field(index)]
+    pub key: FieldVarchar<1, 300>,
+    pub failed_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "mcp_tool")]
+pub struct McpTool {
+    #[field(primary_key)]
+    pub source_id: FieldVarchar<1, 64>,
+    #[field(primary_key)]
+    pub name: FieldVarchar<1, 255>,
+    pub hint_category: FieldVarchar<1, 16>,
+    pub category_override: Option<FieldVarchar<1, 16>>,
+    #[field(default = "false")]
+    pub reviewed: FieldBool,
+    #[field(default = "true")]
+    pub listed: FieldBool,
+    pub first_seen: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "tool_policy")]
+pub struct ToolPolicy {
+    pub id: FieldUuid,
+    pub team_id: Option<ForeignKey<Team>>,
+    pub source_id: FieldVarchar<1, 64>,
+    pub read: FieldBool,
+    pub write: FieldBool,
+    pub destructive: FieldBool,
+    pub overrides: FieldJson,
 }

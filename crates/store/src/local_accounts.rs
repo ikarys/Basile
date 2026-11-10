@@ -1,0 +1,185 @@
+use chrono::{DateTime, Duration, Utc};
+use rango::prelude::*;
+use sqlx::{Connection, PgConnection};
+use uuid::Uuid;
+
+use crate::db;
+use crate::models::AppUser;
+use crate::sessions::{hash_token, random_hex};
+
+/// How long a set-password token (new account or reset) stays valid.
+const SET_TOKEN_TTL: Duration = Duration::days(7);
+
+/// A local account as listed to administrators; never carries the hash.
+#[derive(Clone, Debug)]
+pub struct LocalUser {
+    pub user_id: Uuid,
+    pub username: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub platform_admin: bool,
+    pub has_password: bool,
+}
+
+/// Create a local account without a password. Returns the user and a
+/// single-use raw token that lets them set one; only its hash is stored.
+pub async fn create(
+    conn: &mut PgConnection,
+    username: &str,
+    name: &str,
+    email: Option<&str>,
+    platform_admin: bool,
+) -> Result<(AppUser, String)> {
+    let token = random_hex(32);
+    let mut tx = conn.begin().await.map_err(db)?;
+    let email_value = match email {
+        Some(email) => SqlValue::Text(email.to_string()),
+        None => SqlValue::NullText,
+    };
+    let rows = raw::<_, AppUser>(
+        &mut *tx,
+        "INSERT INTO app_user (id, subject, email, name, created_at, last_login_at) \
+         VALUES ($1, $2, $3, $4, now(), now()) RETURNING *",
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Text(format!("local:{username}")),
+            email_value,
+            SqlValue::Text(name.to_string()),
+        ],
+    )
+    .await?;
+    let user = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::abort("local account insert returned no row"))?;
+    sqlx::query(
+        "INSERT INTO local_credential \
+         (user_id, username, platform_admin, set_token_hash, set_token_expires_at) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(user.id.0)
+    .bind(username)
+    .bind(platform_admin)
+    .bind(hash_token(&token))
+    .bind(Utc::now() + SET_TOKEN_TTL)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok((user, token))
+}
+
+/// Issue a fresh single-use set-password token for an account; the previous
+/// password keeps working until the token is consumed.
+pub async fn reset_link(conn: &mut PgConnection, user_id: Uuid) -> Result<String> {
+    let token = random_hex(32);
+    let done = sqlx::query(
+        "UPDATE local_credential SET set_token_hash = $2, set_token_expires_at = $3 \
+         WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .bind(hash_token(&token))
+    .bind(Utc::now() + SET_TOKEN_TTL)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    if done.rows_affected() == 0 {
+        return Err(Error::abort("no local account for this user"));
+    }
+    Ok(token)
+}
+
+/// Look up a login: user id, password hash (None until one is set) and the
+/// platform-admin flag.
+pub async fn credential(
+    conn: &mut PgConnection,
+    username: &str,
+) -> Result<Option<(Uuid, Option<String>, bool)>> {
+    sqlx::query_as(
+        "SELECT user_id, password_hash, platform_admin FROM local_credential WHERE username = $1",
+    )
+    .bind(username)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Spend a set-password token: store `new_hash` and return the user id.
+/// One UPDATE, so concurrent attempts cannot both succeed; unknown, spent and
+/// expired tokens all give `None`.
+pub async fn consume_set_token(
+    conn: &mut PgConnection,
+    token: &str,
+    new_hash: &str,
+) -> Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "UPDATE local_credential \
+         SET password_hash = $2, set_token_hash = NULL, set_token_expires_at = NULL \
+         WHERE set_token_hash = $1 AND set_token_expires_at > now() \
+         RETURNING user_id",
+    )
+    .bind(hash_token(token))
+    .bind(new_hash)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Record a failed login for a throttle key (for example username plus IP).
+pub async fn record_failure(conn: &mut PgConnection, key: &str) -> Result<()> {
+    sqlx::query("INSERT INTO login_failure (key, failed_at) VALUES ($1, now())")
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Failed logins for a key since a point in time.
+pub async fn recent_failures(
+    conn: &mut PgConnection,
+    key: &str,
+    since: DateTime<Utc>,
+) -> Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM login_failure WHERE key = $1 AND failed_at >= $2")
+        .bind(key)
+        .bind(since)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db)
+}
+
+/// Forget the failures of a key, after a successful login.
+pub async fn clear_failures(conn: &mut PgConnection, key: &str) -> Result<()> {
+    sqlx::query("DELETE FROM login_failure WHERE key = $1")
+        .bind(key)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// All local accounts, by username.
+pub async fn list(conn: &mut PgConnection) -> Result<Vec<LocalUser>> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String, Option<String>, bool, bool)>(
+        "SELECT c.user_id, c.username, u.name, u.email, c.platform_admin, \
+         c.password_hash IS NOT NULL \
+         FROM local_credential c JOIN app_user u ON u.id = c.user_id ORDER BY c.username",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(user_id, username, name, email, platform_admin, has_password)| LocalUser {
+                user_id,
+                username,
+                name,
+                email,
+                platform_admin,
+                has_password,
+            },
+        )
+        .collect())
+}

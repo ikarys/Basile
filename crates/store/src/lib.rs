@@ -1,9 +1,12 @@
-//! Postgres persistence for alert-sleuth: users, sessions, audit, usage, jobs.
+//! Postgres persistence for alert-sleuth: users, teams, sessions, audit, usage, jobs.
 
 pub mod audit;
 pub mod jobs;
+pub mod local_accounts;
 pub mod models;
 pub mod sessions;
+pub mod teams;
+pub mod tool_policy;
 pub mod usage;
 pub mod users;
 
@@ -46,4 +49,11 @@ pub async fn commit(tx: RangoTransaction<'static>) -> Result<()> {
         code: None,
         message: e.to_string(),
     })
+}
+
+pub(crate) fn db(e: sqlx::Error) -> Error {
+    Error::Database {
+        code: None,
+        message: e.to_string(),
+    }
 }

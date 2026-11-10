@@ -1,4 +1,8 @@
-use alert_sleuth_store::{PgPool, audit, connect, jobs, sessions, users};
+use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
+use alert_sleuth_domain::{Access, Membership, TeamRole};
+use alert_sleuth_store::{
+    PgPool, audit, connect, jobs, local_accounts, sessions, teams, tool_policy, users,
+};
 use chrono::Duration;
 use rango::prelude::*;
 use serde_json::json;
@@ -62,7 +66,7 @@ async fn session_lifecycle() {
     let (token, session) = sessions::create(
         &mut conn,
         user.id.0,
-        &["admin".to_string()],
+        &Access::default(),
         Duration::minutes(60),
     )
     .await
@@ -83,9 +87,14 @@ async fn session_lifecycle() {
             .is_none()
     );
 
-    let (expired_token, _) = sessions::create(&mut conn, user.id.0, &[], Duration::minutes(-1))
-        .await
-        .unwrap();
+    let (expired_token, _) = sessions::create(
+        &mut conn,
+        user.id.0,
+        &Access::default(),
+        Duration::minutes(-1),
+    )
+    .await
+    .unwrap();
     assert!(
         sessions::find_valid(&mut conn, &expired_token)
             .await
@@ -342,12 +351,22 @@ async fn purge_expired_removes_only_expired() {
         .await
         .unwrap();
 
-    let (_, expired) = sessions::create(&mut conn, user.id.0, &[], Duration::minutes(-1))
-        .await
-        .unwrap();
-    let (valid_token, _) = sessions::create(&mut conn, user.id.0, &[], Duration::minutes(60))
-        .await
-        .unwrap();
+    let (_, expired) = sessions::create(
+        &mut conn,
+        user.id.0,
+        &Access::default(),
+        Duration::minutes(-1),
+    )
+    .await
+    .unwrap();
+    let (valid_token, _) = sessions::create(
+        &mut conn,
+        user.id.0,
+        &Access::default(),
+        Duration::minutes(60),
+    )
+    .await
+    .unwrap();
 
     // Other tests share the database, so their expired sessions may be purged too.
     let purged = sessions::purge_expired(&mut conn).await.unwrap();
@@ -365,4 +384,248 @@ async fn purge_expired_removes_only_expired() {
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn access_for_unions_groups_and_members() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let tag = Uuid::new_v4();
+    let a = teams::create(&mut conn, &format!("a-{tag}")).await.unwrap();
+    let b = teams::create(&mut conn, &format!("b-{tag}")).await.unwrap();
+    let group = format!("g-{tag}");
+    teams::set_groups(&mut conn, a.id.0, &[(group.clone(), TeamRole::Viewer)])
+        .await
+        .unwrap();
+    teams::set_groups(&mut conn, b.id.0, &[(group.clone(), TeamRole::Viewer)])
+        .await
+        .unwrap();
+    let user = users::upsert_on_login(&mut conn, &format!("u-{tag}"), None, "U")
+        .await
+        .unwrap();
+    teams::set_members(&mut conn, a.id.0, &[(user.id.0, TeamRole::Operator)])
+        .await
+        .unwrap();
+
+    let access = teams::access_for(&mut conn, user.id.0, &[group], false)
+        .await
+        .unwrap();
+
+    let mut want = vec![
+        Membership {
+            team_id: a.id.0,
+            role: TeamRole::Operator,
+        },
+        Membership {
+            team_id: b.id.0,
+            role: TeamRole::Viewer,
+        },
+    ];
+    want.sort_by_key(|m| m.team_id);
+    assert_eq!(
+        access,
+        Access {
+            platform_admin: false,
+            memberships: want
+        }
+    );
+
+    teams::set_groups(&mut conn, a.id.0, &[]).await.unwrap();
+    assert!(teams::groups(&mut conn, a.id.0).await.unwrap().is_empty());
+    teams::delete(&mut conn, a.id.0).await.unwrap();
+    teams::delete(&mut conn, b.id.0).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_token_is_single_use_and_expires() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let name = format!("local-{}", Uuid::new_v4());
+    let (user, token) = local_accounts::create(&mut conn, &name, "Local", None, true)
+        .await
+        .unwrap();
+    assert_eq!(&*user.subject, format!("local:{name}"));
+
+    let id = local_accounts::consume_set_token(&mut conn, &token, "hash1")
+        .await
+        .unwrap();
+    assert_eq!(id, Some(user.id.0));
+    assert!(
+        local_accounts::consume_set_token(&mut conn, &token, "hash2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (uid, hash, admin) = local_accounts::credential(&mut conn, &name)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (uid, hash.as_deref(), admin),
+        (user.id.0, Some("hash1"), true)
+    );
+
+    let fresh = local_accounts::reset_link(&mut conn, user.id.0)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_credential SET set_token_expires_at = now() - interval '1 minute' WHERE user_id = $1")
+        .bind(user.id.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        local_accounts::consume_set_token(&mut conn, &fresh, "hash3")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn set_token_stored_hashed() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let name = format!("local-{}", Uuid::new_v4());
+    let (user, token) = local_accounts::create(&mut conn, &name, "Local", None, false)
+        .await
+        .unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT set_token_hash FROM local_credential WHERE user_id = $1")
+            .bind(user.id.0)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_ne!(stored, token);
+    assert_eq!(stored, sessions::hash_token(&token));
+}
+
+#[tokio::test]
+async fn recent_failures_counts_window() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let key = format!("k-{}", Uuid::new_v4());
+    local_accounts::record_failure(&mut conn, &key)
+        .await
+        .unwrap();
+    local_accounts::record_failure(&mut conn, &key)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE login_failure SET failed_at = now() - interval '2 hours' WHERE ctid = (SELECT ctid FROM login_failure WHERE key = $1 LIMIT 1)")
+        .bind(&key)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let since = chrono::Utc::now() - Duration::hours(1);
+    assert_eq!(
+        local_accounts::recent_failures(&mut conn, &key, since)
+            .await
+            .unwrap(),
+        1
+    );
+    local_accounts::clear_failures(&mut conn, &key)
+        .await
+        .unwrap();
+    assert_eq!(
+        local_accounts::recent_failures(&mut conn, &key, since)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn relisted_tool_keeps_review() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let source = format!("src-{}", Uuid::new_v4().simple());
+    let x = ("x".to_string(), ToolCategory::Write);
+
+    let rows = tool_policy::sync_catalog(&mut conn, &source, std::slice::from_ref(&x))
+        .await
+        .unwrap();
+    assert!(!rows[0].reviewed && rows[0].listed);
+    tool_policy::set_tool(&mut conn, &source, "x", Some(ToolCategory::Read), true)
+        .await
+        .unwrap();
+    let rows = tool_policy::sync_catalog(&mut conn, &source, &[])
+        .await
+        .unwrap();
+    assert!(!rows[0].listed);
+    let rows = tool_policy::sync_catalog(&mut conn, &source, std::slice::from_ref(&x))
+        .await
+        .unwrap();
+
+    assert!(rows[0].reviewed && rows[0].listed);
+    assert_eq!(rows[0].category_override, Some(ToolCategory::Read));
+    assert_eq!(rows[0].hint_category, ToolCategory::Write);
+}
+
+#[tokio::test]
+async fn ceiling_and_team_layers_are_distinct() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let source = format!("src-{}", Uuid::new_v4().simple());
+    let team = teams::create(&mut conn, &format!("t-{}", Uuid::new_v4()))
+        .await
+        .unwrap();
+    let ceiling = Layer {
+        switches: Switches {
+            read: true,
+            write: true,
+            destructive: false,
+        },
+        overrides: Default::default(),
+    };
+    let narrow = Layer {
+        switches: Switches {
+            read: true,
+            write: false,
+            destructive: false,
+        },
+        overrides: [("x".to_string(), true)].into(),
+    };
+
+    tool_policy::set_layer(&mut conn, None, &source, &ceiling)
+        .await
+        .unwrap();
+    tool_policy::set_layer(&mut conn, Some(team.id.0), &source, &narrow)
+        .await
+        .unwrap();
+    tool_policy::set_layer(&mut conn, None, &source, &ceiling)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        tool_policy::layer(&mut conn, None, &source).await.unwrap(),
+        Some(ceiling)
+    );
+    assert_eq!(
+        tool_policy::layer(&mut conn, Some(team.id.0), &source)
+            .await
+            .unwrap(),
+        Some(narrow)
+    );
+    assert_eq!(
+        tool_policy::teams_for_source(&mut conn, &source)
+            .await
+            .unwrap(),
+        vec![team.id.0]
+    );
+    tool_policy::delete_layer(&mut conn, team.id.0, &source)
+        .await
+        .unwrap();
+    assert!(
+        tool_policy::layer(&mut conn, Some(team.id.0), &source)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        tool_policy::layer(&mut conn, None, &source)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    teams::delete(&mut conn, team.id.0).await.unwrap();
 }
