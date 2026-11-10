@@ -1,0 +1,910 @@
+//! Deterministic digest of a tool result: the model reads a header and templates, series or
+//! records instead of a truncated prefix (no IO, never panics, linear apart from the bounded merge).
+
+use crate::{cap, compact};
+use serde_json::Value;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const EXAMPLE_CHARS: usize = 300;
+const MAX_DEPTH: usize = 6;
+const MAX_GROUPS: usize = 500;
+const MIN_LOG_LINES: usize = 20;
+const ERROR_WORDS: [&str; 8] = [
+    "error",
+    "fail",
+    "exception",
+    "panic",
+    "fatal",
+    "timeout",
+    "refused",
+    "denied",
+];
+const MESSAGE_KEYS: [&str; 5] = ["message", "msg", "log", "line", "_message"];
+const LABEL_OBJECTS: [&str; 3] = ["metric", "labels", "stream"];
+const TIME_KEYS: [&str; 3] = ["@timestamp", "timestamp", "time"];
+
+/// Reduce `raw` (already redacted) to at most `max_chars` characters. A result that fits after
+/// whitespace collapse is returned as `compact` would; otherwise the first line is a header
+/// generated here, never copied from `raw`, followed by templates, series or records.
+/// `truncated` says the capture cut `raw`, so JSON parsing is skipped and the header says so.
+pub fn digest(raw: &str, truncated: bool, max_chars: usize) -> String {
+    let whole = compact(raw, usize::MAX);
+    if whole.chars().count() <= max_chars {
+        return whole;
+    }
+    let ctx = Ctx {
+        raw_chars: raw.chars().count(),
+        truncated,
+        max: max_chars,
+    };
+    let shaped = if truncated {
+        None
+    } else {
+        json_shape(raw, &ctx)
+    };
+    let out = shaped.unwrap_or_else(|| text_shape(raw, &ctx));
+    cap(&out, max_chars).0
+}
+
+struct Ctx {
+    raw_chars: usize,
+    truncated: bool,
+    max: usize,
+}
+
+impl Ctx {
+    fn assemble(&self, shape: &str, what: &str, body: impl FnOnce(usize) -> String) -> String {
+        let cut = if self.truncated {
+            ", truncated at capture"
+        } else {
+            ""
+        };
+        let header = format!(
+            "[digest] {shape}: {what}; raw {} chars{cut}. Use evidence_search for raw lines.",
+            self.raw_chars
+        );
+        let budget = self.max.saturating_sub(header.chars().count() + 1);
+        format!("{header}\n{}", body(budget))
+    }
+}
+
+/// Lines (with a weight each) added while they fit; when some do not, a trailer built from the
+/// skipped count and weight is reserved first so the total never exceeds `budget`.
+fn fill(
+    items: &[(String, usize)],
+    budget: usize,
+    trailer: impl Fn(usize, usize) -> String,
+) -> String {
+    let width = |s: &str| s.chars().count() + 1;
+    let total: usize = items.iter().map(|(l, _)| width(l)).sum();
+    if total <= budget {
+        return items
+            .iter()
+            .map(|(l, _)| l.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let weight: usize = items.iter().map(|i| i.1).sum();
+    let mut used = width(&trailer(items.len(), weight));
+    let mut out: Vec<String> = Vec::new();
+    for (line, _) in items {
+        if used + width(line) > budget {
+            break;
+        }
+        used += width(line);
+        out.push(line.clone());
+    }
+    let rest = &items[out.len()..];
+    out.push(trailer(rest.len(), rest.iter().map(|i| i.1).sum()));
+    out.join("\n")
+}
+
+fn clean(s: &str) -> String {
+    cap(
+        &s.split_whitespace().collect::<Vec<_>>().join(" "),
+        EXAMPLE_CHARS,
+    )
+    .0
+}
+
+fn plain(text: &str, ctx: &Ctx) -> String {
+    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    // The cut marker adds at most ~30 chars after the cap.
+    ctx.assemble("text", &format!("{lines} lines"), |b| {
+        compact(text, b.saturating_sub(32))
+    })
+}
+
+fn text_shape(raw: &str, ctx: &Ctx) -> String {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() < MIN_LOG_LINES {
+        return plain(raw, ctx);
+    }
+    let entries = lines
+        .into_iter()
+        .map(|l| Entry {
+            ts: None,
+            line: l.to_string(),
+            labels: 0,
+        })
+        .collect();
+    logs(entries, &[Vec::new()], ctx)
+}
+
+// ---- JSON ----
+
+enum Parsed {
+    One(Value),
+    Lines(Vec<Value>),
+}
+
+fn parse(raw: &str) -> Option<Parsed> {
+    if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
+        return Some(Parsed::One(v));
+    }
+    let mut items = Vec::new();
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<Value>(line) {
+            Ok(v @ Value::Object(_)) => items.push(v),
+            _ => return None,
+        }
+    }
+    (!items.is_empty()).then_some(Parsed::Lines(items))
+}
+
+/// Largest array of objects reachable within `MAX_DEPTH`. Arrays of arrays or scalars never
+/// qualify: that keeps a Prometheus `values` list from outranking the series list above it.
+fn largest<'a>(v: &'a Value, depth: usize, best: &mut Option<&'a [Value]>) {
+    match v {
+        Value::Array(a) => {
+            if a.first().is_some_and(Value::is_object) && best.is_none_or(|b| a.len() > b.len()) {
+                *best = Some(a);
+            }
+            if depth < MAX_DEPTH {
+                a.iter().for_each(|x| largest(x, depth + 1, best));
+            }
+        }
+        Value::Object(o) if depth < MAX_DEPTH => {
+            o.values().for_each(|x| largest(x, depth + 1, best))
+        }
+        _ => {}
+    }
+}
+
+fn json_shape(raw: &str, ctx: &Ctx) -> Option<String> {
+    let parsed = parse(raw)?;
+    let items: &[Value] = match &parsed {
+        Parsed::Lines(v) => v,
+        Parsed::One(v) => {
+            let mut best = None;
+            largest(v, 0, &mut best);
+            match best {
+                Some(a) => a,
+                None => {
+                    let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
+                    return Some(plain(&pretty, ctx));
+                }
+            }
+        }
+    };
+    Some(match kind(items.first()?) {
+        Kind::Series => series(items, ctx),
+        Kind::Log => {
+            let (entries, sets) = log_entries(items);
+            logs(entries, &sets, ctx)
+        }
+        Kind::Records => records(items, ctx),
+    })
+}
+
+enum Kind {
+    Series,
+    Log,
+    Records,
+}
+
+fn pair(v: &Value) -> Option<(&Value, &Value)> {
+    match v.as_array()?.as_slice() {
+        [t, x] => Some((t, x)),
+        _ => None,
+    }
+}
+
+/// `[timestamp, x]` pairs held by an element: any array field of pairs, or a single `value` pair.
+fn pairs(el: &Value) -> Option<Vec<(&Value, &Value)>> {
+    let o = el.as_object()?;
+    for v in o.values() {
+        if let Value::Array(a) = v
+            && a.first().and_then(pair).is_some()
+        {
+            return Some(a.iter().filter_map(pair).collect());
+        }
+    }
+    o.get("value").and_then(pair).map(|p| vec![p])
+}
+
+fn numeric(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+    .filter(|f| f.is_finite())
+}
+
+fn message(el: &Value) -> Option<&str> {
+    fn direct(o: &serde_json::Map<String, Value>) -> Option<&str> {
+        MESSAGE_KEYS
+            .iter()
+            .find_map(|k| o.get(*k).and_then(Value::as_str))
+    }
+    let o = el.as_object()?;
+    direct(o).or_else(|| direct(o.get("_source")?.as_object()?))
+}
+
+fn kind(el: &Value) -> Kind {
+    if let Some((_, x)) = pairs(el).and_then(|p| p.first().copied()) {
+        if numeric(x).is_some() {
+            return Kind::Series;
+        }
+        if x.is_string() {
+            return Kind::Log;
+        }
+    }
+    if message(el).is_some() {
+        Kind::Log
+    } else {
+        Kind::Records
+    }
+}
+
+fn vstr(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn labels(el: &Value) -> Vec<(String, String)> {
+    let scalar = |v: &Value| match v {
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => Some(vstr(v)),
+        _ => None,
+    };
+    let mut out = BTreeMap::new();
+    let Some(o) = el.as_object() else {
+        return Vec::new();
+    };
+    for (k, v) in o {
+        if let Some(s) = scalar(v) {
+            out.insert(k.clone(), s);
+        }
+    }
+    for key in LABEL_OBJECTS {
+        if let Some(Value::Object(inner)) = o.get(key) {
+            for (k, v) in inner {
+                if let Some(s) = scalar(v) {
+                    out.insert(k.clone(), s);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn render_labels(set: &[(String, String)]) -> String {
+    let joined: Vec<String> = set.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    cap(&joined.join(","), 200).0
+}
+
+// ---- Logs ----
+
+struct Entry {
+    ts: Option<String>,
+    line: String,
+    labels: usize,
+}
+
+type LabelSets = Vec<Vec<(String, String)>>;
+
+/// Entries plus the label sets they index; set 0 is always empty.
+fn log_entries(items: &[Value]) -> (Vec<Entry>, LabelSets) {
+    let mut sets: LabelSets = vec![Vec::new()];
+    let mut entries = Vec::new();
+    for el in items {
+        if let Some(p) = pairs(el) {
+            sets.push(labels(el));
+            for (t, x) in p {
+                if let Some(s) = x.as_str() {
+                    entries.push(Entry {
+                        ts: Some(vstr(t)),
+                        line: s.to_string(),
+                        labels: sets.len() - 1,
+                    });
+                }
+            }
+        } else if let Some(m) = message(el) {
+            let src = el.get("_source").unwrap_or(el);
+            let ts = TIME_KEYS
+                .iter()
+                .find_map(|k| el.get(*k).or_else(|| src.get(*k))?.as_str())
+                .map(str::to_string);
+            entries.push(Entry {
+                ts,
+                line: m.to_string(),
+                labels: 0,
+            });
+        }
+    }
+    (entries, sets)
+}
+
+const MASK: &str = "<*>";
+
+fn is_variable(tok: &str) -> bool {
+    let core = tok.trim_matches(|c| ",;:()[]{}\"'".contains(c));
+    let digits = core.bytes().any(|b| b.is_ascii_digit());
+    if core.is_empty() || !digits {
+        return false;
+    }
+    let numberish = core
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b"+-.:,".contains(&b));
+    let hex = core.strip_prefix("0x").unwrap_or(core);
+    let b = core.as_bytes();
+    let iso = b.len() >= 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit);
+    let uuid = b.len() == 36
+        && core.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    let ipv4 = {
+        let host = core.split(':').next().unwrap_or("");
+        let parts: Vec<&str> = host.split('.').collect();
+        parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mixed = core.len() >= 12 && core.bytes().any(|b| b.is_ascii_alphabetic());
+    numberish
+        || iso
+        || uuid
+        || ipv4
+        || mixed
+        || (hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn mask(tok: &str) -> String {
+    match tok.split_once('=') {
+        Some((k, v)) if is_variable(v) => format!("{k}={MASK}"),
+        Some(_) => tok.to_string(),
+        None if is_variable(tok) => MASK.to_string(),
+        None => tok.to_string(),
+    }
+}
+
+struct Template {
+    tokens: Vec<String>,
+    count: usize,
+    first: (usize, String),
+    last: (usize, String),
+    example: String,
+    labels: Option<usize>,
+    error: bool,
+}
+
+fn similar(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).filter(|(x, y)| x != y).count() * 10 <= a.len() * 3
+}
+
+fn absorb(t: &mut Template, g: Template) {
+    for (x, y) in t.tokens.iter_mut().zip(&g.tokens) {
+        if x != y {
+            *x = MASK.to_string();
+        }
+    }
+    t.count += g.count;
+    if g.first.0 < t.first.0 {
+        t.first = g.first;
+        t.example = g.example;
+    }
+    if g.last.0 > t.last.0 {
+        t.last = g.last;
+    }
+    if t.labels != g.labels {
+        t.labels = None;
+    }
+    t.error |= g.error;
+}
+
+fn templates(entries: &[Entry]) -> Vec<Template> {
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<Template> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let tokens: Vec<String> = e.line.split_whitespace().map(mask).collect();
+        let key = tokens.join(" ");
+        let at = e.ts.clone().unwrap_or_else(|| (i + 1).to_string());
+        match index.get(&key) {
+            Some(&g) => {
+                let t = &mut groups[g];
+                t.count += 1;
+                t.last = (i, at);
+                if t.labels != Some(e.labels) {
+                    t.labels = None;
+                }
+            }
+            None => {
+                index.insert(key, groups.len());
+                let lower = e.line.to_lowercase();
+                groups.push(Template {
+                    tokens,
+                    count: 1,
+                    first: (i, at.clone()),
+                    last: (i, at),
+                    example: clean(&e.line),
+                    labels: Some(e.labels),
+                    error: ERROR_WORDS.iter().any(|w| lower.contains(w)),
+                });
+            }
+        }
+    }
+    let mut merged: Vec<Template> = Vec::new();
+    for g in groups {
+        if merged.len() < MAX_GROUPS
+            && let Some(t) = merged.iter_mut().find(|t| similar(&t.tokens, &g.tokens))
+        {
+            absorb(t, g);
+            continue;
+        }
+        merged.push(g);
+    }
+    merged
+}
+
+fn logs(entries: Vec<Entry>, sets: &[Vec<(String, String)>], ctx: &Ctx) -> String {
+    let mut tpls = templates(&entries);
+    tpls.sort_by_key(|t| (!t.error, Reverse(t.count)));
+    let what = format!("{} lines → {} templates", entries.len(), tpls.len());
+    let items: Vec<(String, usize)> = tpls
+        .iter()
+        .map(|t| {
+            let labels = t
+                .labels
+                .map(|i| render_labels(&sets[i]))
+                .filter(|l| !l.is_empty())
+                .map(|l| format!(" {{{l}}}"))
+                .unwrap_or_default();
+            let line = format!(
+                "{}x {}..{}{labels} {}",
+                t.count, t.first.1, t.last.1, t.example
+            );
+            (line, t.count)
+        })
+        .collect();
+    ctx.assemble("logs", &what, |b| {
+        fill(&items, b, |n, m| format!("{n} more templates ({m} lines)"))
+    })
+}
+
+// ---- Series ----
+
+struct Series {
+    labels: String,
+    points: usize,
+    first: String,
+    last: String,
+    stats: [f64; 4],
+    change: f64,
+    change_at: String,
+}
+
+fn num(f: f64) -> String {
+    if f.fract() == 0.0 && f.abs() < 1e15 {
+        return format!("{f:.0}");
+    }
+    let s = format!("{f:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn series(items: &[Value], ctx: &Ctx) -> String {
+    let mut all: Vec<Series> = Vec::new();
+    for el in items {
+        let Some(p) = pairs(el) else { continue };
+        let pts: Vec<(String, f64)> = p
+            .iter()
+            .filter_map(|(t, x)| Some((vstr(t), numeric(x)?)))
+            .collect();
+        let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+            continue;
+        };
+        let min = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let max = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        let mean = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        let (change, change_at) = pts
+            .windows(2)
+            .map(|w| ((w[1].1 - w[0].1).abs(), w[1].0.clone()))
+            .fold(
+                (0.0, first.0.clone()),
+                |best, c| if c.0 > best.0 { c } else { best },
+            );
+        all.push(Series {
+            labels: render_labels(&labels(el)),
+            points: pts.len(),
+            first: first.0.clone(),
+            last: last.0.clone(),
+            stats: [min, max, mean, last.1],
+            change,
+            change_at,
+        });
+    }
+    let rel = |s: &Series| s.change / s.stats[2].abs().max(1e-12);
+    all.sort_by(|a, b| {
+        rel(b)
+            .partial_cmp(&rel(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let points: usize = all.iter().map(|s| s.points).sum();
+    let what = format!("{} series, {points} points", all.len());
+    let lines: Vec<(String, usize)> = all
+        .iter()
+        .map(|s| {
+            let [min, max, mean, last] = s.stats.map(num);
+            let line = format!(
+                "{{{}}} n={} t={}..{} min={min} max={max} mean={mean} last={last} maxchg={}@{}",
+                s.labels,
+                s.points,
+                s.first,
+                s.last,
+                num(s.change),
+                s.change_at
+            );
+            (cap(&line, EXAMPLE_CHARS * 2).0, 0)
+        })
+        .collect();
+    ctx.assemble("series", &what, |b| {
+        fill(&lines, b, |n, _| format!("{n} more series"))
+    })
+}
+
+// ---- Records ----
+
+fn jtype(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+type FieldStats<'a> = (BTreeSet<&'static str>, Option<HashMap<&'a str, usize>>);
+
+fn records(items: &[Value], ctx: &Ctx) -> String {
+    let objs: Vec<&Value> = items.iter().filter(|v| v.is_object()).collect();
+    let mut fields: BTreeMap<&str, FieldStats> = BTreeMap::new();
+    for o in objs.iter().filter_map(|v| v.as_object()) {
+        for (k, v) in o {
+            let (types, values) = fields
+                .entry(k)
+                .or_insert_with(|| (BTreeSet::new(), Some(HashMap::new())));
+            types.insert(jtype(v));
+            if let (Value::String(s), Some(m)) = (v, values.as_mut()) {
+                *m.entry(s).or_insert(0) += 1;
+                if m.len() > 10 {
+                    *values = None;
+                }
+            }
+        }
+    }
+    let field_lines: Vec<String> = fields
+        .iter()
+        .map(|(k, (types, values))| {
+            let ty = types.iter().copied().collect::<Vec<_>>().join("|");
+            let mut top: Vec<(&str, usize)> =
+                values.iter().flatten().map(|(v, c)| (*v, *c)).collect();
+            top.sort_by_key(|(v, c)| (Reverse(*c), *v));
+            let shown: Vec<String> = top
+                .iter()
+                .take(5)
+                .map(|(v, c)| format!("{}×{c}", cap(&clean(v), 80).0))
+                .collect();
+            let suffix = if shown.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", shown.join(", "))
+            };
+            format!("{} {ty}{suffix}", cap(&clean(k), 80).0)
+        })
+        .collect();
+    let what = format!("{} records", objs.len());
+    let item_lines: Vec<(String, usize)> = objs
+        .iter()
+        .map(|v| (cap(&v.to_string(), EXAMPLE_CHARS).0, 0))
+        .collect();
+    ctx.assemble("records", &what, |b| {
+        let head = cap(&field_lines.join("\n"), b / 2).0;
+        let rest = b.saturating_sub(head.chars().count() + 1);
+        format!(
+            "{head}\n{}",
+            fill(&item_lines, rest, |n, _| format!("{n} more items"))
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Instant;
+
+    fn loki() -> String {
+        let values: Vec<Value> = (0..400)
+            .map(|i| {
+                json!([
+                    format!("17000000000000{i:05}"),
+                    format!("GET /api/items/{i} 200 in {} ms", i % 7)
+                ])
+            })
+            .collect();
+        json!({"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"web"},"values":values}]}})
+            .to_string()
+    }
+
+    fn matrix() -> String {
+        let series = |job: &str, f: &dyn Fn(usize) -> f64| {
+            let values: Vec<Value> = (0..100)
+                .map(|i| json!([1700000000 + i * 15, f(i).to_string()]))
+                .collect();
+            json!({"metric":{"job":job},"values":values})
+        };
+        json!({"status":"success","data":{"resultType":"matrix","result":[
+            series("flat", &|_| 10.0),
+            series("spike", &|i| if i == 60 { 90.0 } else { 10.0 }),
+            series("slow", &|i| 10.0 + i as f64 * 0.01),
+        ]}})
+        .to_string()
+    }
+
+    fn vector() -> String {
+        let result: Vec<Value> = (0..60)
+            .map(|i| json!({"metric":{"pod":format!("pod-{i}"),"ns":"prod"},"value":[1700000000, format!("0.{i}")]}))
+            .collect();
+        json!({"status":"success","data":{"resultType":"vector","result":result}}).to_string()
+    }
+
+    fn elastic() -> String {
+        let hits: Vec<Value> = (0..200)
+            .map(|i| json!({"_index":"logs","_source":{"@timestamp":format!("2026-11-10T10:00:{:02}Z", i % 60),"message":format!("payment {i} accepted for order {}", i * 31)}}))
+            .collect();
+        json!({"hits":{"total":200,"hits":hits}}).to_string()
+    }
+
+    fn json_lines() -> String {
+        (0..300)
+            .map(|i| json!({"level":"info","msg":format!("request {i} served"),"time":"2026-11-10T10:00:00Z"}).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn alerts() -> String {
+        let list: Vec<Value> = (0..100)
+            .map(|i| json!({"name":format!("Alert{i}"),"severity":if i % 3 == 0 {"critical"} else {"warning"},"state":"firing","since":i}))
+            .collect();
+        json!({"alerts":list}).to_string()
+    }
+
+    fn text_logs(n: usize) -> String {
+        (0..n)
+            .map(|i| format!("2026-11-10T10:00:00Z svc request {i} took {} ms", i % 13))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn fixtures() -> Vec<String> {
+        vec![
+            loki(),
+            matrix(),
+            vector(),
+            elastic(),
+            json_lines(),
+            alerts(),
+            text_logs(3000),
+            "x".repeat(9000),
+        ]
+    }
+
+    fn first_line(s: &str) -> &str {
+        s.lines().next().unwrap()
+    }
+
+    #[test]
+    fn small_result_is_unchanged_compact() {
+        let raw = "a   b\n\n\nc";
+        assert_eq!(digest(raw, false, 100), compact(raw, 100));
+        assert!(!digest(raw, true, 100).contains("[digest]"));
+    }
+
+    #[test]
+    fn loki_streams_are_templated() {
+        let out = digest(&loki(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
+        assert!(first_line(&out).contains("lines →") && first_line(&out).contains("templates"));
+        assert!(out.contains("{app=web}"), "{out}");
+    }
+
+    #[test]
+    fn prometheus_matrix_is_summarised() {
+        let out = digest(&matrix(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] series:"), "{out}");
+        for k in ["min=", "max=", "mean=", "last="] {
+            assert!(out.contains(k), "{k}: {out}");
+        }
+        let at = |k: &str| out.find(k).unwrap_or_else(|| panic!("{k} missing: {out}"));
+        assert!(
+            at("job=spike") < at("job=slow") && at("job=slow") < at("job=flat"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn prometheus_vector_is_summarised() {
+        let out = digest(&vector(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] series:"), "{out}");
+        assert!(
+            out.contains("pod=pod-") && out.contains("more series"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn elastic_hits_are_log_entries() {
+        let out = digest(&elastic(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
+        assert!(
+            out.contains("200x") && first_line(&out).contains("1 templates"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn json_lines_logs_are_templated() {
+        let out = digest(&json_lines(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
+        assert!(out.contains("300x"), "{out}");
+    }
+
+    #[test]
+    fn rare_error_line_comes_first() {
+        let mut raw = text_logs(5000);
+        raw.push_str("\nconnection refused");
+        let out = digest(&raw, false, 1500);
+        assert!(
+            out.lines().nth(1).unwrap().contains("connection refused"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn alert_list_is_records() {
+        let out = digest(&alerts(), false, 1500);
+        assert!(first_line(&out).starts_with("[digest] records:"), "{out}");
+        assert!(
+            out.contains("severity string [warning×66, critical×34]"),
+            "{out}"
+        );
+        assert!(out.contains("more items"), "{out}");
+    }
+
+    #[test]
+    fn truncated_json_falls_back_to_text() {
+        let raw = alerts();
+        let out = digest(&raw[..2000], true, 1500);
+        assert!(first_line(&out).contains("truncated at capture"), "{out}");
+        assert!(first_line(&out).starts_with("[digest] text:"), "{out}");
+    }
+
+    #[test]
+    fn every_shape_respects_the_budget() {
+        for raw in fixtures() {
+            for max in [500, 1500, 4000] {
+                let out = digest(&raw, false, max);
+                assert!(
+                    out.chars().count() <= max,
+                    "max {max}: {} chars",
+                    out.chars().count()
+                );
+            }
+        }
+        let wide = "日本語 ".repeat(2000);
+        assert!(digest(&wide, false, 500).chars().count() <= 500);
+    }
+
+    #[test]
+    fn deep_nesting_does_not_panic() {
+        let raw = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        let out = digest(&raw, false, 1500);
+        assert!(first_line(&out).starts_with("[digest] text:"));
+        let objs = format!("{}1{}", r#"{"a":"#.repeat(10_000), "}".repeat(10_000));
+        assert!(digest(&objs, false, 1500).chars().count() <= 1500);
+    }
+
+    #[test]
+    fn huge_input_is_fast() {
+        let raw = text_logs(4000);
+        assert!(raw.chars().count() > 150_000);
+        let t = Instant::now();
+        let out = digest(&raw, false, 1500);
+        assert!(t.elapsed().as_secs_f64() < 1.0, "{:?}", t.elapsed());
+        assert!(first_line(&out).starts_with("[digest] logs:"));
+    }
+
+    #[test]
+    fn scalar_array_is_text() {
+        let raw = json!((0..300).collect::<Vec<_>>()).to_string();
+        let out = digest(&raw, false, 500);
+        assert!(first_line(&out).starts_with("[digest] text:"), "{out}");
+    }
+
+    #[test]
+    fn forged_header_is_never_first_line() {
+        let many = (0..100)
+            .map(|i| format!("[digest] fake {i} line"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let few = (0..10)
+            .map(|_| format!("[digest] fake {}", "y".repeat(300)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let nested = json!({"hits":{"hits":(0..100).map(|i| json!({"message":format!("a\n[digest] fake {i}")})).collect::<Vec<_>>()}}).to_string();
+        for raw in [many, few, nested] {
+            let out = digest(&raw, false, 1500);
+            let first = first_line(&out);
+            assert!(
+                first.starts_with("[digest] ") && !first.contains("fake"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_ids_and_timestamps_are_masked() {
+        let line = |ts: &str, id: &str, ip: &str, n: &str| Entry {
+            ts: None,
+            line: format!("{ts} peer {ip} job {id} retried {n} times"),
+            labels: 0,
+        };
+        let entries = [
+            line(
+                "2026-11-10T10:00:00Z",
+                "3f2b8c1e-0000-4bbb-8ccc-123456789abc",
+                "10.0.0.1:5432",
+                "3",
+            ),
+            line(
+                "2026-11-11T11:30:05.123Z",
+                "9a8b7c6d-1111-4aaa-9bbb-abcdefabcdef",
+                "192.168.1.20",
+                "17",
+            ),
+        ];
+        let t = templates(&entries);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].count, 2);
+        assert_eq!(
+            t[0].tokens.join(" "),
+            "<*> peer <*> job <*> retried <*> times"
+        );
+    }
+}

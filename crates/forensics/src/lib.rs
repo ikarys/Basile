@@ -1,7 +1,11 @@
 //! Hostile-text hygiene for tool output: redaction, capping and compaction (no IO).
 
+mod digest;
+
 use regex::Regex;
 use std::sync::LazyLock;
+
+pub use digest::digest;
 
 /// (pattern, replacement). Order matters: structured credentials go first so the
 /// generic `secret_param` rules only see what is left.
