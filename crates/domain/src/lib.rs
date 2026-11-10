@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod citations;
+pub mod memory;
 pub mod password;
 pub mod policy;
 pub mod run;
