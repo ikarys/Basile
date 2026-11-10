@@ -348,6 +348,7 @@ export const en = {
     password_too_long: "The password is too long (256 characters maximum).",
     invalid_input: "Some of the values are not valid. Check them and try again.",
     already_exists: "That name is already taken.",
+    local_auth_disabled: "Local sign-in is off on this server (AUTH_SOURCES), so a password link would not work.",
     not_found: "That item no longer exists. Reload the page.",
     exceeds_ceiling: "A team cannot allow what the platform ceiling keeps off.",
     already_finished: "This run has already finished.",

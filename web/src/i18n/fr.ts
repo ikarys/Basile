@@ -356,6 +356,7 @@ export const fr: Messages = {
     password_too_long: "Le mot de passe est trop long (256 caractères maximum).",
     invalid_input: "Certaines valeurs ne sont pas valides. Vérifiez-les et réessayez.",
     already_exists: "Ce nom est déjà pris.",
+    local_auth_disabled: "La connexion locale est désactivée sur ce serveur (AUTH_SOURCES) : un lien de mot de passe ne fonctionnerait pas.",
     not_found: "Cet élément n'existe plus. Rechargez la page.",
     exceeds_ceiling: "Une équipe ne peut pas autoriser ce que le plafond de la plateforme interdit.",
     already_finished: "Cette exécution est déjà terminée.",

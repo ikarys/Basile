@@ -417,7 +417,7 @@ async fn create_account_returns_link_once() {
 
 #[tokio::test]
 async fn invalid_input_is_rejected() {
-    let state = state().await;
+    let state = local_state().await;
     let admin = admin(&state).await;
     for username in [
         "a",
@@ -476,7 +476,7 @@ async fn invalid_input_is_rejected() {
 
 #[tokio::test]
 async fn duplicates_are_conflicts_with_a_stable_code() {
-    let state = state().await;
+    let state = local_state().await;
     let admin = admin(&state).await;
     let username = unique("d");
     let body = json!({ "username": username, "name": "N", "email": null });
@@ -836,4 +836,33 @@ async fn team_admin_cannot_write_other_team_members_or_groups() {
             .0,
         StatusCode::OK
     );
+}
+
+// A link handed out while local sign-in is off could never be used: the set-password route is absent.
+#[tokio::test]
+async fn account_links_are_refused_when_local_sign_in_is_off() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/accounts",
+            &admin,
+            Some(json!({ "username": unique("u"), "name": "N", "email": null })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "local_auth_disabled");
+
+    let mut conn = state.pool.acquire().await.expect("conn");
+    let (user, _) = local_accounts::create(&mut conn, &unique("u"), "N", None, false)
+        .await
+        .expect("create");
+    drop(conn);
+    let path = format!("/api/accounts/{}/reset-link", user.id.0);
+    let (status, body) = send(&state, call("POST", &path, &admin, None)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "local_auth_disabled");
 }
