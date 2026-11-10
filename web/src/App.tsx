@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { fetchMe, logout, isAdmin, HttpError, type Me } from "./api";
+import { LocaleProvider, useI18n } from "./i18n";
 import SignIn from "./SignIn";
 import Home from "./Home";
 import Audit from "./Audit";
@@ -117,13 +118,19 @@ function UserButton({
   buttonRef: RefObject<HTMLButtonElement | null>;
   menuRef: RefObject<HTMLDivElement | null>;
 }) {
+  const { t, locale, setLocale } = useI18n();
+  const parts = me.name.trim().split(/\s+/).filter(Boolean);
+  // Use code points so CJK and non-BMP names are not split by UTF-16 units.
   const initials =
-    me.name
-      .split(" ")
-      .map((part) => part.charAt(0))
-      .join("")
-      .slice(0, 2)
-      .toUpperCase() || "?";
+    (parts.length >= 2
+      ? [
+          Array.from(parts[0] ?? "")[0] ?? "",
+          Array.from(parts[1] ?? "")[0] ?? "",
+        ].join("")
+      : parts.length === 1
+        ? Array.from(parts[0] ?? "").slice(0, 2).join("")
+        : ""
+    ).toLocaleUpperCase() || "?";
 
   return (
     <div className="relative">
@@ -156,15 +163,238 @@ function UserButton({
               {me.email}
             </p>
           )}
+          <div
+            className="px-2 pb-2"
+            role="group"
+            aria-label={t.common.languageLabel}
+          >
+            <span className="block text-[13px] text-drift">
+              {t.common.languageLabel}
+            </span>
+            <div className="mt-1 flex gap-1">
+              <button
+                type="button"
+                lang="en"
+                aria-pressed={locale === "en"}
+                onClick={() => {
+                  void setLocale("en");
+                }}
+                className="flex-1 rounded-md px-2 py-1 text-left text-[13px] text-fog hover:bg-deck-2 aria-pressed:bg-deck-2 aria-pressed:text-signal"
+              >
+                English
+              </button>
+              <button
+                type="button"
+                lang="fr"
+                aria-pressed={locale === "fr"}
+                onClick={() => {
+                  void setLocale("fr");
+                }}
+                className="flex-1 rounded-md px-2 py-1 text-left text-[13px] text-fog hover:bg-deck-2 aria-pressed:bg-deck-2 aria-pressed:text-signal"
+              >
+                Français
+              </button>
+            </div>
+          </div>
           <button
             role="menuitem"
             onClick={onSignOut}
             className="w-full rounded-md px-2 py-1.5 text-left text-sm text-fog hover:bg-deck-2"
           >
-            Sign out
+            {t.nav.signOut}
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+function Shell({
+  status,
+  me,
+  path,
+  menuOpen,
+  onToggleMenu,
+  onSignOut,
+  onNavigate,
+  userButtonRef,
+  menuRef,
+}: {
+  status: Status;
+  me: Me | null;
+  path: string;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onSignOut: () => void;
+  onNavigate: (to: string) => void;
+  userButtonRef: RefObject<HTMLButtonElement | null>;
+  menuRef: RefObject<HTMLDivElement | null>;
+}) {
+  const { t } = useI18n();
+
+  if (status === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-harbor text-fog">
+        <p className="text-sm text-drift">{t.nav.loading}</p>
+      </div>
+    );
+  }
+
+  if (status === "unauthenticated") {
+    return <SignIn />;
+  }
+
+  if (status === "signedOut") {
+    return <SignIn signedOut />;
+  }
+
+  if (status === "noAccess") {
+    return <SignIn noAccess name={me?.name} />;
+  }
+
+  if (status === "error") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-harbor px-6 text-fog">
+        <div className="text-center">
+          <p className="text-sm">{t.nav.serverDidNotAnswer}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="mt-4 rounded-md bg-signal px-4 py-2 font-medium text-harbor hover:brightness-110"
+          >
+            {t.nav.reload}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return null;
+  }
+
+  const admin = isAdmin(me);
+  const roleLabel = admin
+    ? t.nav.administrator
+    : me.roles.includes("operator")
+      ? t.nav.operator
+      : t.nav.viewer;
+
+  const navItems = [
+    { label: t.nav.tools, href: "/", icon: <GridIcon /> },
+    ...(admin
+      ? [
+          { label: t.nav.auditLog, href: "/audit", icon: <ListIcon /> },
+          { label: t.nav.connections, href: "/connections", icon: <PlugIcon /> },
+        ]
+      : []),
+  ];
+
+  const renderNav = (mobile: boolean) =>
+    navItems.map((item) => {
+      const active = path === item.href;
+
+      const baseClasses = mobile
+        ? "flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']"
+        : "relative flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']";
+
+      const activeClasses = "bg-deck-2 text-fog before:opacity-100";
+      const inactiveClasses = "text-drift hover:text-fog";
+
+      return (
+        <a
+          key={item.href}
+          href={item.href}
+          aria-current={active ? "page" : undefined}
+          onClick={(event) => {
+            event.preventDefault();
+            onNavigate(item.href);
+          }}
+          className={`${baseClasses} ${active ? activeClasses : inactiveClasses}`}
+        >
+          {item.icon}
+          <span>{item.label}</span>
+        </a>
+      );
+    });
+
+  const route =
+    path === "/audit" ? (
+      admin ? (
+        <Audit me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.auditAdminOnly}
+        </div>
+      )
+    ) : path === "/connections" ? (
+      admin ? (
+        <Connections me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.connectionsAdminOnly}
+        </div>
+      )
+    ) : (
+      <Home me={me} />
+    );
+
+  return (
+    <div className="min-h-screen bg-harbor text-fog">
+      <header className="sticky top-0 z-20 border-b border-rule bg-deck/40 md:hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <button
+            onClick={() => onNavigate("/")}
+            className="flex items-center gap-2"
+            aria-label={`alert-sleuth ${t.nav.homeAriaLabel}`}
+          >
+            <BrandMark size={24} />
+            <span className="hidden whitespace-nowrap font-display text-[15px] tracking-tight sm:inline">
+              alert-sleuth
+            </span>
+          </button>
+
+          <nav className="flex items-center gap-1 whitespace-nowrap">
+            {renderNav(true)}
+          </nav>
+
+          <UserButton
+            me={me}
+            roleLabel={roleLabel}
+            menuOpen={menuOpen}
+            onToggle={onToggleMenu}
+            onSignOut={onSignOut}
+            buttonRef={userButtonRef}
+            menuRef={menuRef}
+          />
+        </div>
+      </header>
+
+      <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col border-r border-rule bg-deck/40 md:flex">
+        <div className="flex items-center gap-2 px-4 py-5">
+          <BrandMark />
+          <span className="font-display text-[15px] tracking-tight">
+            alert-sleuth
+          </span>
+        </div>
+
+        <nav className="flex-1 space-y-1 px-2 py-2">{renderNav(false)}</nav>
+
+        <div className="px-2 pb-4">
+          <UserButton
+            me={me}
+            roleLabel={roleLabel}
+            menuOpen={menuOpen}
+            onToggle={onToggleMenu}
+            onSignOut={onSignOut}
+            buttonRef={userButtonRef}
+            menuRef={menuRef}
+          />
+        </div>
+      </aside>
+
+      <main className="md:pl-56">
+        <div className="mx-auto max-w-[1120px] px-8 py-8">{route}</div>
+      </main>
     </div>
   );
 }
@@ -267,171 +497,19 @@ export default function App() {
     };
   }, [menuOpen]);
 
-  if (status === "loading") {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-harbor text-fog">
-        <p className="text-sm text-drift">Loading…</p>
-      </div>
-    );
-  }
-
-  if (status === "unauthenticated") {
-    return <SignIn />;
-  }
-
-  if (status === "signedOut") {
-    return <SignIn signedOut />;
-  }
-
-  if (status === "noAccess") {
-    return <SignIn noAccess name={me?.name} />;
-  }
-
-  if (status === "error") {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-harbor px-6 text-fog">
-        <div className="text-center">
-          <p className="text-sm">
-            The server did not answer. Check that it is running, then reload.
-          </p>
-          <button
-            onClick={() => window.location.reload()}
-            className="mt-4 rounded-md bg-signal px-4 py-2 font-medium text-harbor hover:brightness-110"
-          >
-            Reload
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!me) {
-    return null;
-  }
-
-  const admin = isAdmin(me);
-  const roleLabel = admin
-    ? "Administrator"
-    : me.roles.includes("operator")
-      ? "Operator"
-      : "Viewer";
-
-  const navItems = [
-    { label: "Tools", href: "/", icon: <GridIcon /> },
-    ...(admin
-      ? [
-          { label: "Audit log", href: "/audit", icon: <ListIcon /> },
-          { label: "Connections", href: "/connections", icon: <PlugIcon /> },
-        ]
-      : []),
-  ];
-
-  const renderNav = (mobile: boolean) =>
-    navItems.map((item) => {
-      const active = path === item.href;
-
-      const baseClasses = mobile
-        ? "flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']"
-        : "relative flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']";
-
-      const activeClasses = "bg-deck-2 text-fog before:opacity-100";
-      const inactiveClasses = "text-drift hover:text-fog";
-
-      return (
-        <a
-          key={item.href}
-          href={item.href}
-          aria-current={active ? "page" : undefined}
-          onClick={(event) => {
-            event.preventDefault();
-            navigate(item.href);
-          }}
-          className={`${baseClasses} ${active ? activeClasses : inactiveClasses}`}
-        >
-          {item.icon}
-          <span>{item.label}</span>
-        </a>
-      );
-    });
-
-  const route =
-    path === "/audit" ? (
-      admin ? (
-        <Audit me={me} />
-      ) : (
-        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
-          The audit log is visible to administrators only.
-        </div>
-      )
-    ) : path === "/connections" ? (
-      admin ? (
-        <Connections me={me} />
-      ) : (
-        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
-          Connections are visible to administrators only.
-        </div>
-      )
-    ) : (
-      <Home me={me} />
-    );
-
   return (
-    <div className="min-h-screen bg-harbor text-fog">
-      <header className="sticky top-0 z-20 border-b border-rule bg-deck/40 md:hidden">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <button
-            onClick={() => navigate("/")}
-            className="flex items-center gap-2"
-            aria-label="alert-sleuth home"
-          >
-            <BrandMark size={24} />
-            <span className="hidden whitespace-nowrap font-display text-[15px] tracking-tight sm:inline">
-              alert-sleuth
-            </span>
-          </button>
-
-          <nav className="flex items-center gap-1 whitespace-nowrap">
-            {renderNav(true)}
-          </nav>
-
-          <UserButton
-            me={me}
-            roleLabel={roleLabel}
-            menuOpen={menuOpen}
-            onToggle={() => setMenuOpen((open) => !open)}
-            onSignOut={handleSignOut}
-            buttonRef={userButtonRef}
-            menuRef={menuRef}
-          />
-        </div>
-      </header>
-
-      <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col border-r border-rule bg-deck/40 md:flex">
-        <div className="flex items-center gap-2 px-4 py-5">
-          <BrandMark />
-          <span className="font-display text-[15px] tracking-tight">
-            alert-sleuth
-          </span>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-2 py-2">{renderNav(false)}</nav>
-
-        <div className="px-2 pb-4">
-          <UserButton
-            me={me}
-            roleLabel={roleLabel}
-            menuOpen={menuOpen}
-            onToggle={() => setMenuOpen((open) => !open)}
-            onSignOut={handleSignOut}
-            buttonRef={userButtonRef}
-            menuRef={menuRef}
-          />
-        </div>
-      </aside>
-
-      <main className="md:pl-56">
-        <div className="mx-auto max-w-[1120px] px-8 py-8">{route}</div>
-      </main>
-    </div>
+    <LocaleProvider preference={me?.locale ?? null} csrf={me?.csrf_token ?? null}>
+      <Shell
+        status={status}
+        me={me}
+        path={path}
+        menuOpen={menuOpen}
+        onToggleMenu={() => setMenuOpen((open) => !open)}
+        onSignOut={handleSignOut}
+        onNavigate={navigate}
+        userButtonRef={userButtonRef}
+        menuRef={menuRef}
+      />
+    </LocaleProvider>
   );
 }

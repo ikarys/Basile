@@ -7,10 +7,18 @@ import {
 } from "react";
 import {
   fetchAudit,
-  actionLabel,
   type Me,
   type AuditEvent,
 } from "./api";
+import { useI18n } from "./i18n";
+import type { Messages } from "./i18n/en";
+
+function actionLabel(t: Messages, action: string, outcome: string): string {
+  if (action === "auth.login" && outcome === "ok") return t.audit.signedIn;
+  if (action === "auth.login" && outcome === "denied") return t.audit.signInRefused;
+  if (action === "auth.logout") return t.audit.signedOut;
+  return action;
+}
 
 function ChevronIcon({ open }: { open: boolean }) {
   return (
@@ -35,31 +43,13 @@ function ChevronIcon({ open }: { open: boolean }) {
   );
 }
 
-function relativeAuditTime(date: Date): string {
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  const seconds = Math.floor(diff / 1000);
-
-  if (seconds < 60) return "just now";
-
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  if (hours < 48) return "yesterday";
-
-  return date.toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
 function ResultPill({ outcome }: { outcome: AuditEvent["outcome"] }) {
+  const { t } = useI18n();
+
   if (outcome === "ok") {
     return (
       <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
-        Allowed
+        {t.audit.allowed}
       </span>
     );
   }
@@ -67,14 +57,14 @@ function ResultPill({ outcome }: { outcome: AuditEvent["outcome"] }) {
   if (outcome === "denied") {
     return (
       <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
-        Refused
+        {t.audit.refused}
       </span>
     );
   }
 
   return (
     <span className="rounded-full bg-signal/10 px-2 py-0.5 text-xs text-signal">
-      Failed
+      {t.audit.failed}
     </span>
   );
 }
@@ -88,7 +78,28 @@ function EventRow({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const { t, formatDate } = useI18n();
   const date = new Date(event.at);
+
+  const relativeAuditTime = (value: Date): string => {
+    const now = new Date();
+    const diff = now.getTime() - value.getTime();
+    const seconds = Math.floor(diff / 1000);
+
+    if (seconds < 60) return t.common.justNow;
+
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return t.common.minutesAgo(minutes);
+
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t.common.hoursAgo(hours);
+    if (hours < 48) return t.common.yesterday;
+
+    return formatDate(value, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+  };
 
   return (
     <>
@@ -98,7 +109,9 @@ function EventRow({
             onClick={onToggle}
             aria-expanded={expanded}
             className="flex items-center gap-2 text-left"
-            aria-label={`Details for ${actionLabel(event.action, event.outcome)}`}
+            aria-label={t.audit.detailsFor(
+              actionLabel(t, event.action, event.outcome),
+            )}
           >
             <ChevronIcon open={expanded} />
             <span className="text-fog">{relativeAuditTime(date)}</span>
@@ -109,7 +122,7 @@ function EventRow({
           <div className="truncate text-[13px] text-drift">{event.actor}</div>
         </td>
         <td className="px-4 py-2.5 text-fog">
-          {actionLabel(event.action, event.outcome)}
+          {actionLabel(t, event.action, event.outcome)}
         </td>
         <td className="hidden max-w-[240px] truncate px-4 py-2.5 text-drift sm:table-cell">
           {event.target}
@@ -126,7 +139,7 @@ function EventRow({
               {JSON.stringify(event.details, null, 2)}
             </pre>
             <p className="mt-2 text-[12px] text-unknown">
-              Event ID: {event.id}
+              {t.audit.eventId(String(event.id))}
             </p>
           </td>
         </tr>
@@ -136,6 +149,7 @@ function EventRow({
 }
 
 export default function Audit({ me }: { me: Me }) {
+  const { t } = useI18n();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -214,11 +228,12 @@ export default function Audit({ me }: { me: Me }) {
 
   return (
     <div>
-      <header aria-label={`Audit log for ${me.name}`}>
-        <h1 className="font-display text-2xl tracking-tight">Audit log</h1>
+      <header aria-label={t.audit.auditLogFor(me.name)}>
+        <h1 className="font-display text-2xl tracking-tight">
+          {t.audit.auditLog}
+        </h1>
         <p className="mt-1 text-[13px] text-drift">
-          Every sign-in and action on the portal, newest first. Entries cannot
-          be edited or deleted.
+          {t.audit.auditLogDescription}
         </p>
       </header>
 
@@ -231,7 +246,7 @@ export default function Audit({ me }: { me: Me }) {
             htmlFor="audit-actor"
             className="mb-1 block text-[13px] text-drift"
           >
-            Person (exact user ID)
+            {t.audit.personLabel}
           </label>
           <input
             id="audit-actor"
@@ -246,7 +261,7 @@ export default function Audit({ me }: { me: Me }) {
             htmlFor="audit-action"
             className="mb-1 block text-[13px] text-drift"
           >
-            Action (for example auth.login)
+            {t.audit.actionFilterLabel}
           </label>
           <input
             id="audit-action"
@@ -261,7 +276,7 @@ export default function Audit({ me }: { me: Me }) {
             type="submit"
             className="h-9 rounded-md border border-rule px-4 text-sm text-fog hover:bg-deck"
           >
-            Filter
+            {t.audit.filter}
           </button>
 
           {hasFilters && (
@@ -270,7 +285,7 @@ export default function Audit({ me }: { me: Me }) {
               onClick={handleClear}
               className="text-[13px] text-drift hover:text-fog"
             >
-              Clear
+              {t.audit.clear}
             </button>
           )}
         </div>
@@ -281,22 +296,22 @@ export default function Audit({ me }: { me: Me }) {
           <thead>
             <tr className="bg-deck/60 text-left text-[13px] font-normal text-drift">
               <th scope="col" className="px-4 py-2.5">
-                When
+                {t.audit.when}
               </th>
               <th scope="col" className="px-4 py-2.5">
-                Who
+                {t.audit.who}
               </th>
               <th scope="col" className="px-4 py-2.5">
-                What
+                {t.audit.what}
               </th>
               <th
                 scope="col"
                 className="hidden px-4 py-2.5 sm:table-cell"
               >
-                On
+                {t.audit.on}
               </th>
               <th scope="col" className="px-4 py-2.5">
-                Result
+                {t.audit.result}
               </th>
             </tr>
           </thead>
@@ -318,12 +333,12 @@ export default function Audit({ me }: { me: Me }) {
                   className="bg-down/10 px-4 py-3 text-fog"
                 >
                   <div className="flex items-center justify-between gap-4">
-                    <span>Could not load the audit log. Try again.</span>
+                    <span>{t.audit.auditLoadError}</span>
                     <button
                       onClick={() => load(undefined, false)}
                       className="rounded-md border border-rule px-3 py-1 text-[13px] text-fog hover:bg-deck"
                     >
-                      Try again
+                      {t.audit.tryAgain}
                     </button>
                   </div>
                 </td>
@@ -336,7 +351,7 @@ export default function Audit({ me }: { me: Me }) {
                   colSpan={5}
                   className="px-4 py-6 text-center text-drift"
                 >
-                  No entries match these filters.
+                  {t.audit.noMatchingEntries}
                 </td>
               </tr>
             )}
@@ -365,7 +380,7 @@ export default function Audit({ me }: { me: Me }) {
           disabled={loading}
           className="mt-4 w-full rounded-md border border-rule px-4 py-2 text-sm text-fog hover:bg-deck sm:w-auto"
         >
-          Show older entries
+          {t.audit.showOlderEntries}
         </button>
       )}
     </div>

@@ -4,6 +4,7 @@ export interface Me {
   email: string | null;
   roles: string[];
   csrf_token: string;
+  locale: string | null;
 }
 
 export interface Tool {
@@ -118,22 +119,6 @@ export function isAdmin(me: Me): boolean {
   return me.roles.includes("admin");
 }
 
-export function actionLabel(action: string, outcome: string): string {
-  if (action === "auth.login" && outcome === "ok") {
-    return "Signed in";
-  }
-
-  if (action === "auth.login" && outcome === "denied") {
-    return "Sign-in refused";
-  }
-
-  if (action === "auth.logout") {
-    return "Signed out";
-  }
-
-  return action;
-}
-
 export interface LlmStatus {
   base_url: string;
   model: string;
@@ -222,4 +207,17 @@ export async function testLlm(csrf: string): Promise<LlmTestResult> {
   }
 
   return (await response.json()) as LlmTestResult;
+}
+
+export async function putLocale(csrf: string, locale: string | null): Promise<void> {
+  const response = await fetch("/api/me/locale", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "x-csrf-token": csrf, "Content-Type": "application/json" },
+    body: JSON.stringify({ locale }),
+  });
+
+  if (!response.ok) {
+    throw new HttpError(response.status);
+  }
 }

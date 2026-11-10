@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Connections, LlmTestResult, Me, Usage } from "./api";
 import { fetchConnections, fetchUsage, testLlm, HttpError } from "./api";
+import { useI18n } from "./i18n";
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
 export default function Connections({ me }: { me: Me }) {
+  const { t, formatNumber, errorMessage } = useI18n();
   const [connections, setConnections] = useState<Connections | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [loadingConnections, setLoadingConnections] = useState(true);
   const [loadingUsage, setLoadingUsage] = useState(true);
-  const [connectionsError, setConnectionsError] = useState<string | null>(null);
-  const [usageError, setUsageError] = useState<string | null>(null);
+  const [connectionsError, setConnectionsError] = useState(false);
+  const [usageError, setUsageError] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -25,16 +27,14 @@ export default function Connections({ me }: { me: Me }) {
     const controller = new AbortController();
     connectionsControllerRef.current = controller;
     setLoadingConnections(true);
-    setConnectionsError(null);
+    setConnectionsError(false);
 
     try {
       const data = await fetchConnections(controller.signal);
       setConnections(data);
     } catch (error) {
       if (!isAbortError(error)) {
-        setConnectionsError(
-          "Could not check the connections. Check again in a moment.",
-        );
+        setConnectionsError(true);
       }
     } finally {
       if (connectionsControllerRef.current === controller) {
@@ -48,14 +48,14 @@ export default function Connections({ me }: { me: Me }) {
     const controller = new AbortController();
     usageControllerRef.current = controller;
     setLoadingUsage(true);
-    setUsageError(null);
+    setUsageError(false);
 
     try {
       const data = await fetchUsage(7, controller.signal);
       setUsage(data);
     } catch (error) {
       if (!isAbortError(error)) {
-        setUsageError("Could not load usage.");
+        setUsageError(true);
       }
     } finally {
       if (usageControllerRef.current === controller) {
@@ -95,10 +95,11 @@ export default function Connections({ me }: { me: Me }) {
       setTestResult(result);
       loadUsage();
     } catch (error) {
-      if (error instanceof HttpError && error.code === "llm_not_configured") {
-        setTestError("The LLM gateway is not configured.");
+      if (error instanceof HttpError) {
+        setTestError(errorMessage(error));
       } else {
-        setTestError("The model test failed. Check again in a moment.");
+        // No dedicated key for a non-HTTP model test failure.
+        setTestError(t.connections.modelTestFailed);
       }
     } finally {
       setTesting(false);
@@ -112,11 +113,10 @@ export default function Connections({ me }: { me: Me }) {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-[28px] leading-[1.1] tracking-tight">
-            Connections
+            {t.connections.title}
           </h1>
           <p className="mt-1 text-sm text-drift">
-            The AI gateway and data sources this platform talks to, checked
-            live.
+            {t.connections.description}
           </p>
         </div>
         <button
@@ -139,13 +139,13 @@ export default function Connections({ me }: { me: Me }) {
               d="M4 4v5h5M20 20v-5h-5M5.5 9a7 7 0 0 1 11.9-2.5M18.5 15a7 7 0 0 1-11.9 2.5"
             />
           </svg>
-          Check again
+          {t.common.checkAgain}
         </button>
       </header>
 
       {connectionsError && (
         <div className="mt-4 rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog">
-          Could not check the connections. Check again in a moment.
+          {t.connections.connectionsLoadError}
         </div>
       )}
 
@@ -153,7 +153,9 @@ export default function Connections({ me }: { me: Me }) {
         aria-live="polite"
         className="mt-4 rounded-xl border border-rule bg-deck/40 p-5"
       >
-        <h2 className="mb-3 font-display text-lg">AI gateway</h2>
+        <h2 className="mb-3 font-display text-lg">
+          {t.connections.aiGateway}
+        </h2>
 
         {loadingConnections && !connections ? (
           <div className="space-y-3">
@@ -166,11 +168,10 @@ export default function Connections({ me }: { me: Me }) {
             {connections.llm === null ? (
               <div>
                 <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
-                  Not configured
+                  {t.connections.notConfigured}
                 </span>
                 <p className="mt-2 text-sm text-drift">
-                  Set LLM_BASE_URL and LLM_MODEL to turn on AI features. Any
-                  OpenAI-compatible gateway works (LiteLLM, vLLM, OpenAI…).
+                  {t.connections.notConfiguredDetail}
                 </p>
               </div>
             ) : (
@@ -181,11 +182,13 @@ export default function Connections({ me }: { me: Me }) {
                   </p>
                   {connections.llm.ok ? (
                     <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
-                      Answering, {connections.llm.latency_ms} ms
+                      {t.connections.answeringWithLatency(
+                        formatNumber(connections.llm.latency_ms),
+                      )}
                     </span>
                   ) : (
                     <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
-                      Not answering
+                      {t.common.notAnswering}
                     </span>
                   )}
                 </div>
@@ -193,13 +196,13 @@ export default function Connections({ me }: { me: Me }) {
                   {connections.llm.base_url}
                 </p>
                 <p className="mt-2 text-[13px] text-drift">
-                  {connections.llm.models.length}{" "}
-                  {connections.llm.models.length === 1 ? "model" : "models"}{" "}
-                  available
+                  {t.connections.modelsAvailable(
+                    connections.llm.models.length,
+                  )}
                 </p>
                 {!connections.llm.model_listed && connections.llm.ok && (
                   <p className="mt-1 text-[13px] text-down">
-                    The configured model is not in the gateway's list.
+                    {t.connections.modelNotListed}
                   </p>
                 )}
                 {connections.llm.error && (
@@ -218,7 +221,7 @@ export default function Connections({ me }: { me: Me }) {
                   disabled={testing}
                   className="rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-harbor hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal disabled:opacity-50"
                 >
-                  {testing ? "Testing…" : "Test the model"}
+                  {testing ? t.connections.testing : t.connections.testModel}
                 </button>
               </div>
             )}
@@ -226,15 +229,18 @@ export default function Connections({ me }: { me: Me }) {
             {testResult && (
               <div className="mt-4 rounded-md border border-rule bg-harbor/60 p-3 text-[13px]">
                 <p>
-                  Answered in {testResult.latency_ms} ms,{" "}
-                  {testResult.prompt_tokens.toLocaleString()} +{" "}
-                  {testResult.completion_tokens.toLocaleString()} tokens. Reply:{" "}
+                  {t.connections.tokensReply(
+                    formatNumber(testResult.latency_ms),
+                    formatNumber(testResult.prompt_tokens),
+                    formatNumber(testResult.completion_tokens),
+                    "",
+                  )}
                   <code className="break-all">
                     {JSON.stringify(testResult.reply)}
                   </code>
                 </p>
                 <p className="mt-1 text-drift">
-                  This test is recorded in the audit log.
+                  {t.connections.testRecorded}
                 </p>
               </div>
             )}
@@ -246,15 +252,18 @@ export default function Connections({ me }: { me: Me }) {
             )}
           </div>
         ) : (
-          <p className="text-sm text-drift">No connection data.</p>
+          <p className="text-sm text-drift">
+            {t.connections.noConnectionData}
+          </p>
         )}
       </section>
 
       <section className="mt-10">
-        <h2 className="mb-3 font-display text-lg">Data sources</h2>
+        <h2 className="mb-3 font-display text-lg">
+          {t.connections.dataSources}
+        </h2>
         <p className="text-[13px] text-drift">
-          MCP servers listed in the MCP servers file (MCP_FILE). Turn one on or
-          off there.
+          {t.connections.dataSourcesDescription}
         </p>
 
         <div className="mt-4">
@@ -267,12 +276,10 @@ export default function Connections({ me }: { me: Me }) {
             connections.mcp.length === 0 ? (
               <div className="rounded-xl border border-dashed border-rule p-6">
                 <p className="text-sm text-fog">
-                  No data sources are connected yet.
+                  {t.connections.noDataSources}
                 </p>
                 <p className="mt-1 text-[13px] text-drift">
-                  Add Grafana, Loki, Elasticsearch, VictoriaMetrics, Dynatrace,
-                  AWS, Azure, Opsgenie, PagerDuty… as MCP servers in the MCP
-                  servers file.
+                  {t.connections.noDataSourcesDetail}
                 </p>
               </div>
             ) : (
@@ -291,11 +298,11 @@ export default function Connections({ me }: { me: Me }) {
                           <p className="font-medium text-fog">{source.name}</p>
                           {source.ok ? (
                             <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
-                              Up, {source.tools.length} tools
+                              {t.connections.upWithTools(source.tools.length)}
                             </span>
                           ) : (
                             <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
-                              Not answering
+                              {t.common.notAnswering}
                             </span>
                           )}
                         </div>
@@ -309,11 +316,11 @@ export default function Connections({ me }: { me: Me }) {
                         )}
                         <details className="mt-2">
                           <summary className="cursor-pointer text-[13px] text-drift hover:text-fog">
-                            Show tools
+                            {t.connections.showTools}
                           </summary>
                           {source.tools.length === 0 ? (
                             <p className="pt-2 text-[13px] text-drift">
-                              No tools.
+                              {t.connections.noTools}
                             </p>
                           ) : (
                             <ul className="max-h-48 overflow-auto pt-2">
@@ -336,17 +343,21 @@ export default function Connections({ me }: { me: Me }) {
               </div>
             )
           ) : (
-            <p className="text-sm text-drift">No data source data.</p>
+            <p className="text-sm text-drift">
+              {t.connections.noDataSourceData}
+            </p>
           )}
         </div>
       </section>
 
       <section className="mt-10">
-        <h2 className="mb-3 font-display text-lg">AI usage, last 7 days</h2>
+        <h2 className="mb-3 font-display text-lg">
+          {t.connections.aiUsageLast7Days}
+        </h2>
 
         {usageError && (
           <div className="mb-4 rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog">
-            Could not load usage.
+            {t.connections.usageLoadError}
           </div>
         )}
 
@@ -364,21 +375,27 @@ export default function Connections({ me }: { me: Me }) {
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-xl border border-rule bg-deck/40 p-5">
                 <p className="font-display text-2xl tabular-nums">
-                  {usage.calls.toLocaleString()}
+                  {formatNumber(usage.calls)}
                 </p>
-                <p className="mt-1 text-[13px] text-drift">Calls</p>
+                <p className="mt-1 text-[13px] text-drift">
+                  {t.connections.calls}
+                </p>
               </div>
               <div className="rounded-xl border border-rule bg-deck/40 p-5">
                 <p className="font-display text-2xl tabular-nums">
-                  {usage.prompt_tokens.toLocaleString()}
+                  {formatNumber(usage.prompt_tokens)}
                 </p>
-                <p className="mt-1 text-[13px] text-drift">Tokens in</p>
+                <p className="mt-1 text-[13px] text-drift">
+                  {t.connections.tokensIn}
+                </p>
               </div>
               <div className="rounded-xl border border-rule bg-deck/40 p-5">
                 <p className="font-display text-2xl tabular-nums">
-                  {usage.completion_tokens.toLocaleString()}
+                  {formatNumber(usage.completion_tokens)}
                 </p>
-                <p className="mt-1 text-[13px] text-drift">Tokens out</p>
+                <p className="mt-1 text-[13px] text-drift">
+                  {t.connections.tokensOut}
+                </p>
               </div>
             </div>
 
@@ -387,19 +404,19 @@ export default function Connections({ me }: { me: Me }) {
                 <thead>
                   <tr>
                     <th className="pb-2 text-left text-[13px] font-normal text-drift">
-                      Person
+                      {t.connections.person}
                     </th>
                     <th className="pb-2 text-left text-[13px] font-normal text-drift">
-                      Tool
+                      {t.connections.tool}
                     </th>
                     <th className="pb-2 text-right text-[13px] font-normal text-drift">
-                      Calls
+                      {t.connections.calls}
                     </th>
                     <th className="pb-2 text-right text-[13px] font-normal text-drift">
-                      Tokens in
+                      {t.connections.tokensIn}
                     </th>
                     <th className="pb-2 text-right text-[13px] font-normal text-drift">
-                      Tokens out
+                      {t.connections.tokensOut}
                     </th>
                   </tr>
                 </thead>
@@ -407,7 +424,7 @@ export default function Connections({ me }: { me: Me }) {
                   {usage.totals.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-2 text-sm text-drift">
-                        No AI calls in the last 7 days.
+                        {t.connections.noAiCalls}
                       </td>
                     </tr>
                   ) : (
@@ -419,13 +436,13 @@ export default function Connections({ me }: { me: Me }) {
                         <td className="py-2 text-fog">{row.actor}</td>
                         <td className="py-2 text-fog">{row.tool}</td>
                         <td className="py-2 text-right tabular-nums text-fog">
-                          {row.calls.toLocaleString()}
+                          {formatNumber(row.calls)}
                         </td>
                         <td className="py-2 text-right tabular-nums text-fog">
-                          {row.prompt_tokens.toLocaleString()}
+                          {formatNumber(row.prompt_tokens)}
                         </td>
                         <td className="py-2 text-right tabular-nums text-fog">
-                          {row.completion_tokens.toLocaleString()}
+                          {formatNumber(row.completion_tokens)}
                         </td>
                       </tr>
                     ))
@@ -435,7 +452,7 @@ export default function Connections({ me }: { me: Me }) {
             </div>
           </div>
         ) : (
-          <p className="text-sm text-drift">No usage data.</p>
+          <p className="text-sm text-drift">{t.connections.noUsageData}</p>
         )}
       </section>
     </div>
