@@ -1780,12 +1780,13 @@ async fn evidence_search_refuses_another_cases_evidence() {
 
 #[tokio::test]
 async fn evidence_search_counts_against_the_budget() {
-    // Both calls in one batch: the id does not matter, the budget refuses the second first.
+    // The search is refused (no evidence 1 here) yet still spends the only call, so the MCP call
+    // after it must hit the budget.
     let fx = fx("rows", |src| {
         vec![
             calls(vec![
-                call("c1", &format!("{src}__search"), json!({ "q": "x" })),
                 evidence_search("e1", &json!({ "evidence_id": 1 })),
+                call("c1", &format!("{src}__search"), json!({ "q": "x" })),
             ]),
             say("done"),
         ]
@@ -1805,8 +1806,11 @@ async fn evidence_search_counts_against_the_budget() {
     run::execute(&fx.state, run_id).await.expect("execute");
 
     let all = steps(&fx, run_id).await;
-    assert!(memory_texts(&all).is_empty());
-    assert_eq!(of_kind(&all, "rejected")[0]["reason"], "budget reached");
+    assert_eq!(memory_texts(&all).len(), 1);
+    let rejected = of_kind(&all, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["call_id"], "c1");
+    assert_eq!(rejected[0]["reason"], "budget reached");
 }
 
 #[tokio::test]
