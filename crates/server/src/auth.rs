@@ -271,6 +271,9 @@ async fn logout(
 
 #[cfg(feature = "dev-auth")]
 async fn dev_login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
+    // A group, so a team can take the dev user in through its group mapping and the team pages
+    // (Ask, History) are reachable in dev; platform admin alone grants no team.
+    let groups = ["dev".to_string()];
     let session = start_session(
         &state,
         jar,
@@ -278,7 +281,7 @@ async fn dev_login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<R
             subject: "dev-user",
             email: Some("dev@example.invalid"),
             name: "Dev User",
-            groups: &[],
+            groups: &groups,
             platform_admin: true,
             details: json!({ "dev_auth": true }),
         },
