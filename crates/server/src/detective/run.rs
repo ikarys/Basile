@@ -58,6 +58,8 @@ struct Ctx<'a> {
     run_id: Uuid,
     case_id: Uuid,
     actor: String,
+    /// The system prompt of the case kind.
+    system: &'static str,
     toolset: Vec<ToolSpec>,
     /// Messages of the case's earlier runs, replayed as the model saw them.
     history: Vec<Value>,
@@ -105,6 +107,11 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
         run_id,
         case_id,
         actor,
+        system: if &*case.kind == "discovery" {
+            prompt::DISCOVERY_SYSTEM
+        } else {
+            prompt::SYSTEM
+        },
         toolset: serde_json::from_value(run.toolset.0.clone())?,
         history,
         budget: serde_json::from_value(run.budget.0.clone())?,
@@ -257,7 +264,7 @@ impl Ctx<'_> {
         };
         let messages = self.request_messages(steps).await?;
         let tools = prompt::tools_json(&self.toolset);
-        let completion = match llm.chat(prompt::SYSTEM, messages, tools).await {
+        let completion = match llm.chat(self.system, messages, tools).await {
             Ok(completion) => completion,
             Err(error) => {
                 self.log_model_error(&error);
@@ -415,7 +422,7 @@ impl Ctx<'_> {
         let answer = match self.state.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
-                match llm.chat(prompt::SYSTEM, messages, json!([])).await {
+                match llm.chat(self.system, messages, json!([])).await {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
                         Some(completion.content)
@@ -675,14 +682,29 @@ impl Ctx<'_> {
         if entries.len() > PROPOSE_MAX_ENTRIES || notes.len() > PROPOSE_MAX_ENTRIES {
             return Ok(json!({
                 "stored": 0,
-                "refused": [{ "index": 0, "reason": Refusal::TooManyEntries.message() }],
+                "refused": [{ "kind": "entry", "index": 0, "reason": Refusal::TooManyEntries.message() }],
             }));
         }
+        // The cap is per run, counted from the store so a resumed run cannot start over.
+        let mut room =
+            PROPOSE_MAX_ENTRIES.saturating_sub(map::discovered_in_case(conn, self.case_id).await?);
         let (mut stored, mut refused) = (0, Vec::new());
         for (index, entry) in entries.iter().enumerate() {
-            match self.store_entry(conn, entry, "discovered").await {
-                Ok(_) => stored += 1,
-                Err(reason) => refused.push(json!({ "index": index, "reason": reason })),
+            let outcome = if room == 0 {
+                Err(Refusal::RunLimit.message())
+            } else {
+                self.store_entry(conn, entry, "discovered")
+                    .await
+                    .map(|_| ())
+            };
+            match outcome {
+                Ok(()) => {
+                    stored += 1;
+                    room -= 1;
+                }
+                Err(reason) => {
+                    refused.push(json!({ "kind": "entry", "index": index, "reason": reason }));
+                }
             }
         }
         for (index, note) in notes.iter().enumerate() {
@@ -706,7 +728,7 @@ impl Ctx<'_> {
                     Err(_) => STORE_FAILED,
                 },
             };
-            refused.push(json!({ "note": index, "reason": reason }));
+            refused.push(json!({ "kind": "note", "index": index, "reason": reason }));
         }
         Ok(json!({ "stored": stored, "refused": refused }))
     }

@@ -67,6 +67,7 @@ pub enum Refusal {
     SelectorNotInArguments,
     NoData,
     TooManyEntries,
+    RunLimit,
 }
 
 impl Refusal {
@@ -91,6 +92,7 @@ impl Refusal {
             }
             Self::NoData => "The evidence call returned no data: it does not prove the selector.",
             Self::TooManyEntries => "Too many entries in one call: send fewer than 500.",
+            Self::RunLimit => "This run already stored 500 entries: no more are accepted.",
         }
     }
 }

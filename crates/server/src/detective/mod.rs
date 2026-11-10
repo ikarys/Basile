@@ -152,6 +152,42 @@ pub async fn snapshot_toolset(
     Ok(specs)
 }
 
+/// The tools of a discovery run: per chosen source, the read-only tools the platform ceiling
+/// allows (read-only is forced whatever the global mode, since discovery only observes) and the
+/// source lists right now, plus the discovery memory tools, sorted by name. The second value is
+/// the chosen sources that could not be listed.
+pub async fn discovery_toolset(
+    state: &AppState,
+    connectors: &[String],
+) -> anyhow::Result<(Vec<ToolSpec>, Vec<String>)> {
+    let mut specs = Vec::new();
+    let mut unreachable = Vec::new();
+    for server in state.mcp.iter().filter(|s| connectors.contains(&s.id)) {
+        let allowed = {
+            let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+            let ceiling = tool_policy::layer(&mut conn, None, &server.id)
+                .await?
+                .unwrap_or_else(closed);
+            let catalog = tool_policy::catalog(&mut conn, &server.id).await?;
+            // `effective` returns false without a team layer; the ceiling stands in for it.
+            effective_set(&catalog, &ceiling, Some(&ceiling), None, true)
+        };
+        if allowed.is_empty() {
+            continue;
+        }
+        match server.list_tools().await {
+            Ok(listed) => specs.extend(build_specs(&server.id, listed, &allowed)),
+            Err(_) => {
+                tracing::warn!(source = %server.id, "source unreachable, left out of the discovery");
+                unreachable.push(server.id.clone());
+            }
+        }
+    }
+    specs.extend(memory_tools(ToolKit::Discovery));
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((specs, unreachable))
+}
+
 /// Which internal memory tools a run is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKit {

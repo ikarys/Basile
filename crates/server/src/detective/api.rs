@@ -191,6 +191,8 @@ async fn follow_up(
             .await?
             .1
     };
+    // A discovery has no team and no conversation to continue.
+    let team_id = team_id.ok_or(ApiError::BadRequest("invalid_input"))?;
     let question = body.question.trim();
     if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
         return Err(ApiError::BadRequest("invalid_input"));
@@ -286,18 +288,24 @@ struct ListedCase {
     team_name: String,
 }
 
-/// The case and its team, 404 when unknown or teamless (a discovery case), 403 when `action`
-/// is denied on its team.
+/// The case and its team, 404 when unknown, 403 when `action` is denied on its team. A discovery
+/// case has no team: whatever the `action`, it needs `ManagePlatform`, and its team is `None`.
 async fn authorized_case(
     state: &AppState,
     user: &CurrentUser,
     conn: &mut PgConnection,
     id: Uuid,
     action: Action,
-) -> ApiResult<(Case, Uuid)> {
+) -> ApiResult<(Case, Option<Uuid>)> {
     let case = cases::get(conn, id).await?.ok_or(ApiError::NotFound)?;
-    let team_id = case.team_id.as_ref().ok_or(ApiError::NotFound)?.0;
-    user.require(state, action, Scope::Team(team_id)).await?;
+    let team_id = case.team_id.as_ref().map(|team| team.0);
+    match team_id {
+        Some(team_id) => user.require(state, action, Scope::Team(team_id)).await?,
+        None => {
+            user.require(state, Action::ManagePlatform, Scope::Platform)
+                .await?
+        }
+    }
     Ok((case, team_id))
 }
 
@@ -406,6 +414,7 @@ async fn detail(
         "case": {
             "id": case.id.0,
             "team_id": team_id,
+            "kind": &*case.kind,
             "question": case.question.0,
             "status": &*case.status,
             "created_at": case.created_at.0,
