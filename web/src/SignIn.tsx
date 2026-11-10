@@ -1,3 +1,5 @@
+import { useI18n } from "./i18n";
+
 interface SignInProps {
   noAccess?: boolean;
   signedOut?: boolean;
@@ -35,19 +37,21 @@ function BrandMark() {
 }
 
 export default function SignIn({ noAccess, signedOut }: SignInProps) {
+  const { t } = useI18n();
+
   const heading = signedOut
-    ? "You are signed out"
+    ? t.signIn.signedOutTitle
     : noAccess
-      ? "Your account has no access yet"
-      : "Your team's ops tools, in one place";
+      ? t.signIn.noAccessTitle
+      : t.signIn.defaultTitle;
 
   const paragraph = signedOut
-    ? "Sign in again when you need the portal."
+    ? t.signIn.signedOutBody
     : noAccess
-      ? "You are signed in, but your account is not in a group that grants access. Ask your platform administrator to add you, then sign in again."
-      : "Incident analysis, alert hygiene and ticket triage for on-call engineers. Sign in with your company account to continue.";
+      ? t.signIn.noAccessBody
+      : t.signIn.defaultBody;
 
-  const buttonText = signedOut || noAccess ? "Sign in again" : "Sign in";
+  const buttonText = signedOut || noAccess ? t.signIn.signInAgain : t.signIn.signIn;
 
   const buttonClasses = noAccess
     ? "rounded-md border border-rule px-4 py-2 font-medium text-fog hover:bg-deck"

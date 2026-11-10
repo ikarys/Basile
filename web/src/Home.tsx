@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchTools, type Me, type Tool } from "./api";
+import { useI18n } from "./i18n";
 
 function RefreshIcon({ spinning }: { spinning: boolean }) {
   return (
@@ -49,45 +50,24 @@ function ExternalLinkIcon() {
   );
 }
 
-function relativeTime(from: Date, to: Date): string {
-  const seconds = Math.floor((to.getTime() - from.getTime()) / 1000);
-
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds} s ago`;
-
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
-
-  const hours = Math.floor(minutes / 60);
-  return `${hours} h ago`;
-}
-
-function sortTools(tools: Tool[]): Tool[] {
-  const order: Record<Tool["health"], number> = {
-    down: 0,
-    up: 1,
-    unknown: 2,
-  };
-
-  return [...tools].sort(
-    (a, b) => order[a.health] - order[b.health] || a.name.localeCompare(b.name),
-  );
-}
-
 function ToolCard({ tool, loading }: { tool: Tool; loading: boolean }) {
+  const { t, formatNumber } = useI18n();
+
   const pill = loading ? (
     <span className="h-5 w-20 animate-pulse rounded-full bg-deck-2" />
   ) : tool.health === "up" ? (
     <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
-      {tool.latency_ms !== null ? `Up, ${tool.latency_ms} ms` : "Up"}
+      {tool.latency_ms !== null
+        ? t.home.upWithLatency(formatNumber(tool.latency_ms))
+        : t.home.up}
     </span>
   ) : tool.health === "down" ? (
     <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
-      Not answering
+      {t.common.notAnswering}
     </span>
   ) : (
     <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
-      Not monitored
+      {t.home.notMonitored}
     </span>
   );
 
@@ -112,7 +92,7 @@ function ToolCard({ tool, loading }: { tool: Tool; loading: boolean }) {
             tool.description ? "text-drift" : "text-unknown"
           }`}
         >
-          {tool.description || "No description"}
+          {tool.description || t.home.noDescription}
         </p>
       </div>
 
@@ -121,25 +101,8 @@ function ToolCard({ tool, loading }: { tool: Tool; loading: boolean }) {
   );
 }
 
-const comingItems = [
-  {
-    name: "Incident analysis",
-    description:
-      "Gathers the evidence around an alert and drafts a report with likely cause and fix.",
-  },
-  {
-    name: "Alert hygiene",
-    description:
-      "Finds the alerts that wake people up for nothing, with the numbers to prove it.",
-  },
-  {
-    name: "Ticket triage",
-    description:
-      "Spots the run tickets worth a closer look and suggests how to prevent the next one.",
-  },
-];
-
 export default function Home({ me }: { me: Me }) {
+  const { t } = useI18n();
   const [tools, setTools] = useState<Tool[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -215,10 +178,42 @@ export default function Home({ me }: { me: Me }) {
     return () => window.clearInterval(interval);
   }, [loading, tools]);
 
-  const firstName = me.name.split(" ")[0] || "there";
+  const relativeTime = (from: Date, to: Date): string => {
+    const seconds = Math.floor((to.getTime() - from.getTime()) / 1000);
+
+    if (seconds < 5) return t.common.justNow;
+    if (seconds < 60) return t.common.secondsAgo(seconds);
+
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return t.common.minutesAgo(minutes);
+
+    const hours = Math.floor(minutes / 60);
+    return t.common.hoursAgo(hours);
+  };
+
+  const comingItems = [
+    {
+      name: t.home.comingIncidentAnalysisTitle,
+      description: t.home.comingIncidentAnalysisDescription,
+    },
+    {
+      name: t.home.comingAlertHygieneTitle,
+      description: t.home.comingAlertHygieneDescription,
+    },
+    {
+      name: t.home.comingTicketTriageTitle,
+      description: t.home.comingTicketTriageDescription,
+    },
+  ];
+
+  const firstName = me.name.split(" ")[0] || t.home.greetingFallback;
   const hour = new Date().getHours();
   const greeting =
-    hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    hour < 12
+      ? t.home.goodMorning
+      : hour < 18
+        ? t.home.goodAfternoon
+        : t.home.goodEvening;
 
   const upCount = tools.filter((tool) => tool.health === "up").length;
   const downCount = tools.filter((tool) => tool.health === "down").length;
@@ -228,19 +223,19 @@ export default function Home({ me }: { me: Me }) {
   let heroClass = "text-fog";
 
   if (loading) {
-    heroSentence = "Checking your tools…";
+    heroSentence = t.home.checkingTools;
     heroClass = "text-drift";
   } else if (total === 0) {
-    heroSentence = "No tools are connected yet";
+    heroSentence = t.home.noToolsConnected;
   } else if (downCount > 0) {
-    heroSentence = `${downCount} of ${total} tools need attention`;
+    heroSentence = t.home.toolsNeedAttention(downCount, total);
   } else if (upCount > 0) {
     heroSentence =
       upCount === 1
-        ? "Your tool is answering"
-        : `All ${upCount} tools are answering`;
+        ? t.home.yourToolAnswering
+        : t.home.allToolsAnswering(upCount);
   } else {
-    heroSentence = "No tools are answering";
+    heroSentence = t.home.noToolsAnswering;
     heroClass = "text-drift";
   }
 
@@ -265,7 +260,7 @@ export default function Home({ me }: { me: Me }) {
         <div
           className="mt-6 flex gap-1.5"
           role="list"
-          aria-label="Tool status"
+          aria-label={t.home.toolStatusListLabel}
         >
           {loading
             ? Array.from({ length: Math.max(total, 1) }, (_, index) => (
@@ -278,9 +273,14 @@ export default function Home({ me }: { me: Me }) {
                 <div key={tool.id} className="min-w-0 flex-1">
                   <div
                     title={tool.name}
-                    aria-label={`${tool.name}: ${
-                      tool.health === "unknown" ? "not monitored" : tool.health
-                    }`}
+                    aria-label={t.home.toolStatusLabel(
+                      tool.name,
+                      tool.health === "unknown"
+                        ? t.home.notMonitored
+                        : tool.health === "up"
+                          ? t.home.up
+                          : t.common.notAnswering,
+                    )}
                     className={`h-2.5 rounded-full transition-colors duration-300 ${
                       index < revealed
                         ? tool.health === "up"
@@ -301,47 +301,54 @@ export default function Home({ me }: { me: Me }) {
         </div>
 
         <div className="mt-6 flex items-center justify-between text-[13px] text-drift">
-          <span>Checked {relativeTime(lastChecked, now)}</span>
+          <span>{t.home.checked(relativeTime(lastChecked, now))}</span>
           <button
             onClick={load}
             className="flex items-center gap-1.5 rounded-md px-2 py-1 text-drift hover:text-fog"
-            aria-label="Check again"
+            aria-label={t.common.checkAgain}
           >
             <RefreshIcon spinning={loading} />
-            Check again
+            {t.common.checkAgain}
           </button>
         </div>
       </section>
 
-      <h2 className="mb-3 mt-10 font-display text-lg">Your tools</h2>
+      <h2 className="mb-3 mt-10 font-display text-lg">{t.home.yourTools}</h2>
 
       {error && (
         <div className="mb-4 rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog">
-          Could not load your tools. Check again in a moment.
+          {t.home.toolsLoadError}
         </div>
       )}
 
       {!error && total === 0 && !loading && (
         <div className="rounded-xl border border-dashed border-rule p-6">
-          <p className="text-fog">No tools are connected yet.</p>
+          <p className="text-fog">{t.home.noToolsConnectedEmpty}</p>
           <p className="mt-1 text-[13px] text-drift">
-            An administrator adds tools in the tools file (TOOLS_FILE). Each one
-            appears here with its live status.
+            {t.home.noToolsConnectedEmptyDetail}
           </p>
         </div>
       )}
 
       {!error && total > 0 && (
         <div className="grid gap-3 sm:grid-cols-2">
-          {sortTools(tools).map((tool) => (
-            <ToolCard key={tool.id} tool={tool} loading={loading} />
-          ))}
+          {tools
+            .slice()
+            .sort(
+              (a, b) =>
+                ({ down: 0, up: 1, unknown: 2 }[a.health] -
+                  ({ down: 0, up: 1, unknown: 2 }[b.health]) ||
+                a.name.localeCompare(b.name)),
+            )
+            .map((tool) => (
+              <ToolCard key={tool.id} tool={tool} loading={loading} />
+            ))}
         </div>
       )}
 
       <section className="mt-10">
         <h3 className="text-sm font-medium text-fog">
-          Coming next to this portal
+          {t.home.comingNext}
         </h3>
 
         <div className="mt-4 grid gap-6 md:grid-cols-3">
