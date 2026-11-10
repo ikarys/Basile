@@ -718,6 +718,7 @@ async fn fresh_case(
         conn,
         team.id.0,
         "why is checkout slow?",
+        &[],
         user.id.0,
         json!([]),
         json!({"max_steps": 30}),
@@ -1043,9 +1044,17 @@ async fn local_account_delete_cascades_and_keeps_case_authors() {
     let team = teams::create(&mut conn, &format!("team-{suffix}"))
         .await
         .unwrap();
-    cases::create(&mut conn, team.id.0, "q", author.id.0, json!([]), json!({}))
-        .await
-        .unwrap();
+    cases::create(
+        &mut conn,
+        team.id.0,
+        "q",
+        &[],
+        author.id.0,
+        json!([]),
+        json!({}),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         local_accounts::delete(&mut conn, author.id.0)
             .await
@@ -1058,4 +1067,80 @@ async fn local_account_delete_cascades_and_keeps_case_authors() {
             .unwrap()
             .is_some()
     );
+}
+
+async fn add_run_in_tx(
+    pool: &PgPool,
+    case_id: Uuid,
+    question: &str,
+    connectors: &[String],
+) -> cases::AddRun {
+    let mut tx = alert_sleuth_store::begin(pool).await.unwrap();
+    let out = cases::add_run(&mut tx, case_id, question, connectors, json!([]), json!({}))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    out
+}
+
+async fn conclude(conn: &mut alert_sleuth_store::PgConnection, run_id: Uuid) {
+    cases::set_run_state(
+        conn,
+        run_id,
+        RunStatus::Succeeded,
+        json!({}),
+        Some("done"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn follow_up_run_is_refused_while_the_latest_run_is_active() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+    let grafana = ["grafana".to_string()];
+
+    assert!(matches!(
+        add_run_in_tx(&pool, case.id.0, "and now?", &grafana).await,
+        cases::AddRun::Busy
+    ));
+    conclude(&mut conn, run.id.0).await;
+    let cases::AddRun::Added(second) = add_run_in_tx(&pool, case.id.0, "and now?", &grafana).await
+    else {
+        panic!("expected Added");
+    };
+
+    let runs = cases::runs_for_case(&mut conn, case.id.0).await.unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id.0, run.id.0);
+    assert_eq!(runs[1].id.0, second.id.0);
+    let steps = cases::steps_after(&mut conn, second.id.0, -1)
+        .await
+        .unwrap();
+    assert_eq!(
+        steps[0].payload.0,
+        json!({"text": "and now?", "connectors": ["grafana"]})
+    );
+}
+
+#[tokio::test]
+async fn concurrent_follow_ups_add_one_run() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+    conclude(&mut conn, run.id.0).await;
+
+    let (a, b) = tokio::join!(
+        add_run_in_tx(&pool, case.id.0, "one", &[]),
+        add_run_in_tx(&pool, case.id.0, "two", &[])
+    );
+    let added = [a, b]
+        .iter()
+        .filter(|o| matches!(o, cases::AddRun::Added(_)))
+        .count();
+    assert_eq!(added, 1);
 }

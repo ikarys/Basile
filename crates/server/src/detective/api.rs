@@ -85,6 +85,7 @@ async fn open(
         &mut tx,
         body.team_id,
         question,
+        &[],
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,

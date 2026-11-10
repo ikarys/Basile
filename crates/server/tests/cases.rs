@@ -74,6 +74,7 @@ async fn seed(state: &AppState, team: Uuid, owner: &Session) -> (Uuid, Uuid, i64
         &mut conn,
         team,
         "why is checkout slow?",
+        &[],
         user_id(state, &owner.subject).await,
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget"),

@@ -154,6 +154,7 @@ async fn open(fx: &Fx) -> Uuid {
         &mut conn,
         fx.team,
         "why is checkout slow?",
+        &[],
         fx.user,
         serde_json::to_value(&toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
