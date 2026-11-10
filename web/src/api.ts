@@ -56,10 +56,44 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new HttpError(response.status);
+    throw new HttpError(response.status, await errorCode(response));
   }
 
   return response.json() as Promise<T>;
+}
+
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const data = (await response.json()) as { error?: unknown };
+    return typeof data.error === "string" ? data.error : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A JSON request that may mutate; `csrf` is omitted only for the anonymous sign-in calls. */
+async function send<T = void>(
+  method: string,
+  path: string,
+  csrf: string | null,
+  body?: unknown,
+): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (csrf !== null) headers["x-csrf-token"] = csrf;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  const response = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new HttpError(response.status, await errorCode(response));
+  }
+
+  return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
 export function fetchMe(): Promise<Me> {
@@ -222,3 +256,110 @@ export async function putLocale(csrf: string, locale: string | null): Promise<vo
     throw new HttpError(response.status);
   }
 }
+
+export interface AuthSources {
+  oidc: boolean;
+  local: boolean;
+}
+
+export type TeamRole = "viewer" | "operator" | "team_admin";
+export const TEAM_ROLES: readonly TeamRole[] = ["viewer", "operator", "team_admin"];
+
+export interface Team {
+  id: string;
+  name: string;
+}
+
+export interface GroupEntry {
+  group: string;
+  role: TeamRole;
+}
+
+export interface MemberEntry {
+  user_id: string;
+  role: TeamRole;
+}
+
+export interface Account {
+  id: string;
+  username: string;
+  name: string;
+  email: string | null;
+  platform_admin: boolean;
+  has_password: boolean;
+}
+
+export type ToolCategory = "read" | "write" | "destructive";
+export const TOOL_CATEGORIES: readonly ToolCategory[] = ["read", "write", "destructive"];
+
+export interface McpSource {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface McpTool {
+  name: string;
+  description: string;
+  category: ToolCategory;
+  hint_category: ToolCategory;
+  reviewed: boolean;
+  listed: boolean;
+  new: boolean;
+  ceiling_on: boolean;
+  team_on?: boolean;
+  effective?: boolean;
+}
+
+export type Switches = Record<ToolCategory, boolean>;
+
+export function fetchAuthSources(signal?: AbortSignal): Promise<AuthSources> {
+  return getJson<AuthSources>("/auth/sources", signal);
+}
+
+export function localLogin(username: string, password: string): Promise<void> {
+  return send("POST", "/auth/local/login", null, { username, password });
+}
+
+export function setPassword(token: string, password: string): Promise<void> {
+  return send("POST", "/auth/local/set-password", null, { token, password });
+}
+
+export const fetchTeams = () => getJson<Team[]>("/api/teams");
+export const createTeam = (csrf: string, name: string) =>
+  send<Team>("POST", "/api/teams", csrf, { name });
+export const deleteTeam = (csrf: string, id: string) =>
+  send("DELETE", `/api/teams/${id}`, csrf);
+export const fetchGroups = (id: string) => getJson<GroupEntry[]>(`/api/teams/${id}/groups`);
+export const putGroups = (csrf: string, id: string, groups: GroupEntry[]) =>
+  send("PUT", `/api/teams/${id}/groups`, csrf, groups);
+export const fetchMembers = (id: string) => getJson<MemberEntry[]>(`/api/teams/${id}/members`);
+export const putMembers = (csrf: string, id: string, members: MemberEntry[]) =>
+  send("PUT", `/api/teams/${id}/members`, csrf, members);
+
+export const fetchAccounts = () => getJson<Account[]>("/api/accounts");
+export const createAccount = (
+  csrf: string,
+  account: { username: string; name: string; email: string | null },
+) => send<{ id: string; set_password_url: string }>("POST", "/api/accounts", csrf, account);
+export const resetLink = (csrf: string, id: string) =>
+  send<{ set_password_url: string }>("POST", `/api/accounts/${id}/reset-link`, csrf);
+
+export const fetchMcpSources = () => getJson<McpSource[]>("/api/mcp/sources");
+export const fetchMcpTools = (source: string, team: string | null, signal?: AbortSignal) =>
+  getJson<McpTool[]>(
+    `/api/mcp/${encodeURIComponent(source)}/tools${team ? `?team=${team}` : ""}`,
+    signal,
+  );
+export const putMcpPolicy = (
+  csrf: string,
+  source: string,
+  policy: { team_id: string | null; switches: Switches; overrides: Record<string, boolean> },
+) => send("PUT", `/api/mcp/${encodeURIComponent(source)}/policy`, csrf, policy);
+export const putMcpTool = (
+  csrf: string,
+  source: string,
+  name: string,
+  body: { category_override: ToolCategory | null; reviewed: boolean },
+) =>
+  send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
