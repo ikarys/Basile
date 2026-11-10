@@ -812,3 +812,19 @@ async fn hostile_map_input_is_a_400() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
     }
 }
+
+#[tokio::test]
+async fn redaction_cannot_push_a_field_past_its_limit() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let secret = " token=abc123";
+    let long_selector = format!("{}{secret}", "s".repeat(495));
+    let long_entity = format!("{}{secret}", "e".repeat(110));
+    for body in [
+        new_alias(&fx, "e", &long_selector),
+        new_alias(&fx, &long_entity, "s"),
+    ] {
+        let (status, _) = send(&fx, &admin, Method::POST, "/api/map/aliases", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

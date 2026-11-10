@@ -4,7 +4,9 @@
 //! platform scope (broken access control; cross-team exposure is closed because a discovery
 //! case is never listed or readable through a team).
 
-use alert_sleuth_domain::memory::{QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note};
+use alert_sleuth_domain::memory::{
+    ENTITY_MAX_CHARS, QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note,
+};
 use alert_sleuth_domain::policy::{Action, Scope};
 use alert_sleuth_domain::run::Budget;
 use alert_sleuth_forensics::redact;
@@ -232,7 +234,11 @@ async fn add_alias(
         &configured,
     )
     .map_err(|_| invalid())?;
+    // A redaction marker can be longer than the secret it replaces: re-check the stored form.
     let (entity, selector) = (redact(&entity), redact(&selector));
+    if entity.chars().count() > ENTITY_MAX_CHARS || selector.chars().count() > SELECTOR_MAX_CHARS {
+        return Err(invalid());
+    }
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let stored = map::store_alias(
         &mut tx,
