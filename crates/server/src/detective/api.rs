@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{ToolKit, available_connectors, map_for, snapshot_toolset, with_memory_tools, worker};
+use super::{
+    ToolKit, available_connectors, leads, map_for, snapshot_toolset, with_memory_tools, worker,
+};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
@@ -214,6 +216,9 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let leads = leads::turn_section(&mut tx, id)
+        .await
+        .map_err(ApiError::Internal)?;
     let budget = settings::load(&mut tx).await?.budget();
     let run = match cases::add_run(
         &mut tx,
@@ -223,12 +228,13 @@ async fn follow_up(
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
-        "",
+        &leads,
     )
     .await?
     {
         AddRun::Added(run) => run,
-        AddRun::Busy | AddRun::Closed => return Err(ApiError::Conflict("run_in_progress")),
+        AddRun::Busy => return Err(ApiError::Conflict("run_in_progress")),
+        AddRun::Closed => return Err(ApiError::Conflict("case_closed")),
     };
     jobs::enqueue(
         &mut tx,

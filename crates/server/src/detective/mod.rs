@@ -4,6 +4,7 @@
 //! or a prompt-injected tool name cannot widen what a running case may call.
 
 pub mod api;
+pub mod leads;
 pub mod prompt;
 pub mod run;
 pub mod worker;
@@ -207,6 +208,48 @@ fn memory_spec(name: &str, description: &str, input_schema: serde_json::Value) -
     }
 }
 
+fn lead_tools() -> [ToolSpec; 3] {
+    use serde_json::json;
+    [
+        memory_spec(
+            "lead_open",
+            "Open a lead: one hypothesis about the cause, in a short title. Returns its line, with the id L-<n>.",
+            json!({
+                "type": "object",
+                "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 } },
+                "required": ["title"],
+            }),
+        ),
+        memory_spec(
+            "lead_link",
+            "Weigh one piece of admitted evidence of this case for or against a lead. Linking the same pair again replaces the weight.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "lead_id": { "type": "integer" },
+                    "evidence_id": { "type": "integer" },
+                    "stance": { "type": "string", "enum": ["for", "against"] },
+                    "strength": { "type": "string", "enum": ["weak", "moderate", "strong"] },
+                },
+                "required": ["lead_id", "evidence_id", "stance", "strength"],
+            }),
+        ),
+        memory_spec(
+            "lead_set",
+            "Decide a lead as supported (needs evidence linked for it) or refuted, with the reason.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "lead_id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["supported", "refuted"] },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+                },
+                "required": ["lead_id", "status", "reason"],
+            }),
+        ),
+    ]
+}
+
 /// The platform's own tools, which are never sent to an MCP server. Their `source` is empty,
 /// which is how the run loop tells them apart; their names contain no `__`.
 pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
@@ -247,6 +290,7 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     let mut tools = vec![search, evidence];
     match kit {
         ToolKit::Ask => {
+            tools.extend(lead_tools());
             tools.push(memory_spec(
                 "memory_remember",
                 "Store a selector that worked. Cite the evidence of the successful call that used it.",

@@ -5,12 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alert_sleuth_connectors::llm::LlmConfig;
+use alert_sleuth_domain::investigation::{CaseStatus, LeadStatus, Stance, Strength};
 use alert_sleuth_domain::memory::Refusal;
 use alert_sleuth_domain::run::Budget;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_server::AppState;
 use alert_sleuth_server::detective::{self, run, worker};
 use alert_sleuth_store::cases::{self, NewEvidence};
+use alert_sleuth_store::leads;
 use alert_sleuth_store::{jobs, teams, tool_policy, users};
 use common::*;
 use serde_json::{Value, json};
@@ -1877,4 +1879,351 @@ async fn secret_absent_from_digest_and_search() {
     for body in requests(&fx) {
         assert!(!body.to_string().contains(secret));
     }
+}
+
+// Leads
+
+/// A tool call whose arguments may hold `{L}`, the newest lead id, as a bare number.
+fn call_l(id: &str, name: &str, arguments: &Value) -> Value {
+    let text = arguments.to_string().replace("\"{L}\"", "{L}");
+    json!({ "id": id, "name": name, "arguments": text })
+}
+
+async fn case_of(fx: &Fx, run_id: Uuid) -> Uuid {
+    get_run(fx, run_id).await.case_id.0
+}
+
+/// Add evidence to the case, admitted or rejected; returns its id.
+async fn case_evidence(fx: &Fx, case_id: Uuid, run_id: Uuid, admitted: bool) -> i64 {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let id = cases::add_evidence(
+        &mut conn,
+        NewEvidence {
+            case_id,
+            run_id,
+            source: fx.source.clone(),
+            tool: "search".into(),
+            arguments: json!({}),
+            raw: "rows".into(),
+            raw_sha256: "0".repeat(64),
+            raw_chars: 4,
+            truncated: false,
+            compact: "rows".into(),
+            admission: "admitted".into(),
+        },
+    )
+    .await
+    .expect("evidence");
+    if !admitted {
+        cases::set_admission(&mut conn, id, false, Some("noise"), Some(fx.user))
+            .await
+            .expect("reject");
+    }
+    id
+}
+
+async fn lead_with(fx: &Fx, case_id: Uuid, title: &str, status: LeadStatus) -> i64 {
+    use alert_sleuth_domain::investigation::Origin;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let id = leads::create(&mut conn, case_id, title, Origin::Human, Some(fx.user))
+        .await
+        .expect("lead");
+    if status != LeadStatus::Open {
+        leads::set_status(&mut conn, id, status, Some("why"))
+            .await
+            .expect("status");
+    }
+    id
+}
+
+async fn lead_tool(fx: &Fx, case_id: Uuid, tool: &str, args: Value) -> String {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    detective::leads::tool(&mut conn, case_id, tool, &args)
+        .await
+        .expect("lead tool")
+}
+
+fn refusal(answer: &str) -> String {
+    serde_json::from_str::<Value>(answer).expect("a refusal is JSON")["refused"]
+        .as_str()
+        .expect("refused")
+        .to_string()
+}
+
+#[tokio::test]
+async fn agent_builds_leads() {
+    let e = fixed_id();
+    let fx = fx("ok", |_| {
+        vec![
+            calls(vec![call("c1", "lead_open", json!({ "title": "Pool exhausted" }))]),
+            calls(vec![call_l(
+                "c2",
+                "lead_link",
+                &json!({ "lead_id": "{L}", "evidence_id": e, "stance": "for", "strength": "strong" }),
+            )]),
+            calls(vec![call_l(
+                "c3",
+                "lead_set",
+                &json!({ "lead_id": "{L}", "status": "supported", "reason": "pool at 100%" }),
+            )]),
+            say("done"),
+            say("again"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&fx.state, run_id).await.expect("turn one");
+
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert_eq!(texts.len(), 3);
+    assert!(
+        texts[0].contains("[open, hypothesis] Pool exhausted"),
+        "{texts:?}"
+    );
+    assert!(texts[1].contains(&format!("for E-{e} strong")), "{texts:?}");
+    assert!(
+        texts[2].contains("[supported, medium] Pool exhausted")
+            && texts[2].contains("reason: pool at 100%"),
+        "{texts:?}"
+    );
+
+    let case = case_of(&fx, run_id).await.to_string();
+    let body = json!({ "question": "and then?", "connectors": [fx.source] });
+    post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
+    run::execute(&fx.state, run_of_case(&fx, &case).await)
+        .await
+        .expect("turn two");
+    let sent = requests(&fx);
+    let last = sent[4]["messages"]
+        .as_array()
+        .expect("messages")
+        .last()
+        .expect("last");
+    let content = last["content"].as_str().expect("text");
+    assert!(
+        content.contains("\n\nLeads (confidence computed by the platform):\n- L-")
+            && content.contains(&format!(
+                "[supported, medium] Pool exhausted · for E-{e} strong"
+            )),
+        "{content}"
+    );
+}
+
+#[tokio::test]
+async fn lead_tool_refusals() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let foreign = foreign_evidence().await;
+    let rejected = case_evidence(&fx, case, run_id, false).await;
+    let good = case_evidence(&fx, case, run_id, true).await;
+    let a = lead_with(&fx, case, "a", LeadStatus::Open).await;
+
+    let link = |lead: i64, evidence: i64| json!({ "lead_id": lead, "evidence_id": evidence, "stance": "for", "strength": "weak" });
+    assert!(
+        refusal(&lead_tool(&fx, case, "lead_link", link(a, foreign)).await)
+            .contains("No such evidence")
+    );
+    assert!(
+        refusal(&lead_tool(&fx, case, "lead_link", link(a, rejected)).await).contains("rejected")
+    );
+    assert!(
+        refusal(&lead_tool(&fx, case, "lead_link", link(a + 1_000_000, good)).await)
+            .contains("No such lead")
+    );
+    let supported = json!({ "lead_id": a, "status": "supported", "reason": "r" });
+    assert!(
+        refusal(&lead_tool(&fx, case, "lead_set", supported.clone()).await)
+            .contains("link at least one")
+    );
+    // Evidence for the lead that a human then rejects no longer supports it.
+    assert!(
+        lead_tool(&fx, case, "lead_link", link(a, good))
+            .await
+            .contains("for E-")
+    );
+    assert!(
+        lead_tool(&fx, case, "lead_set", supported.clone())
+            .await
+            .contains("[supported, ")
+    );
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::set_admission(&mut conn, good, false, Some("noise"), None)
+        .await
+        .expect("reject");
+    drop(conn);
+    let b = lead_with(&fx, case, "b", LeadStatus::Open).await;
+    assert!(
+        refusal(
+            &lead_tool(
+                &fx,
+                case,
+                "lead_set",
+                json!({ "lead_id": b, "status": "supported", "reason": "r" })
+            )
+            .await
+        )
+        .contains("link at least one")
+    );
+    assert!(
+        refusal(
+            &lead_tool(
+                &fx,
+                case,
+                "lead_set",
+                json!({ "lead_id": b, "status": "open", "reason": "r" })
+            )
+            .await
+        )
+        .contains("supported or refuted")
+    );
+    for title in ["bad\nline", "bad\u{2028}line", ""] {
+        let answer = lead_tool(&fx, case, "lead_open", json!({ "title": title })).await;
+        assert!(refusal(&answer).starts_with("Refused: "), "{title:?}");
+    }
+
+    // 50 links on one lead, then a 51st distinct evidence.
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    for _ in 0..50 {
+        let id = case_evidence(&fx, case, run_id, true).await;
+        leads::link(&mut conn, b, id, Stance::For, Strength::Weak)
+            .await
+            .expect("link");
+    }
+    drop(conn);
+    let extra = case_evidence(&fx, case, run_id, true).await;
+    assert!(refusal(&lead_tool(&fx, case, "lead_link", link(b, extra)).await).contains("50"));
+
+    // 20 leads in all (a, b and 18 more), then a 21st.
+    for n in 0..18 {
+        lead_with(&fx, case, &format!("filler {n}"), LeadStatus::Open).await;
+    }
+    let answer = lead_tool(&fx, case, "lead_open", json!({ "title": "one more" })).await;
+    assert!(refusal(&answer).contains("20 leads"));
+}
+
+#[tokio::test]
+async fn lead_title_is_redacted_before_storage() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let answer = lead_tool(
+        &fx,
+        case,
+        "lead_open",
+        json!({ "title": "token Bearer abcdefghijklmnopqrstuvwxyz0123456789 leaked" }),
+    )
+    .await;
+    assert!(!answer.contains("abcdefghijklmnop"), "{answer}");
+}
+
+#[tokio::test]
+async fn dismissed_lead_is_frozen() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let good = case_evidence(&fx, case, run_id, true).await;
+    let lead = lead_with(&fx, case, "Node pressure", LeadStatus::Dismissed).await;
+    let link = json!({ "lead_id": lead, "evidence_id": good, "stance": "for", "strength": "weak" });
+    assert!(refusal(&lead_tool(&fx, case, "lead_link", link).await).contains("dismissed"));
+    let set = json!({ "lead_id": lead, "status": "refuted", "reason": "r" });
+    assert!(refusal(&lead_tool(&fx, case, "lead_set", set).await).contains("dismissed"));
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let stored = leads::get(&mut conn, lead)
+        .await
+        .expect("get")
+        .expect("lead");
+    assert_eq!(&*stored.status, "dismissed");
+}
+
+#[tokio::test]
+async fn dismissed_title_not_reopened() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    lead_with(&fx, case, "Node pressure", LeadStatus::Dismissed).await;
+    let answer = lead_tool(
+        &fx,
+        case,
+        "lead_open",
+        json!({ "title": "  node PRESSURE " }),
+    )
+    .await;
+    assert!(refusal(&answer).contains("dismissed"));
+    let answer = lead_tool(
+        &fx,
+        case,
+        "lead_open",
+        json!({ "title": "Node pressure on db" }),
+    )
+    .await;
+    assert!(answer.contains("Node pressure on db"));
+}
+
+#[tokio::test]
+async fn closed_case_refuses_lead_tools() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::set_status(&mut conn, case, CaseStatus::Unsolved, None, Some(fx.user))
+        .await
+        .expect("close");
+    drop(conn);
+    let answer = lead_tool(&fx, case, "lead_open", json!({ "title": "x" })).await;
+    assert_eq!(refusal(&answer), "The case is closed.");
+}
+
+#[tokio::test]
+async fn rejected_evidence_cited_is_corrected() {
+    let e = fixed_id();
+    let fx = fx("unused", |_| {
+        vec![say(&format!("see [E-{e}]")), say("no citation")]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::set_admission(&mut conn, e, false, Some("noise"), Some(fx.user))
+        .await
+        .expect("reject");
+    drop(conn);
+    run::execute(&fx.state, run_id).await.expect("execute");
+    assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
+    assert_eq!(requests(&fx).len(), 2);
+}
+
+#[tokio::test]
+async fn follow_up_on_closed_case_is_409() {
+    let fx = fx("ok", |_| vec![say("done")]).await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, run_id).await.expect("turn one");
+    let case = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::set_status(&mut conn, case, CaseStatus::Cold, None, Some(fx.user))
+        .await
+        .expect("close");
+    drop(conn);
+    let access = alert_sleuth_domain::Access {
+        platform_admin: false,
+        memberships: vec![alert_sleuth_domain::Membership {
+            team_id: fx.team,
+            role: alert_sleuth_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/cases/{case}/runs"))
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({ "question": "more?" }).to_string(),
+        ))
+        .expect("build request");
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(body_json(response).await["error"], "case_closed");
 }

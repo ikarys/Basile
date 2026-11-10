@@ -321,7 +321,8 @@ pub async fn start_fake_mcp_with(
 /// A fake `OpenAI`-compatible gateway that answers each chat request with the next scripted
 /// completion (the last one repeats), as the SSE stream the real gateway sends. A completion is
 /// `{"content": "...", "tool_calls": [{"id", "name", "arguments": "<json text>"}]}`; both keys
-/// are optional, and `{E}` in the content or the arguments stands for the newest evidence id the request mentions.
+/// are optional, and `{E}` in the content or the arguments stands for the newest evidence id the request mentions;
+/// `{L}` in the arguments stands for the newest lead id.
 /// Returns the base URL (ending in `/v1`) and every request body received.
 pub async fn start_scripted_llm(
     responses: Vec<serde_json::Value>,
@@ -347,6 +348,14 @@ pub async fn start_scripted_llm(
                     .take_while(char::is_ascii_digit)
                     .collect::<String>()
             });
+            // Likewise `{L}` in the arguments becomes the newest lead line's id ("- L-<id> [").
+            let newest_lead = body.to_string().rfind("- L-").map(|at| {
+                let text = body.to_string();
+                text[at + "- L-".len()..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            });
             let index = {
                 let mut seen = recorded.lock().expect("requests lock");
                 seen.push(body);
@@ -368,7 +377,10 @@ pub async fn start_scripted_llm(
                             "name": call["name"],
                             "arguments": call["arguments"]
                                 .as_str()
-                                .map(|a| a.replace("{E}", evidence_id)),
+                                .map(|a| {
+                                    a.replace("{E}", evidence_id)
+                                        .replace("{L}", newest_lead.as_deref().unwrap_or("0"))
+                                }),
                         },
                     })
                 })
