@@ -15,7 +15,7 @@
 | Crate | Role | Workspace crates it depends on |
 |---|---|---|
 | `crates/domain` | Roles, group-to-role mapping, and `policy::can` | none |
-| `crates/store` | Postgres persistence, sessions, audit, AI usage ledger, and job queue | none |
+| `crates/store` | Postgres persistence, sessions, audit, AI usage ledger, and job queue; the only crate that runs SQL | none |
 | `crates/connectors` | Outbound LLM and MCP clients | none |
 | `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, and serving the built web UI | `crates/store`, `crates/connectors`, `crates/domain` |
 | `web/` | React 19 + Vite + TypeScript + Tailwind SPA | the API |
@@ -24,7 +24,13 @@
 
 `browser -> Axum -> session extractor -> policy::can -> handler -> store/connectors`
 
-Audit events are written in the same transaction as the action.
+`server` runs no SQL and has no sqlx dependency; raw SQL stays in `store` ([ADR 0003](docs/adr/0003-raw-sql-beside-rango.md)).
+
+Audit events are written in the same transaction as the action: login, logout, and each AI call with its usage record.
+
+## Sessions and roles
+
+Sessions are server-side in Postgres. The cookie holds a random token. Only its SHA-256 hash is stored. Roles are frozen at login until expiry or logout. See [ADR 0004](docs/adr/0004-server-side-sessions-and-dev-auth.md).
 
 ## Configuration
 
@@ -38,6 +44,8 @@ The `Dockerfile` builds a distroless nonroot image that ships the `rango` CLI an
 
 - [Migrations run by a Job](docs/adr/0001-migrations-run-by-a-job.md)
 - [Licence](docs/adr/0002-licence.md)
+- [Raw SQL beside rango-orm](docs/adr/0003-raw-sql-beside-rango.md)
+- [Server-side sessions and dev-auth](docs/adr/0004-server-side-sessions-and-dev-auth.md)
 
 ## Design document
 
