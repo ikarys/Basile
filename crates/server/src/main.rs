@@ -61,6 +61,8 @@ async fn main() -> anyhow::Result<()> {
         mcp,
     };
 
+    tokio::spawn(purge_expired_sessions(state.pool.clone()));
+
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
     tracing::info!(bind_addr = %state.config.bind_addr, "listening");
 
@@ -78,4 +80,20 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     Ok(())
+}
+
+/// Delete expired sessions every hour so the table does not grow without bound.
+async fn purge_expired_sessions(pool: alert_sleuth_store::PgPool) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+    loop {
+        interval.tick().await;
+        let purged = match alert_sleuth_store::acquire(&pool).await {
+            Ok(mut conn) => alert_sleuth_store::sessions::purge_expired(&mut conn).await,
+            Err(error) => Err(error),
+        };
+        match purged {
+            Ok(count) => tracing::info!(count, "expired sessions purged"),
+            Err(error) => tracing::warn!(%error, "session purge failed"),
+        }
+    }
 }

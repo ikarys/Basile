@@ -21,6 +21,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
 
 use crate::auth::CurrentUser;
 use crate::config::Config;
@@ -87,7 +88,13 @@ pub fn app(state: AppState) -> Router {
                 "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             ),
         ))
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .with_state(state)
+}
+
+/// The span of one request. The query string is left out: it carries OIDC codes and state.
+fn request_span(request: &axum::http::Request<axum::body::Body>) -> tracing::Span {
+    tracing::info_span!("http", method = %request.method(), path = request.uri().path())
 }
 
 async fn healthz() -> &'static str {
@@ -148,4 +155,51 @@ async fn tools_handler(
     let tools = state.tools.statuses(&user.principal).await;
 
     Ok(Json(ToolsResponse { tools }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer lock").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn trace_span_omits_query() {
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+
+        let request = axum::http::Request::builder()
+            .uri("/auth/callback?code=SECRET&state=S2")
+            .body(axum::body::Body::empty())
+            .expect("build request");
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = request_span(&request);
+            let _entered = span.enter();
+            tracing::info!("request seen");
+        });
+
+        let output = String::from_utf8(buffer.0.lock().expect("buffer lock").clone())
+            .expect("log output is utf8");
+        assert!(output.contains("/auth/callback"), "{output}");
+        assert!(!output.contains("SECRET"), "{output}");
+    }
 }

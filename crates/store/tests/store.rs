@@ -313,3 +313,37 @@ async fn audit_round_trips_cjk() {
     assert_eq!(rows[0].actor_name.0, "山田太郎");
     assert_eq!(rows[0].details.0, json!({"note": "監視 🔥"}));
 }
+
+#[tokio::test]
+async fn purge_expired_removes_only_expired() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let subject = format!("purge-{}", Uuid::new_v4());
+    let user = users::upsert_on_login(&mut conn, &subject, None, "Purge")
+        .await
+        .unwrap();
+
+    let (_, expired) = sessions::create(&mut conn, user.id.0, &[], Duration::minutes(-1))
+        .await
+        .unwrap();
+    let (valid_token, _) = sessions::create(&mut conn, user.id.0, &[], Duration::minutes(60))
+        .await
+        .unwrap();
+
+    // Other tests share the database, so their expired sessions may be purged too.
+    let purged = sessions::purge_expired(&mut conn).await.unwrap();
+    assert!(purged >= 1);
+
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session WHERE id = $1")
+        .bind(expired.id.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    assert!(
+        sessions::find_valid(&mut conn, &valid_token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
