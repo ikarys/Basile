@@ -7,8 +7,6 @@ use alert_sleuth_server::tool_toggles::effective_set;
 use alert_sleuth_store::tool_policy::ToolRow;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::response::Json;
-use axum::routing::post;
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -66,38 +64,6 @@ async fn send(state: &AppState, req: Request<Body>) -> (StatusCode, Value) {
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-/// A fake MCP server over streamable HTTP that answers with plain JSON: initialize, the
-/// initialized notification and tools/list.
-async fn start_fake_mcp(tools: Value) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake MCP listener");
-    let addr = listener.local_addr().expect("fake MCP address");
-    let handler = move |Json(req): Json<Value>| {
-        let tools = tools.clone();
-        async move {
-            let Some(id) = req.get("id").cloned() else {
-                return (StatusCode::ACCEPTED, Json(Value::Null));
-            };
-            let result = match req["method"].as_str() {
-                Some("initialize") => json!({
-                    "protocolVersion": req["params"]["protocolVersion"],
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "fake", "version": "0" },
-                }),
-                _ => json!({ "tools": tools }),
-            };
-            (
-                StatusCode::OK,
-                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
-            )
-        }
-    };
-    let router = axum::Router::new().route("/mcp", post(handler));
-    tokio::spawn(axum::serve(listener, router).into_future());
-    format!("http://{addr}/mcp")
-}
-
 fn tool(name: &str, annotations: Value) -> Value {
     json!({
         "name": name,
@@ -118,7 +84,7 @@ async fn setup(read_only_mode: bool, extra: Vec<Value>) -> (AppState, String) {
         ),
     ];
     tools.extend(extra);
-    let url = start_fake_mcp(Value::Array(tools)).await;
+    let (url, _) = start_fake_mcp(Value::Array(tools), std::collections::HashMap::new()).await;
     let id = format!("s{}", Uuid::new_v4().simple());
     let servers = alert_sleuth_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {id}\n    name: Fake\n    url: {url}\n"),

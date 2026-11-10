@@ -12,7 +12,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 pub fn test_config(database_url: String) -> Config {
@@ -34,6 +36,7 @@ pub fn test_config(database_url: String) -> Config {
         web_dir: None,
         llm: None,
         mcp_file: None,
+        agent_workers: 0,
     }
 }
 
@@ -245,4 +248,131 @@ pub fn cookie_named(cookies: &[String], name: &str) -> Option<String> {
         let (cookie_name, value) = first.split_once('=')?;
         (cookie_name.trim() == name).then(|| value.trim().to_string())
     })
+}
+
+/// A fake MCP server over streamable HTTP that answers with plain JSON: initialize, the
+/// initialized notification, tools/list and tools/call. `results` maps a tool name to the text
+/// its call returns (a JSON string value) or, for any other value, to its serialized form.
+/// Returns the URL and a counter of `tools/call` requests.
+pub async fn start_fake_mcp(
+    tools: serde_json::Value,
+    results: HashMap<String, serde_json::Value>,
+) -> (String, Arc<AtomicUsize>) {
+    use serde_json::{Value, json};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake MCP listener");
+    let addr = listener.local_addr().expect("fake MCP address");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let handler = move |axum::Json(req): axum::Json<Value>| {
+        let tools = tools.clone();
+        let results = results.clone();
+        let counter = counter.clone();
+        async move {
+            let Some(id) = req.get("id").cloned() else {
+                return (axum::http::StatusCode::ACCEPTED, axum::Json(Value::Null));
+            };
+            let result = match req["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion": req["params"]["protocolVersion"],
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "fake", "version": "0" },
+                }),
+                Some("tools/call") => {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let text = match results.get(req["params"]["name"].as_str().unwrap_or("")) {
+                        Some(Value::String(text)) => text.clone(),
+                        Some(other) => other.to_string(),
+                        None => "no result scripted".to_string(),
+                    };
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                }
+                _ => json!({ "tools": tools }),
+            };
+            (
+                axum::http::StatusCode::OK,
+                axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+            )
+        }
+    };
+    let router = axum::Router::new().route("/mcp", axum::routing::post(handler));
+    tokio::spawn(axum::serve(listener, router).into_future());
+    (format!("http://{addr}/mcp"), calls)
+}
+
+/// A fake `OpenAI`-compatible gateway that answers each chat request with the next scripted
+/// completion (the last one repeats), as the SSE stream the real gateway sends. A completion is
+/// `{"content": "...", "tool_calls": [{"id", "name", "arguments": "<json text>"}]}`; both keys
+/// are optional, and `{E}` in the content stands for the newest evidence id the request mentions.
+/// Returns the base URL (ending in `/v1`) and every request body received.
+pub async fn start_scripted_llm(
+    responses: Vec<serde_json::Value>,
+) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    use serde_json::{Value, json};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake LLM listener");
+    let addr = listener.local_addr().expect("fake LLM address");
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let recorded = requests.clone();
+    let handler = move |axum::Json(body): axum::Json<Value>| {
+        let recorded = recorded.clone();
+        let responses = responses.clone();
+        async move {
+            // Evidence ids come from the database, so a script cannot know them: `{E}` in the
+            // content becomes the id of the newest "Evidence E-<id>" in the request.
+            let newest_evidence = body.to_string().rfind("Evidence E-").map(|at| {
+                let text = body.to_string();
+                text[at + "Evidence E-".len()..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            });
+            let index = {
+                let mut seen = recorded.lock().expect("requests lock");
+                seen.push(body);
+                seen.len() - 1
+            };
+            let scripted = &responses[index.min(responses.len() - 1)];
+            let tool_calls: Vec<Value> = scripted["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, call)| {
+                    json!({
+                        "index": i,
+                        "id": call["id"],
+                        "type": "function",
+                        "function": { "name": call["name"], "arguments": call["arguments"] },
+                    })
+                })
+                .collect();
+            let first = json!({ "choices": [{ "index": 0, "delta": {
+                "role": "assistant",
+                "content": scripted["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .replace("{E}", newest_evidence.as_deref().unwrap_or("0")),
+                "tool_calls": tool_calls,
+            }}]});
+            let finish =
+                json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+            let usage = json!({ "choices": [], "usage": {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "prompt_tokens_details": { "cached_tokens": 5 },
+            }});
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                format!("data: {first}\n\ndata: {finish}\n\ndata: {usage}\n\ndata: [DONE]\n\n"),
+            )
+        }
+    };
+    let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(handler));
+    tokio::spawn(axum::serve(listener, router).into_future());
+    (format!("http://{addr}/v1"), requests)
 }
