@@ -67,6 +67,13 @@ fn idp_key_pem() -> &'static str {
 }
 
 async fn setup(groups_for_admin: &[&str]) -> (AppState, Arc<Mutex<Idp>>) {
+    setup_with_secure(groups_for_admin, false).await
+}
+
+async fn setup_with_secure(
+    groups_for_admin: &[&str],
+    cookie_secure: bool,
+) -> (AppState, Arc<Mutex<Idp>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake idp");
@@ -138,6 +145,7 @@ async fn setup(groups_for_admin: &[&str]) -> (AppState, Arc<Mutex<Idp>>) {
     let state = state_with(
         |config| {
             config.oidc = Some(oidc_config);
+            config.cookie_secure = cookie_secure;
             config.role_mapping = RoleMapping {
                 admin_groups: groups_for_admin
                     .iter()
@@ -506,4 +514,37 @@ async fn idp_error_param_is_rejected() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let cookies = set_cookies(&response);
     assert!(!has_cookie(&cookies, "as_session"));
+}
+
+#[tokio::test]
+async fn session_cookie_flags() {
+    for cookie_secure in [false, true] {
+        let (state, idp) = setup_with_secure(&["ops-admins"], cookie_secure).await;
+        let app = app(state);
+
+        let (login_cookie, params) = start_login(&app).await;
+        arm(&idp, &params, |_| {}).await;
+
+        let response = callback_with_state(&app, &login_cookie, &params).await;
+        assert!(response.status().is_redirection());
+
+        let cookies = set_cookies(&response);
+        let header = cookies
+            .iter()
+            .find(|cookie| cookie.starts_with("as_session="))
+            .expect("session cookie");
+
+        assert!(header.contains("HttpOnly"), "session cookie has HttpOnly");
+        assert!(
+            header.contains("SameSite=Lax"),
+            "session cookie has SameSite=Lax"
+        );
+        assert!(header.contains("Path=/"), "session cookie has Path=/");
+
+        let has_secure = header
+            .split(';')
+            .map(|part| part.trim())
+            .any(|attribute| attribute == "Secure");
+        assert_eq!(has_secure, cookie_secure, "session cookie Secure attribute");
+    }
 }

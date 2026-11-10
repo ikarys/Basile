@@ -137,3 +137,34 @@ async fn login_without_oidc_returns_404() {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn every_api_route_requires_a_session() {
+    let state = state().await;
+    // Every new /api route is added here.
+    let routes = [
+        ("/api/me", get("/api/me")),
+        ("/api/tools", get("/api/tools")),
+        ("/api/audit", get("/api/audit")),
+        ("/api/connections", get("/api/connections")),
+        ("/api/usage", get("/api/usage")),
+        (
+            "/api/connections/llm-test",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/connections/llm-test")
+                .body(axum::body::Body::empty())
+                .expect("build request"),
+        ),
+    ];
+
+    for (path, req) in routes {
+        let response = request(state.clone(), req).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(
+            body_json(response).await,
+            serde_json::json!({"error": "unauthenticated"}),
+            "{path}"
+        );
+    }
+}
