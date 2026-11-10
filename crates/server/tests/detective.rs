@@ -1084,29 +1084,45 @@ async fn alias(fx: &Fx, entity: &str, source: &str, selector: &str) {
     .expect("alias");
 }
 
-/// Like `open`, but freezes the environment map of the fixture's source into the case.
-async fn open_with_map(fx: &Fx) -> Uuid {
-    let connectors = std::slice::from_ref(&fx.source);
-    let toolset = detective::snapshot_toolset(&fx.state, fx.team, connectors)
-        .await
-        .expect("snapshot");
-    let map = detective::map_for(&fx.state, connectors)
-        .await
-        .expect("map");
-    let mut conn = fx.state.pool.acquire().await.expect("connection");
-    let (_, run) = cases::create(
-        &mut conn,
-        fx.team,
-        "why is checkout slow?",
-        connectors,
-        fx.user,
-        serde_json::to_value(&toolset).expect("toolset json"),
-        serde_json::to_value(Budget::DEFAULT).expect("budget json"),
-        &map,
+/// POST `body` to `path` as an operator of the fixture's team; returns the JSON answer.
+async fn post_as_operator(fx: &Fx, path: &str, body: Value) -> Value {
+    let access = alert_sleuth_domain::Access {
+        platform_admin: false,
+        memberships: vec![alert_sleuth_domain::Membership {
+            team_id: fx.team,
+            role: alert_sleuth_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("build request");
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    body_json(response).await
+}
+
+/// The latest run of a case. The HTTP route also queues its job; it is removed because the
+/// queue is global and the worker test would otherwise claim it.
+async fn run_of_case(fx: &Fx, case: &str) -> Uuid {
+    let run: Uuid = sqlx::query_scalar(
+        "SELECT id FROM run WHERE case_id = $1::uuid ORDER BY created_at DESC LIMIT 1",
     )
+    .bind(case)
+    .fetch_one(&fx.state.pool)
     .await
-    .expect("create case");
-    run.id.0
+    .expect("run of case");
+    sqlx::query("DELETE FROM job WHERE payload->>'run_id' = $1")
+        .bind(run.to_string())
+        .execute(&fx.state.pool)
+        .await
+        .expect("drop queued job");
+    run
 }
 
 #[tokio::test]
@@ -1128,7 +1144,9 @@ async fn turn_message_carries_the_map_of_enabled_sources_only() {
     )
     .await;
 
-    let run_id = open_with_map(&fx).await;
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
+    let opened = post_as_operator(&fx, "/api/cases", body).await;
+    let run_id = run_of_case(&fx, opened["id"].as_str().expect("case id")).await;
     run::execute(&fx.state, run_id).await.expect("run");
 
     let sent = requests(&fx);
@@ -1153,8 +1171,13 @@ async fn follow_up_keeps_the_first_turns_map() {
         &format!("app=web-{marker}"),
     )
     .await;
-    let first = open_with_map(&fx).await;
-    run::execute(&fx.state, first).await.expect("turn one");
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
+    let opened = post_as_operator(&fx, "/api/cases", body).await;
+    let case = opened["id"].as_str().expect("case id").to_string();
+    run::execute(&fx.state, run_of_case(&fx, &case).await)
+        .await
+        .expect("turn one");
+
     alias(
         &fx,
         &format!("late-{marker}"),
@@ -1162,15 +1185,28 @@ async fn follow_up_keeps_the_first_turns_map() {
         &format!("app=late-{marker}"),
     )
     .await;
-    let second = follow_up(&fx, first).await;
+    let body = json!({ "question": "and then?", "connectors": [fx.source] });
+    let next = post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
+    let second: Uuid = next["run_id"]
+        .as_str()
+        .and_then(|r| r.parse().ok())
+        .expect("run id");
     run::execute(&fx.state, second).await.expect("turn two");
 
     let sent = requests(&fx);
     assert_eq!(sent[1]["messages"][1], sent[0]["messages"][1]);
+    let first = sent[0]["messages"][1]["content"].as_str().expect("text");
+    assert!(first.contains(&format!("app=web-{marker}")));
+    assert!(!first.contains("late-"));
+    let last = sent[1]["messages"]
+        .as_array()
+        .expect("messages")
+        .last()
+        .expect("last");
     assert!(
-        !sent[1]["messages"][1]["content"]
+        last["content"]
             .as_str()
             .expect("text")
-            .contains("late-")
+            .contains(&format!("app=late-{marker}"))
     );
 }
