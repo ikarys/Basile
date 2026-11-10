@@ -372,6 +372,9 @@ export const en = {
       `${new Intl.NumberFormat("en").format(hours)} h ago`,
     yesterday: "yesterday",
   },
+  rail: {
+    close: "Close panel",
+  },
 };
 
 export type Messages = typeof en;

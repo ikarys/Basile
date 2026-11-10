@@ -380,4 +380,7 @@ export const fr: Messages = {
       `il y a ${new Intl.NumberFormat("fr").format(hours)} h`,
     yesterday: "hier",
   },
+  rail: {
+    close: "Fermer le panneau",
+  },
 };
