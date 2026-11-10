@@ -1,4 +1,4 @@
-//! HTTP API over cases: open, read, stream and cancel.
+//! HTTP API over cases: open, follow up, read, stream and cancel.
 //!
 //! Every handler loads the object first and then asks `policy::can` about the object's own team,
 //! never about a team named by the caller, so another team's id cannot be read or acted on
@@ -12,10 +12,10 @@ use std::time::Duration;
 use alert_sleuth_domain::policy::{self, Action, Scope};
 use alert_sleuth_domain::run::{Budget, RunStatus};
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::cases::{self, Case, CaseSummary, Evidence, Run, Step};
+use alert_sleuth_store::cases::{self, AddRun, Case, CaseSummary, Evidence, Run, Step};
 use alert_sleuth_store::{PgConnection, jobs, teams};
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/cases", get(list).post(open))
         .route("/api/cases/{id}", get(detail))
+        .route("/api/cases/{id}/runs", post(follow_up))
         .route("/api/cases/{id}/events", get(events))
         .route("/api/cases/{id}/cancel", post(cancel))
         .route("/api/teams/{team_id}/connectors", get(connectors))
@@ -52,6 +53,13 @@ pub fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 struct OpenBody {
     team_id: Uuid,
+    question: String,
+    #[serde(default)]
+    connectors: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct FollowUpBody {
     question: String,
     #[serde(default)]
     connectors: Vec<String>,
@@ -163,6 +171,72 @@ async fn open(
     Ok(Json(json!({ "id": case.id.0 })))
 }
 
+/// Add a turn to a case. Authorization is on the loaded case's own team, never one named by the
+/// client; everything is validated before the transaction, where the case row lock and the
+/// latest-run check make a double submit a 409. The question text is never audited or logged.
+async fn follow_up(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<FollowUpBody>,
+) -> ApiResult<Json<Value>> {
+    let case = {
+        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        authorized_case(&state, &user, &mut conn, id, Action::RunTool).await?
+    };
+    let question = body.question.trim();
+    if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
+        return Err(ApiError::BadRequest("invalid_input"));
+    }
+    if state.llm.is_none() {
+        return Err(ApiError::BadRequest("llm_not_configured"));
+    }
+    let team_id = case.team_id.0;
+    let available = available_connectors(&state, team_id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
+    let toolset = snapshot_toolset(&state, team_id, &connectors)
+        .await
+        .map_err(ApiError::Internal)?;
+
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let run = match cases::add_run(
+        &mut tx,
+        id,
+        question,
+        &connectors,
+        serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
+        serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+    )
+    .await?
+    {
+        AddRun::Added(run) => run,
+        AddRun::Busy => return Err(ApiError::Conflict("run_in_progress")),
+    };
+    jobs::enqueue(
+        &mut tx,
+        worker::KIND,
+        json!({ "run_id": run.id.0 }),
+        &user.principal.subject,
+    )
+    .await?;
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: AuditAction::CaseFollowUp,
+            target: &id.to_string(),
+            outcome: Outcome::Ok,
+            details: json!({ "run_id": run.id.0 }),
+        },
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(Json(json!({ "run_id": run.id.0 })))
+}
+
 /// Cases of every team the user may view; the filter is `policy::can` per team.
 async fn list(
     State(state): State<AppState>,
@@ -217,7 +291,8 @@ async fn authorized_case(
 /// if a payload one day carries it.
 fn visible_keys(kind: &str) -> &'static [&'static str] {
     match kind {
-        "question" | "notice" => &["text"],
+        "question" => &["text", "connectors"],
+        "notice" => &["text"],
         "assistant" => &["content", "tool_calls"],
         "conclusion" => &["text", "unsupported"],
         "tool_result" => &["call_id", "name", "evidence_id", "raw_chars", "truncated"],
@@ -246,6 +321,7 @@ fn step_view(step: &Step) -> Value {
 #[derive(Serialize)]
 struct EvidenceView {
     id: i64,
+    run_id: Uuid,
     source: String,
     tool: String,
     arguments: Value,
@@ -264,6 +340,7 @@ impl TryFrom<&Evidence> for EvidenceView {
                 .id
                 .0
                 .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("evidence row without id")))?,
+            run_id: e.run_id.0,
             source: e.source.to_string(),
             tool: e.tool.to_string(),
             arguments: e.arguments.0.clone(),
@@ -275,14 +352,22 @@ impl TryFrom<&Evidence> for EvidenceView {
     }
 }
 
-fn run_view(run: &Run) -> Value {
-    json!({
+async fn run_view(conn: &mut PgConnection, run: &Run) -> ApiResult<Value> {
+    let steps: Vec<Value> = cases::steps_after(conn, run.id.0, -1)
+        .await?
+        .iter()
+        .map(step_view)
+        .collect();
+    Ok(json!({
+        "id": run.id.0,
         "status": &*run.status,
         "used": run.used.0,
         "budget": run.budget.0,
         "conclusion": run.conclusion.as_ref().map(|c| &c.0),
         "unsupported_citations": run.unsupported_citations.as_ref().map(|u| &u.0),
-    })
+        "created_at": run.created_at.0,
+        "steps": steps,
+    }))
 }
 
 async fn detail(
@@ -292,14 +377,10 @@ async fn detail(
 ) -> ApiResult<Json<Value>> {
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     let case = authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
-    let run = cases::run_for_case(&mut conn, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    let steps: Vec<Value> = cases::steps_after(&mut conn, run.id.0, -1)
-        .await?
-        .iter()
-        .map(step_view)
-        .collect();
+    let mut runs = Vec::new();
+    for run in cases::runs_for_case(&mut conn, id).await? {
+        runs.push(run_view(&mut conn, &run).await?);
+    }
     let evidence = cases::evidence_for_case(&mut conn, id)
         .await?
         .iter()
@@ -313,8 +394,7 @@ async fn detail(
             "status": &*case.status,
             "created_at": case.created_at.0,
         },
-        "run": run_view(&run),
-        "steps": steps,
+        "runs": runs,
         "evidence": evidence,
     })))
 }
@@ -384,18 +464,29 @@ async fn next_event(mut tail: Tail) -> Option<(Result<Event, Infallible>, Tail)>
     }
 }
 
-/// Server-sent step stream. The event id is the step `seq`, so `Last-Event-ID` resumes.
+#[derive(Deserialize)]
+struct EventsQuery {
+    run: Option<Uuid>,
+}
+
+/// Server-sent step stream of one run: `?run=` must belong to the case (stream confusion), else
+/// the latest. The event id is the step `seq`, so `Last-Event-ID` resumes.
 async fn events(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    Query(query): Query<EventsQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
-    let run = cases::run_for_case(&mut conn, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let run = match query.run {
+        Some(run_id) => cases::get_run(&mut conn, run_id)
+            .await?
+            .filter(|run| run.case_id.0 == id),
+        None => cases::run_for_case(&mut conn, id).await?,
+    }
+    .ok_or(ApiError::NotFound)?;
     drop(conn);
     let last = headers
         .get("last-event-id")
