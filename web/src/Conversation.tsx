@@ -21,6 +21,11 @@ import { RailSection, SideRail } from "./SideRail";
 
 const MAX_CHARS = 4000;
 const TERMINAL = ["succeeded", "failed", "cancelled", "budget_exhausted"];
+
+// Below Tailwind's lg breakpoint the panel overlays the composer, so it must not open by itself.
+function initialTab(id: string | null): string | null {
+  return id === null && window.matchMedia("(min-width: 64rem)").matches ? "connectors" : null;
+}
 const STATUS_TONE: Record<string, string> = {
   queued: "border-rule text-drift",
   running: "border-signal/60 text-signal",
@@ -114,6 +119,9 @@ function Turn({
     steps.filter((s) => RESULT_KINDS.includes(s.kind) && s.call_id !== undefined).map((s) => [s.call_id, s]),
   );
   const pending = calls.filter((call) => !results.has(call.id));
+  // `used.seconds` is the budget clock, read before each model call, so it misses the final answer.
+  const lastStep = steps.length > 0 ? steps[steps.length - 1].created_at : run.created_at;
+  const seconds = Math.max(0, Math.round((Date.parse(lastStep) - Date.parse(run.created_at)) / 1000));
   const sourceNumber = (id: number) => {
     const index = evidence.findIndex((e) => e.id === id);
     return index < 0 ? undefined : index + 1;
@@ -154,7 +162,7 @@ function Turn({
           <summary className="cursor-pointer text-[13px] text-drift">
             {c.turnSummary(
               c.toolCalls(calls.length),
-              formatNumber(run.used.seconds),
+              formatNumber(seconds),
               formatNumber(run.used.tokens, { notation: "compact", maximumFractionDigits: 1 }),
             )}
           </summary>
@@ -401,7 +409,7 @@ export default function Conversation({
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<string | null>(id === null ? "connectors" : null);
+  const [tab, setTab] = useState<string | null>(initialTab(id));
   const [focusSource, setFocusSource] = useState<number | null>(null);
   // Only the newest fetch may land; a slow older one must not undo the `end` refetch.
   const latest = useRef(0);
@@ -444,7 +452,7 @@ export default function Conversation({
     setError(null);
     setSelected([]);
     setRemoved([]);
-    setTab(id === null ? "connectors" : null);
+    setTab(initialTab(id));
     void refresh().then((first) => {
       const last = first?.runs[first.runs.length - 1];
       setSelected(last ? (questionStep(last.steps)?.connectors ?? []) : []);
