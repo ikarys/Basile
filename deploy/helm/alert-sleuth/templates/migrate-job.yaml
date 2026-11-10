@@ -1,0 +1,59 @@
+# Migrations run before the app so the schema is ready on first start.
+{{- if .Values.migrations.enabled }}
+# Argo CD maps Helm hooks to PreSync, so this works in GitOps too.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "alert-sleuth.migrateJobName" . }}
+  labels:
+    {{- include "alert-sleuth.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  template:
+    metadata:
+      labels:
+        {{- include "alert-sleuth.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      # The migration job only needs the database secret, not cluster API access.
+      automountServiceAccountToken: false
+      serviceAccountName: {{ include "alert-sleuth.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /app/rango
+            - migrate
+            - -d
+            - $(DATABASE_URL)
+            - -m
+            - /app/migrations
+          envFrom:
+            - secretRef:
+                # Required so a missing secret fails fast.
+                name: {{ include "alert-sleuth.existingSecret" . }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      restartPolicy: Never
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+{{- end }}

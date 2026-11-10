@@ -1,113 +1,11 @@
-use alert_sleuth_connectors::llm::{Llm, LlmConfig};
-use alert_sleuth_connectors::mcp::McpServer;
-use alert_sleuth_domain::RoleMapping;
-use alert_sleuth_server::config::Config;
-use alert_sleuth_server::tools::Registry;
-use alert_sleuth_server::{AppState, app};
-use alert_sleuth_store::{sessions, users};
-use axum::http::{Request, StatusCode};
+mod common;
+
+use alert_sleuth_connectors::llm::LlmConfig;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use http_body_util::BodyExt;
+use common::*;
 use serde_json::Value;
-use std::sync::Arc;
-use tower::ServiceExt;
-
-async fn state(llm: Option<LlmConfig>, mcp: Vec<McpServer>) -> AppState {
-    let database_url = std::env::var("TEST_DATABASE_URL")
-        .expect("TEST_DATABASE_URL must point to a migrated database (just test)");
-    let pool = alert_sleuth_store::connect(&database_url)
-        .await
-        .expect("connect to test database");
-
-    let config = Config {
-        database_url,
-        bind_addr: "127.0.0.1:0".to_string(),
-        public_url: "http://localhost".to_string(),
-        session_ttl: chrono::Duration::hours(1),
-        cookie_secure: false,
-        oidc: None,
-        role_mapping: RoleMapping::default(),
-        tools_file: None,
-        web_dir: None,
-        llm: llm.clone(),
-        mcp_file: None,
-    };
-
-    AppState {
-        pool,
-        config: Arc::new(config),
-        oidc: None,
-        tools: Arc::new(Registry::new(Vec::new()).expect("empty registry")),
-        llm: llm.map(|llm_config| Arc::new(Llm::new(llm_config))),
-        mcp: Arc::new(mcp),
-    }
-}
-
-async fn login(state: &AppState, roles: &[&str]) -> (String, String, String) {
-    let subject = format!("test-{}", uuid::Uuid::new_v4());
-    let mut conn = state.pool.acquire().await.expect("acquire connection");
-
-    let user = users::upsert_on_login(
-        &mut conn,
-        &subject,
-        Some(&format!("{subject}@example.com")),
-        "Test User",
-    )
-    .await
-    .expect("upsert user");
-
-    let role_strings: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
-
-    let (token, session) = sessions::create(
-        &mut conn,
-        user.id.0,
-        &role_strings,
-        chrono::Duration::hours(1),
-    )
-    .await
-    .expect("create session");
-
-    (
-        subject,
-        format!("as_session={token}"),
-        session.csrf_token.to_string(),
-    )
-}
-
-async fn request(
-    state: &AppState,
-    method: &str,
-    path: &str,
-    cookie: &str,
-    csrf: Option<&str>,
-) -> axum::response::Response {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(axum::http::header::COOKIE, cookie);
-
-    if let Some(csrf) = csrf {
-        builder = builder.header(
-            axum::http::header::HeaderName::from_static("x-csrf-token"),
-            csrf,
-        );
-    }
-
-    let request = builder
-        .body(axum::body::Body::empty())
-        .expect("build request");
-
-    app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("serve request")
-}
-
-async fn body_text(response: axum::response::Response) -> String {
-    let collected = response.into_body().collect().await.expect("collect body");
-    String::from_utf8(collected.to_bytes().to_vec()).expect("body is utf8")
-}
 
 async fn start_fake_llm() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -178,13 +76,21 @@ async fn chat_handler() -> axum::response::Response {
 
 #[tokio::test]
 async fn connections_requires_admin() {
-    let state = state(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["operator"]).await;
+    let state = state_with_llm_mcp(None, Vec::new()).await;
+    let (_, cookie, csrf) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
 
-    let response = request(&state, "GET", "/api/connections", &cookie, Some(&csrf)).await;
+    let response = request(
+        state.clone(),
+        get_with_cookie_and_csrf("/api/connections", &cookie, &csrf),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    let response = request(&state, "GET", "/api/usage", &cookie, Some(&csrf)).await;
+    let response = request(
+        state,
+        get_with_cookie_and_csrf("/api/usage", &cookie, &csrf),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
@@ -204,13 +110,17 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
     )
     .expect("parse MCP servers");
 
-    let state = state(llm, mcp).await;
-    let (_, cookie, csrf) = login(&state, &["admin"]).await;
+    let state = state_with_llm_mcp(llm, mcp).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
-    let response = request(&state, "GET", "/api/connections", &cookie, Some(&csrf)).await;
+    let response = request(
+        state.clone(),
+        get_with_cookie_and_csrf("/api/connections", &cookie, &csrf),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: Value = serde_json::from_str(&body_text(response).await).expect("JSON body");
+    let value = body_json(response).await;
 
     assert_eq!(value["llm"]["ok"], true);
     assert_eq!(value["llm"]["model_listed"], true);
@@ -224,13 +134,17 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
 
 #[tokio::test]
 async fn connections_without_llm_reports_null() {
-    let state = state(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["admin"]).await;
+    let state = state_with_llm_mcp(None, Vec::new()).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
-    let response = request(&state, "GET", "/api/connections", &cookie, Some(&csrf)).await;
+    let response = request(
+        state,
+        get_with_cookie_and_csrf("/api/connections", &cookie, &csrf),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: Value = serde_json::from_str(&body_text(response).await).expect("JSON body");
+    let value = body_json(response).await;
 
     assert!(value["llm"].is_null());
     assert!(value["mcp"].as_array().is_some_and(|mcp| mcp.is_empty()));
@@ -238,10 +152,14 @@ async fn connections_without_llm_reports_null() {
 
 #[tokio::test]
 async fn llm_test_requires_csrf() {
-    let state = state(None, Vec::new()).await;
-    let (_, cookie, _) = login(&state, &["admin"]).await;
+    let state = state_with_llm_mcp(None, Vec::new()).await;
+    let (_, cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
-    let response = request(&state, "POST", "/api/connections/llm-test", &cookie, None).await;
+    let response = request(
+        state,
+        post_with_cookie("/api/connections/llm-test", &cookie, None),
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
@@ -256,21 +174,18 @@ async fn llm_test_records_usage_and_audit() {
         max_tokens: 64,
     });
 
-    let state = state(llm, Vec::new()).await;
-    let (subject, cookie, csrf) = login(&state, &["admin"]).await;
+    let state = state_with_llm_mcp(llm, Vec::new()).await;
+    let (subject, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
     let response = request(
-        &state,
-        "POST",
-        "/api/connections/llm-test",
-        &cookie,
-        Some(&csrf),
+        state.clone(),
+        post_with_cookie("/api/connections/llm-test", &cookie, Some(&csrf)),
     )
     .await;
 
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: Value = serde_json::from_str(&body_text(response).await).expect("JSON body");
+    let value = body_json(response).await;
     assert_eq!(value["ok"], true);
     assert_eq!(value["reply"]["status"], "ok");
     assert_eq!(value["prompt_tokens"], 11);
@@ -297,10 +212,14 @@ async fn llm_test_records_usage_and_audit() {
 
     assert_eq!(audit_count, 1);
 
-    let response = request(&state, "GET", "/api/usage", &cookie, Some(&csrf)).await;
+    let response = request(
+        state,
+        get_with_cookie_and_csrf("/api/usage", &cookie, &csrf),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: Value = serde_json::from_str(&body_text(response).await).expect("JSON body");
+    let value = body_json(response).await;
     let totals = value["totals"].as_array().expect("usage totals array");
 
     assert!(totals.iter().any(|total| {
@@ -310,15 +229,12 @@ async fn llm_test_records_usage_and_audit() {
 
 #[tokio::test]
 async fn llm_test_without_llm_is_bad_request() {
-    let state = state(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["admin"]).await;
+    let state = state_with_llm_mcp(None, Vec::new()).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
     let response = request(
-        &state,
-        "POST",
-        "/api/connections/llm-test",
-        &cookie,
-        Some(&csrf),
+        state,
+        post_with_cookie("/api/connections/llm-test", &cookie, Some(&csrf)),
     )
     .await;
 

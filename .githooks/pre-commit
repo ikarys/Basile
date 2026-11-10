@@ -1,0 +1,7 @@
+#!/bin/sh
+# Blocks commits that add a secret. Skipped with a warning when gitleaks is missing,
+# CI runs the same scan.
+if command -v gitleaks >/dev/null 2>&1; then
+  exec gitleaks git --pre-commit --staged --no-banner --redact --log-level warn .
+fi
+echo "warning: gitleaks not installed, secrets scan skipped (CI still runs it)" >&2

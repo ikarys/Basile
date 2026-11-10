@@ -1,0 +1,9 @@
+[advisories]
+ignore = [
+  # libsqlite3-sys: listed in Cargo.lock through sqlx-sqlite, never compiled
+  # (`cargo tree -i libsqlite3-sys --target all -e all` is empty). Postgres only.
+  "RUSTSEC-2026-0459",
+  # rsa (Marvin attack): timing leak on private-key operations. openidconnect
+  # only verifies ID token signatures with the IdP's public key; no fix released.
+  "RUSTSEC-2023-0071",
+]

@@ -24,13 +24,13 @@ Requirements given by the user:
 
 ## Security and operations (cross-cutting, from day 1)
 
-- **SSO**: OIDC authorization code + PKCE implemented in the app (`openidconnect` crate), any standards-compliant IdP (Keycloak, Okta, Entra ID, Google, Authentik, Dex...): no vendor-specific code, the groups claim name and the group-to-role mapping are configuration (`OIDC_GROUPS_CLAIM`, `ROLE_*_GROUPS`, `DEFAULT_ROLE`). The product is generic, for any company or SRE/ops team. Server-side sessions in Postgres, cookie `HttpOnly; Secure; SameSite=Lax`, CSRF token on POSTs. No route without login, except `/healthz` and `/metrics`.
+- **SSO**: OIDC authorization code + PKCE implemented in the app (`openidconnect` crate), any standards-compliant IdP (Keycloak, Okta, Entra ID, Google, Authentik, Dex...): no vendor-specific code, the groups claim name and the group-to-role mapping are configuration (`OIDC_GROUPS_CLAIM`, `ROLE_*_GROUPS`, `DEFAULT_ROLE`). The product is generic, for any company or SRE/ops team. Server-side sessions in Postgres, cookie `HttpOnly; Secure; SameSite=Lax`, CSRF token on POSTs. No route without login, except `/healthz` and `/readyz`.
   - Dev: a `dev-auth` mode with a fixed user, compiled only behind a Cargo feature that is absent from the release image.
-- **Authorization**: roles mapped from IdP groups (`viewer`, `operator`, `admin`). A pure `policy::can(user, action, resource)` function, unit-tested, called by a single Axum extractor. No checks scattered through handlers.
+- **Authorization**: roles mapped from IdP groups (`viewer`, `operator`, `admin`). A pure `policy::can(user, action, resource)` function, unit-tested, Each handler calls `CurrentUser::require(action)`, which only asks the policy; no other rule exists.
 - **Audit**: an append-only `audit_events` table (actor, time, action, target, outcome, details), written in the **same transaction** as the action. The app's DB role has no `UPDATE`/`DELETE` on that table. Each event is also emitted as a JSON log line for the SIEM. An admin page lists and filters events.
 - **Quotas (later)**: from day 1, a `usage` ledger (user, tool, tokens, from the `usage` field of LLM responses), and the user's identity sent in the OpenAI `user` field for attribution on the gateway side. Enforcement (a check before a job starts) only once someone actually needs it.
 - **Read-only infra by credentials**: each source has its own read-only account. The only write is the Jira comment, done with a separate account that may only comment, dry-run by default, with a preview and an explicit confirmation (audited).
-- **Ops**: structured JSON logs (`tracing`), Prometheus `/metrics`, `/healthz` + `/readyz`. Secrets via K8s Secrets / External Secrets, never in a ConfigMap. Non-root distroless image. A simple Helm chart (Deployment, Service, Ingress, NetworkPolicy, CronJobs).
+- **Ops**: structured JSON logs (`tracing`), `/healthz` + `/readyz`. Secrets via K8s Secrets / External Secrets, never in a ConfigMap. Non-root distroless image. A simple Helm chart (Deployment, Service, Ingress, NetworkPolicy, CronJobs).
 
 ## Architecture
 
