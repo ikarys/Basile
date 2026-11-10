@@ -32,6 +32,25 @@ async fn upsert_on_login_is_idempotent() {
 }
 
 #[tokio::test]
+async fn login_keeps_locale() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let subject = format!("user-{}", Uuid::new_v4());
+
+    let user = users::upsert_on_login(&mut conn, &subject, None, "Locale")
+        .await
+        .unwrap();
+    users::set_locale(&mut conn, user.id.0, Some("fr"))
+        .await
+        .unwrap();
+    let again = users::upsert_on_login(&mut conn, &subject, None, "Locale")
+        .await
+        .unwrap();
+
+    assert_eq!(again.locale.map(|l| l.to_string()), Some("fr".to_string()));
+}
+
+#[tokio::test]
 async fn session_lifecycle() {
     let pool = pool().await;
     let mut conn = pool.acquire().await.unwrap();

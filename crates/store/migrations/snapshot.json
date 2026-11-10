@@ -1,6 +1,6 @@
 {
   "tables": {
-    "audit_event": {
+    "usage_record": {
       "columns": [
         {
           "name": "id",
@@ -33,17 +33,7 @@
           "references": null
         },
         {
-          "name": "actor_name",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "action",
+          "name": "tool",
           "col_type": "varchar(100)",
           "nullable": false,
           "primary_key": false,
@@ -53,7 +43,7 @@
           "references": null
         },
         {
-          "name": "target",
+          "name": "model",
           "col_type": "text",
           "nullable": false,
           "primary_key": false,
@@ -63,8 +53,8 @@
           "references": null
         },
         {
-          "name": "outcome",
-          "col_type": "varchar(20)",
+          "name": "prompt_tokens",
+          "col_type": "bigint",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -73,8 +63,8 @@
           "references": null
         },
         {
-          "name": "details",
-          "col_type": "jsonb",
+          "name": "completion_tokens",
+          "col_type": "bigint",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -220,71 +210,6 @@
       ],
       "constraints": []
     },
-    "app_user": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "subject",
-          "col_type": "varchar(255)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "email",
-          "col_type": "text",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "name",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "last_login_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
     "session": {
       "columns": [
         {
@@ -364,7 +289,7 @@
       ],
       "constraints": []
     },
-    "usage_record": {
+    "audit_event": {
       "columns": [
         {
           "name": "id",
@@ -397,17 +322,7 @@
           "references": null
         },
         {
-          "name": "tool",
-          "col_type": "varchar(100)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "model",
+          "name": "actor_name",
           "col_type": "text",
           "nullable": false,
           "primary_key": false,
@@ -417,8 +332,8 @@
           "references": null
         },
         {
-          "name": "prompt_tokens",
-          "col_type": "bigint",
+          "name": "action",
+          "col_type": "varchar(100)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -427,9 +342,104 @@
           "references": null
         },
         {
-          "name": "completion_tokens",
-          "col_type": "bigint",
+          "name": "target",
+          "col_type": "text",
           "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "outcome",
+          "col_type": "varchar(20)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "details",
+          "col_type": "jsonb",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "app_user": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "subject",
+          "col_type": "varchar(255)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "email",
+          "col_type": "text",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "name",
+          "col_type": "text",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "last_login_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "locale",
+          "col_type": "varchar(35)",
+          "nullable": true,
           "primary_key": false,
           "unique": false,
           "default": null,

@@ -182,3 +182,43 @@ async fn forbidden_body_is_a_code() {
         serde_json::json!({"error": "forbidden"})
     );
 }
+
+#[tokio::test]
+async fn locale_round_trip() {
+    let state = state().await;
+    let (_, cookie, csrf) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let path = "/api/me/locale";
+
+    let response = request(
+        state.clone(),
+        put_json(path, &cookie, Some(&csrf), r#"{"locale":"fr"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let response = request(state.clone(), get_with_cookie("/api/me", &cookie)).await;
+    assert_eq!(body_json(response).await["locale"], "fr");
+
+    let response = request(
+        state.clone(),
+        put_json(path, &cookie, Some(&csrf), r#"{"locale":"xx"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(response).await,
+        serde_json::json!({"error": "invalid_locale"})
+    );
+
+    let response = request(
+        state.clone(),
+        put_json(path, &cookie, Some(&csrf), r#"{"locale":null}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = request(state.clone(), get_with_cookie("/api/me", &cookie)).await;
+    assert_eq!(body_json(response).await["locale"], serde_json::Value::Null);
+
+    let response = request(state, put_json(path, &cookie, None, r#"{"locale":"fr"}"#)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
