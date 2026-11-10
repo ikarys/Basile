@@ -11,7 +11,7 @@ use serde_json::json;
 /// it and nothing server-side leaks: `unauthenticated`, `forbidden`, `internal`,
 /// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`,
 /// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
-/// `password_too_long`, `invalid_input`, `already_exists`, `not_found`.
+/// `password_too_long`, `invalid_input`, `already_exists`, `not_found`, `exceeds_ceiling`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,

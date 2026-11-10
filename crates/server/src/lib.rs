@@ -9,6 +9,7 @@ mod connections;
 pub mod error;
 pub mod local_auth;
 pub mod oidc;
+pub mod tool_toggles;
 pub mod tools;
 
 use alert_sleuth_domain::policy::{Action, Scope};
@@ -61,7 +62,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/connections", get(connections::status))
         .route("/api/connections/llm-test", post(connections::llm_test))
         .route("/api/usage", get(connections::usage))
-        .merge(admin::routes());
+        .merge(admin::routes())
+        .merge(tool_toggles::routes());
 
     if let Some(dir) = web_dir {
         let dir = std::path::PathBuf::from(dir);
