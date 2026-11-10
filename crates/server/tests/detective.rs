@@ -1186,11 +1186,8 @@ async fn follow_up_keeps_the_first_turns_map() {
     )
     .await;
     let body = json!({ "question": "and then?", "connectors": [fx.source] });
-    let next = post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
-    let second: Uuid = next["run_id"]
-        .as_str()
-        .and_then(|r| r.parse().ok())
-        .expect("run id");
+    post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
+    let second = run_of_case(&fx, &case).await;
     run::execute(&fx.state, second).await.expect("turn two");
 
     let sent = requests(&fx);
