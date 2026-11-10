@@ -1,7 +1,8 @@
+use alert_sleuth_domain::run::RunStatus;
 use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
 use alert_sleuth_store::{
-    PgPool, audit, connect, jobs, local_accounts, sessions, teams, tool_policy, users,
+    PgPool, audit, cases, connect, jobs, local_accounts, sessions, teams, tool_policy, users,
 };
 use chrono::Duration;
 use rango::prelude::*;
@@ -218,7 +219,7 @@ async fn jobs_lifecycle() {
 
     let mut claimed = None;
     loop {
-        match jobs::claim(&mut conn, "worker").await.unwrap() {
+        match jobs::claim(&mut conn, "worker", &kind).await.unwrap() {
             Some(j) if j.id.0 == our_id => {
                 claimed = Some(j);
                 break;
@@ -235,19 +236,15 @@ async fn jobs_lifecycle() {
     let done = jobs::get(&mut conn, claimed.id.0).await.unwrap().unwrap();
     assert_eq!(&*done.status, jobs::DONE);
 
-    let second = jobs::enqueue(
-        &mut conn,
-        &format!("kind-{}", Uuid::new_v4()),
-        json!({}),
-        "creator",
-    )
-    .await
-    .unwrap();
+    let kind = format!("kind-{}", Uuid::new_v4());
+    let second = jobs::enqueue(&mut conn, &kind, json!({}), "creator")
+        .await
+        .unwrap();
     let second_id = second.id.0;
 
     let mut claimed_second = None;
     loop {
-        match jobs::claim(&mut conn, "worker").await.unwrap() {
+        match jobs::claim(&mut conn, "worker", &kind).await.unwrap() {
             Some(j) if j.id.0 == second_id => {
                 claimed_second = Some(j);
                 break;
@@ -291,11 +288,11 @@ async fn claim_skips_locked_jobs() {
     // Two workers claim inside open transactions: they must never get the same job.
     let mut tx1 = pool.begin().await.unwrap();
     let mut tx2 = pool.begin().await.unwrap();
-    let a = jobs::claim(&mut tx1, "w1")
+    let a = jobs::claim(&mut tx1, "w1", &kind)
         .await
         .unwrap()
         .expect("w1 claims a job");
-    let b = jobs::claim(&mut tx2, "w2")
+    let b = jobs::claim(&mut tx2, "w2", &kind)
         .await
         .unwrap()
         .expect("w2 claims a job");
@@ -694,5 +691,235 @@ async fn purge_failures_drops_only_rows_before_the_cutoff() {
             .await
             .unwrap(),
         1
+    );
+}
+
+async fn fresh_case(
+    conn: &mut alert_sleuth_store::PgConnection,
+) -> (Uuid, Uuid, cases::Case, cases::Run) {
+    let team = teams::create(conn, &format!("team-{}", Uuid::new_v4()))
+        .await
+        .unwrap();
+    let user = users::upsert_on_login(conn, &format!("user-{}", Uuid::new_v4()), None, "Asker")
+        .await
+        .unwrap();
+    let (case, run) = cases::create(
+        conn,
+        team.id.0,
+        "why is checkout slow?",
+        user.id.0,
+        json!([]),
+        json!({"max_steps": 30}),
+    )
+    .await
+    .unwrap();
+    (team.id.0, user.id.0, case, run)
+}
+
+fn new_evidence(case_id: Uuid, run_id: Uuid, admission: &str) -> cases::NewEvidence {
+    cases::NewEvidence {
+        case_id,
+        run_id,
+        source: "logs".into(),
+        tool: "query".into(),
+        arguments: json!({"q": "error"}),
+        raw: "raw".into(),
+        raw_sha256: "0".repeat(64),
+        raw_chars: 3,
+        truncated: false,
+        compact: "raw".into(),
+        admission: admission.into(),
+    }
+}
+
+#[tokio::test]
+async fn case_create_writes_question_step() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (team, _, case, run) = fresh_case(&mut conn).await;
+
+    assert_eq!(case.team_id.0, team);
+    assert_eq!(&*run.status, "queued");
+    let steps = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].seq.0, 0);
+    assert_eq!(&*steps[0].kind, "question");
+    assert_eq!(steps[0].payload.0["text"], "why is checkout slow?");
+    assert_eq!(
+        cases::run_for_case(&mut conn, case.id.0)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .0,
+        run.id.0
+    );
+    let listed = cases::list_for_teams(&mut conn, &[team], 10).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].run_status.as_deref(), Some("queued"));
+}
+
+#[tokio::test]
+async fn append_step_numbers_sequentially() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, _, run) = fresh_case(&mut conn).await;
+
+    let a = cases::append_step(&mut conn, run.id.0, "assistant", json!({}))
+        .await
+        .unwrap();
+    let b = cases::append_step(&mut conn, run.id.0, "tool_result", json!({}))
+        .await
+        .unwrap();
+    assert_eq!((a, b), (1, 2));
+}
+
+#[tokio::test]
+async fn steps_after_resumes_from_seq() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, _, run) = fresh_case(&mut conn).await;
+    for _ in 0..3 {
+        cases::append_step(&mut conn, run.id.0, "assistant", json!({}))
+            .await
+            .unwrap();
+    }
+
+    let steps = cases::steps_after(&mut conn, run.id.0, 1).await.unwrap();
+    let seqs: Vec<i32> = steps.iter().map(|s| s.seq.0).collect();
+    assert_eq!(seqs, vec![2, 3]);
+}
+
+#[tokio::test]
+async fn admitted_ids_are_per_case() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case_a, run_a) = fresh_case(&mut conn).await;
+    let (_, _, case_b, run_b) = fresh_case(&mut conn).await;
+
+    let a = cases::add_evidence(&mut conn, new_evidence(case_a.id.0, run_a.id.0, "admitted"))
+        .await
+        .unwrap();
+    let held = cases::add_evidence(&mut conn, new_evidence(case_a.id.0, run_a.id.0, "held"))
+        .await
+        .unwrap();
+    let b = cases::add_evidence(&mut conn, new_evidence(case_b.id.0, run_b.id.0, "admitted"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        cases::admitted_ids(&mut conn, case_a.id.0).await.unwrap(),
+        vec![a]
+    );
+    assert_eq!(
+        cases::admitted_ids(&mut conn, case_b.id.0).await.unwrap(),
+        vec![b]
+    );
+    assert_eq!(
+        cases::evidence_for_case(&mut conn, case_a.id.0)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let fetched = cases::get_evidence(&mut conn, held).await.unwrap().unwrap();
+    assert_eq!(&*fetched.admission, "held");
+    assert_eq!(fetched.raw_chars.0, 3);
+}
+
+#[tokio::test]
+async fn claim_filters_by_kind() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let kind = format!("kind-{}", Uuid::new_v4());
+    let other = format!("kind-{}", Uuid::new_v4());
+    jobs::enqueue(&mut conn, &kind, json!({}), "test")
+        .await
+        .unwrap();
+
+    assert!(jobs::claim(&mut conn, "w", &other).await.unwrap().is_none());
+    assert!(jobs::claim(&mut conn, "w", &kind).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn heartbeat_fails_after_lease_lost() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let kind = format!("kind-{}", Uuid::new_v4());
+    jobs::enqueue(&mut conn, &kind, json!({}), "test")
+        .await
+        .unwrap();
+
+    let job = jobs::claim(&mut conn, "w1", &kind).await.unwrap().unwrap();
+    assert!(jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
+
+    jobs::requeue_stale(&mut conn, Duration::zero())
+        .await
+        .unwrap();
+    assert!(!jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
+    let again = jobs::claim(&mut conn, "w2", &kind).await.unwrap().unwrap();
+    assert_eq!(again.id.0, job.id.0);
+    assert!(!jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
+    assert!(jobs::heartbeat(&mut conn, job.id.0, "w2").await.unwrap());
+}
+
+#[tokio::test]
+async fn request_cancel_is_false_on_terminal_run() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, _, live) = fresh_case(&mut conn).await;
+    let (_, _, _, done) = fresh_case(&mut conn).await;
+
+    assert!(cases::request_cancel(&mut conn, live.id.0).await.unwrap());
+    assert!(
+        cases::get_run(&mut conn, live.id.0)
+            .await
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+            .0
+    );
+
+    cases::set_run_state(
+        &mut conn,
+        done.id.0,
+        RunStatus::Succeeded,
+        json!({}),
+        Some("done [E-1]"),
+        Some(&[7]),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!cases::request_cancel(&mut conn, done.id.0).await.unwrap());
+    let run = cases::get_run(&mut conn, done.id.0).await.unwrap().unwrap();
+    assert_eq!(&*run.status, "succeeded");
+    assert_eq!(
+        run.conclusion.as_ref().map(|c| c.0.as_str()),
+        Some("done [E-1]")
+    );
+    assert_eq!(run.unsupported_citations.unwrap().0, json!([7]));
+    assert!(!run.cancel_requested.0);
+}
+
+#[tokio::test]
+async fn deleting_team_cascades_cases() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (team, _, case, run) = fresh_case(&mut conn).await;
+    let ev = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
+        .await
+        .unwrap();
+
+    teams::delete(&mut conn, team).await.unwrap();
+
+    assert!(cases::get(&mut conn, case.id.0).await.unwrap().is_none());
+    assert!(cases::get_run(&mut conn, run.id.0).await.unwrap().is_none());
+    assert!(cases::get_evidence(&mut conn, ev).await.unwrap().is_none());
+    assert!(
+        cases::steps_after(&mut conn, run.id.0, -1)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

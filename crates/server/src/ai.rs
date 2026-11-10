@@ -35,6 +35,7 @@ pub async fn record_usage(
         model,
         i64::try_from(completion.prompt_tokens).unwrap_or(i64::MAX),
         i64::try_from(completion.completion_tokens).unwrap_or(i64::MAX),
+        0,
     )
     .await?;
     Ok(())
