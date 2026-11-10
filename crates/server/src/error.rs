@@ -9,11 +9,17 @@ use serde_json::json;
 ///
 /// The body is always `{"error": "<code>"}` with a code from a closed set, so clients translate
 /// it and nothing server-side leaks: `unauthenticated`, `forbidden`, `internal`,
-/// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`.
+/// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`,
+/// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
+/// `password_too_long`, `not_found`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,
     Forbidden,
+    /// Unknown user and wrong password share this one answer, so a login cannot probe for accounts.
+    InvalidCredentials,
+    TooManyAttempts,
+    NotFound,
     /// Holds one of the codes above.
     BadRequest(&'static str),
     Internal(anyhow::Error),
@@ -29,6 +35,19 @@ impl IntoResponse for ApiError {
                 .into_response(),
             Self::Forbidden => {
                 (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
+            }
+            Self::InvalidCredentials => (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid_credentials" })),
+            )
+                .into_response(),
+            Self::TooManyAttempts => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "too_many_attempts" })),
+            )
+                .into_response(),
+            Self::NotFound => {
+                (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response()
             }
             Self::BadRequest(code) => {
                 (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response()

@@ -51,9 +51,18 @@ pub async fn commit(tx: RangoTransaction<'static>) -> Result<()> {
     })
 }
 
+/// Map a sqlx error, keeping a unique violation typed so callers can report a taken name
+/// instead of a raw database error.
 pub(crate) fn db(e: sqlx::Error) -> Error {
+    if let Some(violation) = e.as_database_error().filter(|d| d.is_unique_violation()) {
+        return Error::UniqueViolation {
+            constraint: violation.constraint().map(str::to_owned),
+        };
+    }
     Error::Database {
-        code: None,
+        code: e
+            .as_database_error()
+            .and_then(|d| d.code().map(|c| c.into_owned())),
         message: e.to_string(),
     }
 }

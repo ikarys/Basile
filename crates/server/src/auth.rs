@@ -292,13 +292,13 @@ async fn dev_login(State(state): State<AppState>, jar: CookieJar) -> ApiResult<R
 /// Subject prefix reserved for local accounts.
 const LOCAL_SUBJECT_PREFIX: &str = "local:";
 
-struct Login<'a> {
-    subject: &'a str,
-    email: Option<&'a str>,
-    name: &'a str,
-    groups: &'a [String],
-    platform_admin: bool,
-    details: serde_json::Value,
+pub(crate) struct Login<'a> {
+    pub subject: &'a str,
+    pub email: Option<&'a str>,
+    pub name: &'a str,
+    pub groups: &'a [String],
+    pub platform_admin: bool,
+    pub details: serde_json::Value,
 }
 
 async fn record_login_denied(
@@ -324,7 +324,7 @@ async fn record_login_denied(
 }
 
 /// Resolve access and open a session; `None` means the user has no access and the denial is audited.
-async fn start_session(
+pub(crate) async fn start_session(
     state: &AppState,
     jar: CookieJar,
     login: Login<'_>,

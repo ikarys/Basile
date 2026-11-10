@@ -6,6 +6,7 @@ pub mod auth;
 pub mod config;
 mod connections;
 pub mod error;
+pub mod local_auth;
 pub mod oidc;
 pub mod tools;
 
@@ -51,6 +52,7 @@ pub fn app(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(auth::routes())
+        .merge(local_auth::routes())
         .route("/api/me", get(me))
         .route("/api/me/locale", put(set_locale))
         .route("/api/tools", get(tools_handler))
