@@ -25,6 +25,8 @@ config:
   # "true" turns off write and destructive MCP tools; administrators can still change settings.
   readOnlyMode: ""
   sessionTtlHours: ""
+  # Detective workers per pod (server default 2); "0" serves HTTP only.
+  agentWorkers: ""
   llmBaseUrl: ""
   llmModel: ""
   llmMaxTokens: ""

@@ -48,6 +48,12 @@ Sign-in and access:
 | `CLIENT_IP_HEADER` | unset | Header carrying the client address, for the login throttle. Set it only behind a proxy that overwrites it; see [SECURITY.md](SECURITY.md). |
 | `READ_ONLY_MODE` | `false` | `true` turns off every write and destructive MCP tool, whatever the toggles say. |
 
+Agent:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_WORKERS` | `2` | Detective workers in this process. `0` serves HTTP only. See `crates/server/src/config.rs`. |
+
 Local accounts have no email step: an admin creates the account and gets a one-time set-password link to hand over. The first platform admin is created from the command line, which prompts for the password twice:
 
 ```sh
