@@ -135,6 +135,20 @@ pub async fn store_alias(
     })
 }
 
+/// Discovered aliases whose proof is evidence of `case_id`: what one discovery run stored, which
+/// bounds the run's total however many calls it makes.
+pub async fn discovered_in_case(conn: &mut PgConnection, case_id: Uuid) -> Result<usize> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entity_alias a JOIN evidence ev ON ev.id = a.evidence_id \
+         WHERE ev.case_id = $1 AND a.origin = 'discovered'",
+    )
+    .bind(case_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
+}
+
 /// Aliases the model may see: not rejected, not evicted, from one of `sources`.
 pub async fn usable(conn: &mut PgConnection, sources: &[String]) -> Result<Vec<Alias>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
