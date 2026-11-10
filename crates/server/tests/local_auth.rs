@@ -114,7 +114,11 @@ async fn unknown_user_and_wrong_password_same_error() {
     .await;
     let unknown = request(
         state,
-        login_request("nobody-here", "not the password", None),
+        login_request(
+            &format!("nobody-{}", uuid::Uuid::new_v4().simple()),
+            "not the password",
+            None,
+        ),
     )
     .await;
 
@@ -143,7 +147,8 @@ async fn account_without_password_looks_like_unknown_user() {
 #[tokio::test]
 async fn overlong_username_is_invalid_credentials_not_a_server_error() {
     let state = local_state(None).await;
-    let long = "A".repeat(5000);
+    // The unique prefix survives truncation, so reruns do not share a throttle key.
+    let long = format!("a{}{}", uuid::Uuid::new_v4().simple(), "a".repeat(5000));
 
     let response = request(
         state.clone(),
@@ -154,7 +159,7 @@ async fn overlong_username_is_invalid_credentials_not_a_server_error() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(body_json(response).await["error"], "invalid_credentials");
     let stored: Vec<(String,)> = sqlx::query_as(
-        "SELECT key FROM login_failure WHERE key LIKE 'user:aaaa%' AND length(key) > 100",
+        "SELECT key FROM login_failure WHERE key LIKE 'user:a%' AND length(key) > 100",
     )
     .fetch_all(&state.pool)
     .await
@@ -364,4 +369,23 @@ async fn audit_actor_of_an_invalid_username_is_a_placeholder() {
         .await
         .expect("count");
     assert_eq!(raw, 0, "raw username must not reach the audit actor");
+}
+
+#[tokio::test]
+async fn successful_logins_do_not_consume_the_ip_budget() {
+    let state = local_state(None).await;
+    let username = account(&state, true).await;
+    let ip = random_ip();
+
+    for i in 0..25 {
+        let response = request(state.clone(), login_request(&username, PASSWORD, Some(&ip))).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "login {i}");
+    }
+    let wrong = request(
+        state,
+        login_request(&username, "wrong password!", Some(&ip)),
+    )
+    .await;
+
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
 }

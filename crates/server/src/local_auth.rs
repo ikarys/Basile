@@ -139,9 +139,9 @@ async fn login(
 
     // The attempt is recorded before the password is checked (and the user key cleared on
     // success), so parallel guesses count against the limit while they are still verifying.
-    // The IP key therefore counts attempts, not only failures.
+    // The IP row is dropped again on success, so only failed attempts spend the IP budget.
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
-    let admitted = local_accounts::admit_attempt(
+    let ip_attempt = local_accounts::admit_attempt(
         &mut tx,
         &user_key,
         &ip_key,
@@ -152,10 +152,10 @@ async fn login(
     .await?;
     alert_sleuth_store::commit(tx).await?;
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    if !admitted {
+    let Some(ip_attempt) = ip_attempt else {
         record_denied(&mut conn, &actor, "throttled").await?;
         return Err(ApiError::TooManyAttempts);
-    }
+    };
 
     let credential = local_accounts::credential(&mut conn, &body.username).await?;
     let (account, hash) = match credential {
@@ -176,6 +176,7 @@ async fn login(
     };
 
     local_accounts::clear_failures(&mut conn, &user_key).await?;
+    local_accounts::forget_attempt(&mut conn, ip_attempt).await?;
     let user = users::get(&mut conn, user_id)
         .await?
         .ok_or(ApiError::InvalidCredentials)?;
