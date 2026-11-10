@@ -155,7 +155,7 @@ function Turn({
             {c.turnSummary(
               c.toolCalls(calls.length),
               formatNumber(run.used.seconds),
-              formatNumber(run.used.tokens),
+              formatNumber(run.used.tokens, { notation: "compact", maximumFractionDigits: 1 }),
             )}
           </summary>
           {calls.length === 0 ? (
