@@ -53,7 +53,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         let session_cookie = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthenticated)?;
         let token = session_cookie.value().to_string();
 
-        let mut conn = state.pool.acquire().await?;
+        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
         let session = sessions::find_valid(&mut conn, &token)
             .await?
             .ok_or(ApiError::Unauthenticated)?;
@@ -184,7 +184,7 @@ async fn callback(
     let mut jar = jar.remove(Cookie::build((LOGIN_COOKIE, "")).path("/auth"));
 
     if roles.is_empty() {
-        let mut conn = state.pool.acquire().await?;
+        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
         audit::record(
             &mut conn,
             NewAuditEvent {
@@ -220,7 +220,7 @@ async fn logout(
     State(state): State<AppState>,
     jar: CookieJar,
 ) -> ApiResult<Response> {
-    let mut tx = state.pool.begin().await?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
 
     sessions::delete(&mut tx, &user.token).await?;
     audit::record(
@@ -236,7 +236,7 @@ async fn logout(
     )
     .await?;
 
-    tx.commit().await?;
+    alert_sleuth_store::commit(tx).await?;
 
     let jar = jar.remove(Cookie::build((SESSION_COOKIE, "")).path("/"));
     Ok((jar, StatusCode::NO_CONTENT).into_response())
@@ -268,7 +268,7 @@ async fn start_session(
     roles: &[String],
     details: serde_json::Value,
 ) -> ApiResult<CookieJar> {
-    let mut tx = state.pool.begin().await?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
 
     let user = users::upsert_on_login(&mut tx, subject, email, name).await?;
     let (token, _session) =
@@ -286,7 +286,7 @@ async fn start_session(
     )
     .await?;
 
-    tx.commit().await?;
+    alert_sleuth_store::commit(tx).await?;
 
     let ttl_seconds = state.config.session_ttl.num_seconds().max(0);
     let max_age = CookieDuration::seconds(ttl_seconds);

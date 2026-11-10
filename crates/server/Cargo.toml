@@ -21,7 +21,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 time = "0.3"
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
@@ -39,6 +38,8 @@ sha2 = "0.10"
 serde_urlencoded = "0.7"
 # 0.9, not 0.10: the version openidconnect already pulls in, so no second RSA stack is compiled
 rsa = { version = "0.9", features = ["getrandom"] }
+# tests count rows directly; production code reaches the database only through store
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 
 [lints]
 workspace = true

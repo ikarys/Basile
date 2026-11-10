@@ -29,7 +29,7 @@ pub async fn chat_json(
         .await
         .map_err(ApiError::Internal)?;
 
-    let mut conn = state.pool.acquire().await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     alert_sleuth_store::usage::record(
         &mut conn,
         actor,

@@ -275,3 +275,9 @@ async fn claim_skips_locked_jobs() {
     tx1.rollback().await.unwrap();
     tx2.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn ping_succeeds_on_live_pool() {
+    let pool = pool().await;
+    assert!(alert_sleuth_store::ping(&pool).await.is_ok());
+}
