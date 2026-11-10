@@ -260,3 +260,28 @@ async fn unknown_api_path_is_404_even_with_web_dir() {
     let response = request(state, get("/api/nope")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn viewer_denied_audit_is_recorded() {
+    let state = state().await;
+    let (subject, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+
+    let response = request(state.clone(), get_with_cookie("/api/audit", &cookie)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let mut conn = state.pool.acquire().await.expect("acquire connection");
+    let events = audit::list(
+        &mut conn,
+        &audit::AuditFilter {
+            actor: Some(&subject),
+            action: Some("access.denied"),
+            before_id: None,
+            limit: 10,
+        },
+    )
+    .await
+    .expect("list audit");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].target.0, "view_audit");
+    assert_eq!(events[0].outcome.to_string(), "denied");
+}

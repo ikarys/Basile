@@ -32,13 +32,38 @@ pub struct CurrentUser {
 }
 
 impl CurrentUser {
-    /// Check whether the current user may perform an action.
-    pub fn require(&self, action: Action) -> ApiResult<()> {
+    /// Check whether the current user may perform an action; a denial is audited and logged.
+    pub async fn require(&self, state: &AppState, action: Action) -> ApiResult<()> {
         if policy::can(&self.principal, action) {
-            Ok(())
-        } else {
-            Err(ApiError::Forbidden)
+            return Ok(());
         }
+        tracing::warn!(target: "authz", subject = %self.principal.subject, action = action.as_str(), "access denied");
+        // A failed audit write is logged, never surfaced: the answer stays a 403, not a 500 or an allow.
+        if let Err(error) = self.record_denial(state, action).await {
+            tracing::error!(%error, "failed to audit access denial");
+        }
+        Err(ApiError::Forbidden)
+    }
+
+    async fn record_denial(
+        &self,
+        state: &AppState,
+        action: Action,
+    ) -> alert_sleuth_store::Result<()> {
+        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        audit::record(
+            &mut conn,
+            NewAuditEvent {
+                actor: &self.principal.subject,
+                actor_name: &self.principal.name,
+                action: AuditAction::AccessDenied,
+                target: action.as_str(),
+                outcome: Outcome::Denied,
+                details: json!({}),
+            },
+        )
+        .await
+        .map(|_| ())
     }
 }
 

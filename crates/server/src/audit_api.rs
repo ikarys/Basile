@@ -49,7 +49,7 @@ pub(crate) async fn audit_handler(
     user: CurrentUser,
     Query(query): Query<AuditQuery>,
 ) -> ApiResult<Json<AuditListResponse>> {
-    user.require(Action::ViewAudit)?;
+    user.require(&state, Action::ViewAudit).await?;
 
     let actor = query.actor.filter(|value| !value.is_empty());
     let action = query.action.filter(|value| !value.is_empty());
