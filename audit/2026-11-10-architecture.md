@@ -57,7 +57,14 @@ calls, and denied authorizations are not audited. Nothing here blocks use.
 | # | Decision | Commit or reason |
 |---|---|---|
 | 1 | The maintainer validates ARCHITECTURE.md | pending maintainer |
-| 2 | Table wording fixed; the sqlx boundary is left for P1 | step 6 commit (wording) |
+| 2 | sqlx dropped from server; `store::ping` | 5eae073 |
 | 3 | Design doc reworded: no `/metrics` claim, "each handler calls `require`" | step 6 commit |
-| 4, 6, 7, 8, 9, 10, 11, 12 | Deferred to the start of P1, before the agent code lands on top | open |
+| 4 | Hourly session purge; job queue kept for the P1 agent runs | ee330e1 (purge), job queue by design |
 | 5 | No change | by design |
+| 6 | Denials audited | d93b532 |
+| 7 | One transaction | 5913854 |
+| 8 | Audit endpoint moved out of lib.rs; one limit clamp | d393115 |
+| 9 | Typed audit actions | d393115 |
+| 10 | Role freeze documented (ADR 0004, ARCHITECTURE.md) | commit "Document role freeze, raw SQL and sessions ADRs" |
+| 11 | ADRs 0003 and 0004 | commit "Document role freeze, raw SQL and sessions ADRs" |
+| 12 | Request tracing (path only), LLM_TIMEOUT_SECS; metrics deferred to P1 | ee330e1, 5913854 |
