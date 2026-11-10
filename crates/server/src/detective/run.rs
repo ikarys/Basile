@@ -3,7 +3,9 @@
 //! The step log is the source of truth. Each turn rebuilds the conversation from it, so a run
 //! interrupted by a lost lease resumes exactly where it stopped. Tool output is hostile: it is
 //! redacted before it is stored, capped, and only a digest reaches the model. Neither
-//! tool output nor error text is ever logged or put in a step payload.
+//! tool output nor error text is ever logged. Raw output is returned in full only by
+//! `GET /api/evidence/{id}`; `evidence_search` pages (redacted, at most `search_max_chars`)
+//! are stored in the run's `memory` steps and are visible to the same case audience.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -887,20 +889,41 @@ fn search_page(
                 .is_none_or(|needle| line.to_lowercase().contains(needle))
         })
         .collect();
-    let pages = hits.len().div_ceil(lines).max(1);
-    let mut out = format!(
-        "[search] evidence {id}: {} matching lines of {total}; page {page} of {pages}.",
-        hits.len()
-    );
-    let mut used = out.chars().count();
-    for (at, line) in hits.iter().skip(page.saturating_mul(lines)).take(lines) {
+    // The allowance is sized for the widest page numbers, so page boundaries do not depend on
+    // which page is asked for.
+    let allowance = format!(
+        "[search] evidence {id}: {} matching lines of {total}; page {} of {}.",
+        hits.len(),
+        usize::MAX,
+        usize::MAX
+    )
+    .chars()
+    .count();
+    // Greedy pages: each ends at `lines` lines or when the next would exceed `max`, and holds at
+    // least one line, so every matching line appears on exactly one page.
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    let mut used = usize::MAX;
+    for (at, line) in &hits {
         let line: String = line.chars().take(SEARCH_LINE_CHARS).collect();
         let line = format!("\n{}: {line}", at + 1);
-        used += line.chars().count();
-        if used > max {
-            break;
+        let cost = line.chars().count();
+        let fits = pages
+            .last()
+            .is_some_and(|p| p.len() < lines && used + cost <= max);
+        if !fits {
+            pages.push(Vec::new());
+            used = allowance;
         }
-        out.push_str(&line);
+        used += cost;
+        pages.last_mut().expect("page just pushed").push(line);
+    }
+    let mut out = format!(
+        "[search] evidence {id}: {} matching lines of {total}; page {page} of {}.",
+        hits.len(),
+        pages.len().max(1)
+    );
+    for line in pages.get(page).into_iter().flatten() {
+        out.push_str(line);
     }
     out
 }
@@ -1024,6 +1047,32 @@ mod tests {
         let out = search_page(r#"{"a":{"b":"needle"}}"#, Some("needle"), 0, 1, 30, 3000);
         assert!(out.contains("1 matching lines of 5"), "{out}");
         assert!(out.ends_with("\n3:     \"b\": \"needle\""), "{out}");
+    }
+
+    #[test]
+    fn search_pages_lose_no_line() {
+        let raw = (1..=60)
+            .map(|i| format!("{i:03}{}", "x".repeat(197)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let first = search_page(&raw, None, 0, 1, 30, 3000);
+        let q: usize = first
+            .lines()
+            .next()
+            .and_then(|h| h.rsplit(" of ").next())
+            .and_then(|n| n.trim_end_matches('.').parse().ok())
+            .expect("page count");
+        let mut seen = Vec::new();
+        for p in 0..q {
+            let out = search_page(&raw, None, p, 1, 30, 3000);
+            assert!(out.chars().count() <= 3000, "page {p}");
+            seen.extend(
+                out.lines()
+                    .skip(1)
+                    .map(|l| l.split(':').next().unwrap().parse::<usize>().unwrap()),
+            );
+        }
+        assert_eq!(seen, (1..=60).collect::<Vec<_>>());
     }
 
     #[test]

@@ -312,8 +312,9 @@ async fn authorized_case(
 }
 
 /// Payload keys a client may see, per step kind, as `run.rs` writes them. Anything else is
-/// dropped, so evidence text (which lives only in `evidence.raw`) cannot reach a step view even
-/// if a payload one day carries it.
+/// dropped, so raw tool output (which lives in `evidence.raw`) cannot reach a step view. The one
+/// deliberate exception is `memory` text: `evidence_search` pages, redacted and at most
+/// `search_max_chars`, shown to the same case audience.
 fn visible_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "question" => &["text", "connectors"],
