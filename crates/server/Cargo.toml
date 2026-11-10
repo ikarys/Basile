@@ -18,6 +18,7 @@ axum.workspace = true
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.22"
 chrono = "0.4"
+futures-util = { version = "0.3.34", default-features = false }
 openidconnect = "4.1.0"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rpassword = "7.5.4"

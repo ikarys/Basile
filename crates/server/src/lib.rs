@@ -64,7 +64,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/connections/llm-test", post(connections::llm_test))
         .route("/api/usage", get(connections::usage))
         .merge(admin::routes())
-        .merge(tool_toggles::routes());
+        .merge(tool_toggles::routes())
+        .merge(detective::routes());
 
     if let Some(dir) = web_dir {
         let dir = std::path::PathBuf::from(dir);
