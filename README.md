@@ -39,6 +39,21 @@ just sim-down
 - `MCP_FILE`: the MCP servers the AI may query (`config/mcp.example.yaml`). Each entry can be turned on or off, restricted to an allowlist of tools, and given a token through an environment variable.
 - `TOOLS_FILE`: external tools shown in the portal (`config/tools.example.yaml`), each one can be turned on or off.
 
+Sign-in and access:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUTH_SOURCES` | `oidc` | Comma list of `oidc`, `local`. At least one; the local routes are absent unless `local` is listed. |
+| `PLATFORM_ADMIN_GROUPS` | empty | Comma list of IdP groups whose members become platform admins. |
+| `CLIENT_IP_HEADER` | unset | Header carrying the client address, for the login throttle. Set it only behind a proxy that overwrites it; see [SECURITY.md](SECURITY.md). |
+| `READ_ONLY_MODE` | `false` | `true` turns off every write and destructive MCP tool, whatever the toggles say. |
+
+Local accounts have no email step: an admin creates the account and gets a one-time set-password link to hand over. The first platform admin is created from the command line, which prompts for the password twice:
+
+```sh
+kubectl exec -it deploy/alert-sleuth -- alert-sleuth create-admin alice
+```
+
 Administrators see live connection health, a model test and AI usage per person and tool on the Connections page.
 In production the server also serves the built UI when `WEB_DIR` points at `web/dist` (`just web-build`).
 

@@ -14,7 +14,7 @@
 
 | Crate | Role | Workspace crates it depends on |
 |---|---|---|
-| `crates/domain` | Roles, group-to-role mapping, and `policy::can` | none |
+| `crates/domain` | Roles, group-to-role mapping, `policy::can` (platform and team scopes), and the toolset rules (tool categories, layered toggles, read-only mode) | none |
 | `crates/store` | Postgres persistence, sessions, audit, AI usage ledger, and job queue; the only crate that runs SQL | none |
 | `crates/connectors` | Outbound LLM and MCP clients | none |
 | `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, and serving the built web UI | `crates/store`, `crates/connectors`, `crates/domain` |
@@ -32,6 +32,10 @@ Audit events are written in the same transaction as the action: login, logout, a
 
 Sessions are server-side in Postgres. The cookie holds a random token. Only its SHA-256 hash is stored. Roles are frozen at login until expiry or logout. See [ADR 0004](docs/adr/0004-server-side-sessions-and-dev-auth.md).
 
+## Accounts, teams and tools
+
+Access and toolset rules live in `domain`, with no IO: the handlers only load data and call them. A user is a member of teams with a role per team; platform admins are the exception. Local accounts and their login throttle are stored in Postgres ([ADR 0005](docs/adr/0005-local-accounts.md)). The tools a team may use are the platform ceiling narrowed by the team layer, then by read-only mode.
+
 ## Configuration
 
 Deployment and resource config (MCP servers, external tools, OIDC, gateway) lives in GitOps files, Helm values, and Kubernetes Secrets. Platform-internal settings will live in the app: database, admin UI, audited.
@@ -46,6 +50,7 @@ The `Dockerfile` builds a distroless nonroot image that ships the `rango` CLI an
 - [Licence](docs/adr/0002-licence.md)
 - [Raw SQL beside rango-orm](docs/adr/0003-raw-sql-beside-rango.md)
 - [Server-side sessions and dev-auth](docs/adr/0004-server-side-sessions-and-dev-auth.md)
+- [Local accounts](docs/adr/0005-local-accounts.md)
 
 ## Design document
 
