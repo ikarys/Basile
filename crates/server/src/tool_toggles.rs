@@ -34,7 +34,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/mcp/sources", get(sources))
         .route("/api/mcp/{source}/tools", get(list_tools))
-        .route("/api/mcp/{source}/policy", put(put_policy))
+        .route("/api/mcp/{source}/policy", get(get_policy).put(put_policy))
         .route("/api/mcp/{source}/tools/{name}", put(put_tool))
 }
 
@@ -159,6 +159,8 @@ struct ToolView {
     description: String,
     category: &'static str,
     hint_category: &'static str,
+    /// The stored override, when an administrator chose a category over the hint.
+    category_override: Option<&'static str>,
     reviewed: bool,
     listed: bool,
     new: bool,
@@ -217,6 +219,7 @@ async fn list_tools(
                 description: descriptions.get(&row.name).cloned().unwrap_or_default(),
                 category: category.as_str(),
                 hint_category: row.hint_category.as_str(),
+                category_override: row.category_override.map(ToolCategory::as_str),
                 reviewed: row.reviewed,
                 listed: row.listed,
                 new: !row.reviewed && category != ToolCategory::Read,
@@ -236,6 +239,50 @@ async fn list_tools(
         })
         .collect();
     Ok(Json(views))
+}
+
+#[derive(Serialize)]
+struct LayerView {
+    switches: SwitchesView,
+    overrides: BTreeMap<String, bool>,
+}
+
+#[derive(Serialize)]
+struct SwitchesView {
+    read: bool,
+    write: bool,
+    destructive: bool,
+}
+
+/// The stored layer, so a client edits what exists instead of guessing. The ceiling falls back to
+/// the all-off default; a team with no layer gets `null` (the source is not shared with it).
+/// Same authorization as `put_policy`: a team's layer is readable only by its admins and the
+/// platform, never by another team's admin.
+async fn get_policy(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(source_id): Path<String>,
+    Query(query): Query<TeamQuery>,
+) -> ApiResult<Json<Option<LayerView>>> {
+    require_scope(&state, &user, query.team).await?;
+    source(&state, &source_id)?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    if let Some(team) = query.team {
+        require_team(&mut conn, team).await?;
+    }
+    let layer = tool_policy::layer(&mut conn, query.team, &source_id).await?;
+    let layer = match query.team {
+        None => Some(layer.unwrap_or_else(closed)),
+        Some(_) => layer,
+    };
+    Ok(Json(layer.map(|l| LayerView {
+        switches: SwitchesView {
+            read: l.switches.read,
+            write: l.switches.write,
+            destructive: l.switches.destructive,
+        },
+        overrides: l.overrides,
+    })))
 }
 
 #[derive(Deserialize)]

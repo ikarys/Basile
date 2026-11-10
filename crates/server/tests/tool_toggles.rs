@@ -548,3 +548,108 @@ async fn hostile_input_is_bounded() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+async fn get_policy(
+    state: &AppState,
+    s: &Session,
+    source: &str,
+    team: Option<Uuid>,
+) -> (StatusCode, Value) {
+    let query = team.map(|t| format!("?team={t}")).unwrap_or_default();
+    send(
+        state,
+        call("GET", &format!("/api/mcp/{source}/policy{query}"), s, None),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn get_policy_round_trips_put() {
+    let (state, src) = setup(false, vec![]).await;
+    let admin = admin(&state).await;
+    let team = new_team(&state, &admin).await;
+
+    // Nothing stored: the ceiling reads as closed, a team layer as null.
+    let (status, body) = get_policy(&state, &admin, &src, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "switches": all(false), "overrides": {} }));
+    let (status, body) = get_policy(&state, &admin, &src, Some(team)).await;
+    assert_eq!((status, body), (StatusCode::OK, Value::Null));
+
+    let put = |team: Option<Uuid>, switches: Value, overrides: Value| {
+        call(
+            "PUT",
+            &format!("/api/mcp/{src}/policy"),
+            &admin,
+            Some(json!({ "team_id": team, "switches": switches, "overrides": overrides })),
+        )
+    };
+    let ceiling = json!({ "read": true, "write": true, "destructive": false });
+    let (status, _) = send(
+        &state,
+        put(None, ceiling.clone(), json!({ "edit_thing": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get_policy(&state, &admin, &src, None).await;
+    assert_eq!(
+        body,
+        json!({ "switches": ceiling, "overrides": { "edit_thing": false } })
+    );
+
+    let narrow = json!({ "read": true, "write": false, "destructive": false });
+    let (status, _) = send(
+        &state,
+        put(Some(team), narrow.clone(), json!({ "list_things": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = get_policy(&state, &admin, &src, Some(team)).await;
+    assert_eq!(
+        body,
+        json!({ "switches": narrow, "overrides": { "list_things": false } })
+    );
+
+    // The override is reported on the tool, with the hint left intact.
+    tools_of(&state, &admin, &src, team).await;
+    review(&state, &admin, &src, "edit_thing", json!("read")).await;
+    let tools = tools_of(&state, &admin, &src, team).await;
+    assert_eq!(find(&tools, "edit_thing")["category_override"], "read");
+    assert_eq!(find(&tools, "edit_thing")["hint_category"], "write");
+    assert_eq!(
+        find(&tools, "list_things")["category_override"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn get_policy_is_closed_to_other_teams_and_roleless_users() {
+    let (state, src) = setup(false, vec![]).await;
+    let admin = admin(&state).await;
+    let team_a = new_team(&state, &admin).await;
+    let team_b = new_team(&state, &admin).await;
+    put_policy(&state, &admin, &src, Some(team_b), all(false)).await;
+    let a_admin = session(&state, &member_of(team_a, TeamRole::TeamAdmin)).await;
+    let nobody = session(
+        &state,
+        &Access {
+            platform_admin: false,
+            memberships: vec![],
+        },
+    )
+    .await;
+
+    // IDOR: team A's admin cannot read team B's layer, nor the ceiling.
+    let (status, _) = get_policy(&state, &a_admin, &src, Some(team_b)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get_policy(&state, &a_admin, &src, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Their own layer is readable.
+    let (status, _) = get_policy(&state, &a_admin, &src, Some(team_a)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for team in [None, Some(team_a)] {
+        let (status, _) = get_policy(&state, &nobody, &src, team).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+}

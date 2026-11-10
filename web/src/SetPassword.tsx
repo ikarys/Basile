@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useLayoutEffect, useState, type FormEvent } from "react";
 import { setPassword } from "./api";
 import { useI18n } from "./i18n";
 
@@ -6,29 +6,35 @@ import { useI18n } from "./i18n";
 const MIN_CHARS = 12;
 const MAX_CHARS = 256;
 
-// The token lives in the URL fragment so it never reaches a server log. Read it once and strip it;
-// the cache survives a StrictMode double render, which would otherwise find the fragment gone.
-let captured: string | null = null;
-
-function takeToken(): string {
-  if (captured === null) {
-    captured = window.location.hash.slice(1);
-    window.history.replaceState(null, "", window.location.pathname);
-  }
-  return captured;
-}
-
 const FIELD =
   "h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm focus:border-signal";
 
 export default function SetPassword() {
   const { t, errorMessage } = useI18n();
-  const [token] = useState(takeToken);
+  // null until read. The token lives in the URL fragment so it never reaches a server log; it is
+  // taken out of the URL at once, and a later link opened in this tab replaces it.
+  const [token, setToken] = useState<string | null>(null);
   const [password, setPasswordValue] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    const take = () => {
+      const fragment = window.location.hash.slice(1);
+      if (fragment === "") return;
+      window.history.replaceState(null, "", window.location.pathname);
+      setToken(fragment);
+      setDone(false);
+      setError(null);
+    };
+    take();
+    // A StrictMode remount finds the fragment already cleared and keeps the stored token.
+    setToken((current) => current ?? "");
+    window.addEventListener("hashchange", take);
+    return () => window.removeEventListener("hashchange", take);
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -40,8 +46,8 @@ export default function SetPassword() {
     setBusy(true);
     setError(null);
     try {
-      await setPassword(token, password);
-      captured = "";
+      await setPassword(token ?? "", password);
+      setToken("");
       setDone(true);
     } catch (failure) {
       setError(errorMessage(failure));
@@ -65,7 +71,7 @@ export default function SetPassword() {
               {t.setPassword.goToSignIn}
             </a>
           </>
-        ) : token === "" ? (
+        ) : token === null ? null : token === "" ? (
           <p className="mt-3 text-sm text-drift">{t.setPassword.missingLink}</p>
         ) : (
           <form onSubmit={submit} className="mt-3 space-y-3">
