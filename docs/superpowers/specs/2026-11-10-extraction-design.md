@@ -12,9 +12,10 @@ Every MCP tool result is stored redacted and capped at 200 000 characters, but t
 matrix, the model reads the beginning and misses the rest: the rare error line, the series that
 jumped, the hundredth alert.
 
-Success: the model sees a faithful digest of the whole result in the same 4 000 characters (log
+Success: the model sees a faithful digest of the whole result in fewer characters than today (log
 lines grouped into templates with counts, metric series summarised, record lists described), knows
-it is a digest, and can read the raw lines it needs with one internal tool call.
+it is a digest, and reads the raw lines it needs on demand with one internal tool call. The prompt
+gets smaller, not larger: detail is pulled by the model, never pushed into every turn.
 
 Deterministic code only: no LLM call, no per-vendor code. The product is generic; shapes are
 recognised by structure.
@@ -27,16 +28,17 @@ In:
   `compact` for new evidence.
 - The internal tool `evidence_search`, offered in Ask and discovery runs.
 - One system-prompt sentence (Ask and discovery) about digests and `evidence_search`.
+- Earlier turns replay each tool result as its first line only (section 5).
 
 Out: anomaly and change-point detection against earlier periods, time correlation across sources,
 identifier extraction, an LLM extraction pass (all later, if the digest proves insufficient);
-re-digesting existing evidence rows (they keep their `compact`); a larger budget.
+re-digesting existing evidence rows (they keep their `compact`).
 
 ## 3. Digest
 
 `pub fn digest(raw: &str, max_chars: usize) -> String` in `crates/forensics`, pure. Input is the
-stored raw (already redacted and capped). Output is at most `max_chars` characters (4 000, the
-current `COMPACT_MAX_CHARS`), and is stored in the existing `evidence.compact` column, so the
+stored raw (already redacted and capped). Output is at most `max_chars` characters (`COMPACT_MAX_CHARS`,
+lowered from 4 000 to 1 500), and is stored in the existing `evidence.compact` column, so the
 Timeline and the prompt rebuild need no change.
 
 The first line is always a header written by the digest, never copied from the raw:
@@ -122,17 +124,29 @@ tools in Ask and discovery runs.
   its pretty-printed form is used, so a one-line JSON answer still has lines.
 - `query`: optional, literal (not a regex), case-insensitive, 1..=128 chars, no control characters.
   Absent: every line matches (paging through the raw).
-- `page`: optional, ≥ 0, default 0. At most 50 matching lines per page, each prefixed with its
-  1-based line number and cut at 500 chars; the whole result ≤ 4 000 chars.
-- Result header: `<m> matching lines of <n>; page <p> of <q>.`
+- `page`: optional, ≥ 0, default 0. At most 30 matching lines per page, each prefixed with its
+  1-based line number and cut at 300 chars; the whole result ≤ 3 000 chars.
+- Result header (first line): `[search] evidence <id>: <m> matching lines of <n>; page <p> of <q>.`
 - Like the memory tools: a `tool_call` / `tool_result` step in the Timeline, no evidence row, and
   one tool call against the run budget.
 
-## 5. Prompt
+## 5. Prompt and token cost
 
 The Ask and discovery system prompts gain one sentence: a tool result starting with `[digest]` is a
 summary of a larger result; use `evidence_search` with its evidence id to read the raw lines it
 summarises.
+
+Token cost rules:
+
+- Current turn: a tool result is its digest (≤ 1 500 chars) or its search page (≤ 3 000 chars).
+  Within a run the history is append-only (2a rule, keeps the cached prefix stable).
+- Earlier turns (`prompt::earlier_turn`): every MCP tool result and every `evidence_search` result
+  is replayed as its first line only, followed by `(evidence <id>; use evidence_search to read it
+  again)` for MCP results. A small result without a `[digest]` header is replayed as its first 200
+  chars. The question, assistant messages and conclusions are replayed in full. Memory tool results
+  are unchanged (already short).
+- The digest header therefore carries what a later turn needs to decide whether to look again:
+  shape, counts, size.
 
 ## 6. Security
 
@@ -153,7 +167,7 @@ Each claim goes into `SECURITY.md` with its test.
   first), an alert list (records), JSON truncated at capture (falls back to text), a small result
   (unchanged `compact`), budget respected for every shape, deep nesting, 200 000 chars.
 - `server`, with the 2a fake LLM and fake MCP: a large tool result's digest is what the next LLM
-  request carries; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
+  request carries; in a follow-up turn the same result is replayed as its header line only; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
   evidence, budget counting.
 - No new crate dependency: `serde_json` (already a workspace crate dependency) is added to
   `forensics`.
