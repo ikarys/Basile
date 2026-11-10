@@ -35,7 +35,9 @@ given with the tool results. Do not cite an id you were not given.
 the evidence of the call that worked.
 - When a map selector proves wrong, call `memory_forget`.
 - Answer in the language of the question, concisely: what you found, what you could not verify, \
-and what to do next.";
+and what to do next.\n\
+- A tool result starting with [digest] summarises a larger result; call evidence_search with its \
+evidence id to read the raw lines.";
 
 /// The system prompt of a discovery run, which builds the environment map instead of answering.
 pub const DISCOVERY_SYSTEM: &str = "\
@@ -56,7 +58,9 @@ only what a successful call shows.
 - Check `memory_search` before proposing, to avoid duplicates.
 - An interrupted run keeps what was already proposed, so propose as you go.
 - In your conclusion, name every chosen source that has no tool or whose calls failed, and say \
-what you recorded.";
+what you recorded.\n\
+- A tool result starting with [digest] summarises a larger result; call evidence_search with its \
+evidence id to read the raw lines.";
 
 /// The OpenAI `tools` array. Sorted by name; `parameters` is the server's schema as declared.
 pub fn tools_json(specs: &[ToolSpec]) -> Value {
@@ -220,6 +224,13 @@ mod tests {
         assert_eq!(earlier.len(), 2);
         let current = messages(&steps, &HashMap::new());
         assert!(current.iter().any(|m| m["content"] == BUDGET_NOTICE));
+    }
+
+    #[test]
+    fn system_prompts_mention_evidence_search() {
+        for prompt in [SYSTEM, DISCOVERY_SYSTEM] {
+            assert!(prompt.contains("evidence_search") && prompt.contains("[digest]"));
+        }
     }
 
     fn step(kind: &str, payload: Value) -> (String, Value) {
