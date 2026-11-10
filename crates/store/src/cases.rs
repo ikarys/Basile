@@ -64,6 +64,7 @@ pub async fn create(
     conn: &mut PgConnection,
     team_id: Uuid,
     question: &str,
+    connectors: &[String],
     created_by: Uuid,
     toolset: Value,
     budget: Value,
@@ -84,14 +85,28 @@ pub async fn create(
     .into_iter()
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
+    let run = insert_run(&mut tx, case.id.0, question, connectors, toolset, budget).await?;
+    tx.commit().await.map_err(db)?;
+    Ok((case, run))
+}
+
+/// Insert a queued run and its `question` step 0.
+async fn insert_run(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+    question: &str,
+    connectors: &[String],
+    toolset: Value,
+    budget: Value,
+) -> Result<Run> {
     let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
     let run = raw::<_, Run>(
-        &mut *tx,
+        &mut *conn,
         "INSERT INTO run (id, case_id, status, toolset, budget, used, created_at, updated_at) \
          VALUES ($1, $2, 'queued', $3, $4, $5, now(), now()) RETURNING *",
         vec![
             SqlValue::Uuid(Uuid::new_v4()),
-            SqlValue::Uuid(case.id.0),
+            SqlValue::Uuid(case_id),
             SqlValue::Json(toolset),
             SqlValue::Json(budget),
             SqlValue::Json(used),
@@ -106,12 +121,57 @@ pub async fn create(
          VALUES ($1, 0, 'question', $2, now())",
     )
     .bind(run.id.0)
-    .bind(serde_json::json!({ "text": question }))
-    .execute(&mut *tx)
+    .bind(serde_json::json!({ "text": question, "connectors": connectors }))
+    .execute(&mut *conn)
     .await
     .map_err(db)?;
-    tx.commit().await.map_err(db)?;
-    Ok((case, run))
+    Ok(run)
+}
+
+/// Result of [`add_run`].
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // a short-lived return value; boxing would only burden callers
+pub enum AddRun {
+    Added(Run),
+    /// The latest run is not finished; a case has one active turn at a time.
+    Busy,
+}
+
+/// Queue a follow-up run on a case, inside the caller's transaction so the caller can enqueue
+/// its job and audit atomically. The case row lock serializes concurrent follow-ups: without it
+/// two requests could both see a finished latest run and both insert.
+pub async fn add_run(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+    question: &str,
+    connectors: &[String],
+    toolset: Value,
+    budget: Value,
+) -> Result<AddRun> {
+    sqlx::query("SELECT id FROM \"case\" WHERE id = $1 FOR UPDATE")
+        .bind(case_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db)?;
+    let busy = run_for_case(conn, case_id)
+        .await?
+        .is_some_and(|r| RunStatus::parse(&r.status).is_none_or(|s| !s.is_terminal()));
+    if busy {
+        return Ok(AddRun::Busy);
+    }
+    Ok(AddRun::Added(
+        insert_run(conn, case_id, question, connectors, toolset, budget).await?,
+    ))
+}
+
+/// All runs of a case, oldest first.
+pub async fn runs_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<Run>> {
+    raw::<_, Run>(
+        conn,
+        "SELECT * FROM run WHERE case_id = $1 ORDER BY created_at, id",
+        vec![SqlValue::Uuid(case_id)],
+    )
+    .await
 }
 
 /// A case by id.
