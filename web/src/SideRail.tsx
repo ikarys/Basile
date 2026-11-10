@@ -45,7 +45,7 @@ export function SideRail({
           onKeyDown={(e) => {
             if (e.key === "Escape") close(active.id);
           }}
-          className="absolute inset-y-0 right-16 z-10 flex w-96 max-w-[calc(100%-4rem)] flex-col border-l border-rule bg-deck lg:static lg:max-w-none"
+          className="absolute inset-y-0 right-22 z-10 flex w-96 max-w-[calc(100%-5.5rem)] flex-col border-l border-rule bg-deck lg:static lg:max-w-none"
         >
           <div className="flex items-center gap-2 border-b border-rule px-4 py-3">
             <span aria-hidden className="text-drift">
@@ -71,7 +71,7 @@ export function SideRail({
       <div
         role="tablist"
         aria-orientation="vertical"
-        className="flex w-16 shrink-0 flex-col border-l border-rule bg-deck"
+        className="flex w-22 shrink-0 flex-col border-l border-rule bg-deck"
       >
         {tabs.map((tab, i) => {
           const isActive = tab.id === open;
@@ -103,7 +103,7 @@ export function SideRail({
               }`}
             >
               <span aria-hidden>{tab.icon}</span>
-              <span>{tab.label}</span>
+              <span className="w-full break-words text-center leading-tight">{tab.label}</span>
               {tab.badge !== undefined && tab.badge > 0 && (
                 <span className="absolute right-1 top-1 rounded-full bg-signal px-1 text-[10px] font-semibold text-harbor">
                   {tab.badge}

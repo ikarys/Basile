@@ -146,7 +146,7 @@ export const fr: Messages = {
       completion: string,
       reply: string,
     ) =>
-      `Répondu en ${latency} ms, ${prompt} + ${completion} jetons. Réponse : ${reply}`,
+      `Répondu en ${latency} ms, ${prompt} + ${completion} tokens. Réponse : ${reply}`,
     testRecorded: "Ce test est enregistré dans le journal d'audit.",
     noConnectionData: "Aucune donnée de connexion.",
     dataSources: "Sources de données",
@@ -292,7 +292,7 @@ export const fr: Messages = {
     querying: (name: string) => `Interrogation de ${name}…`,
     toolCalls: (n: number) => (n <= 1 ? `${n} appel d'outil` : `${n} appels d'outils`),
     turnSummary: (calls: string, seconds: string, tokens: string) =>
-      `${calls} · ${seconds} s · ${tokens} jetons`,
+      `${calls} · ${seconds} s · ${tokens} tokens`,
     noCalls: "Aucun outil appelé",
     turnEnded: {
       failed: "Ce tour a échoué.",
