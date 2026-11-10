@@ -3,11 +3,16 @@ mod common;
 use std::time::Duration;
 
 use alert_sleuth_connectors::llm::LlmConfig;
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
 use alert_sleuth_domain::run::{Budget, RunStatus};
+use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
 use alert_sleuth_server::AppState;
+use alert_sleuth_server::detective::run;
 use alert_sleuth_store::cases::{self, NewEvidence};
-use alert_sleuth_store::teams;
+use alert_sleuth_store::{teams, tool_policy};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::*;
@@ -479,4 +484,184 @@ async fn cancel_on_finished_run_is_409() {
     let response = request(state, cancel(&operator)).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(body_json(response).await["error"], "already_finished");
+}
+
+/// Two configured sources: `fake`, shared with a new team through a read-only layer, and `other`,
+/// configured but with no team layer. The scripted model concludes at once.
+struct Connectors {
+    state: AppState,
+    team: Uuid,
+    operator: Session,
+    source: String,
+    mcp_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    llm: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+async fn connectors() -> Connectors {
+    let source = format!("s{}", Uuid::new_v4().simple());
+    let tools = json!([{
+        "name": "search",
+        "description": "Search things",
+        "inputSchema": { "type": "object" },
+        "annotations": { "readOnlyHint": true },
+    }]);
+    let (url, mcp_calls) = start_fake_mcp(tools, Default::default()).await;
+    let (llm_url, llm) = start_scripted_llm(vec![json!({ "content": "nothing found" })]).await;
+    let servers = alert_sleuth_connectors::mcp::from_yaml(
+        &format!(
+            "servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n  \
+             - id: o{source}\n    name: Other\n    url: {url}\n"
+        ),
+        |_| None,
+    )
+    .expect("servers");
+    let state = state_with_llm_mcp(
+        Some(LlmConfig {
+            base_url: llm_url,
+            api_key: None,
+            model: "fake-model".into(),
+            max_tokens: 1000,
+            timeout: Duration::from_secs(20),
+        }),
+        servers,
+    )
+    .await;
+    let team = team(&state).await;
+    let mut conn = state.pool.acquire().await.expect("connection");
+    tool_policy::sync_catalog(&mut conn, &source, &[("search".into(), ToolCategory::Read)])
+        .await
+        .expect("catalog");
+    let layer = Layer {
+        switches: Switches {
+            read: true,
+            write: false,
+            destructive: false,
+        },
+        overrides: BTreeMap::new(),
+    };
+    tool_policy::set_layer(&mut conn, None, &source, &layer)
+        .await
+        .expect("ceiling");
+    tool_policy::set_layer(&mut conn, Some(team), &source, &layer)
+        .await
+        .expect("team layer");
+    drop(conn);
+    let operator = member(&state, team, TeamRole::Operator).await;
+    Connectors {
+        state,
+        team,
+        operator,
+        source,
+        mcp_calls,
+        llm,
+    }
+}
+
+async fn open_with(fx: &Connectors, connectors: Value) -> axum::response::Response {
+    let body = json!({ "team_id": fx.team, "question": "why?", "connectors": connectors });
+    request(
+        fx.state.clone(),
+        post_json("/api/cases", &fx.operator, true, &body),
+    )
+    .await
+}
+
+async fn case_count(fx: &Connectors) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM \"case\" WHERE team_id = $1")
+        .bind(fx.team)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("case count")
+}
+
+#[tokio::test]
+async fn connectors_list_only_usable_sources() {
+    let fx = connectors().await;
+    let path = format!("/api/teams/{}/connectors", fx.team);
+    let listed = body_json(
+        request(
+            fx.state.clone(),
+            get_with_cookie(&path, &fx.operator.cookie),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed, json!([{ "id": fx.source, "name": "Fake" }]));
+
+    let viewer = member(&fx.state, fx.team, TeamRole::Viewer).await;
+    let response = request(fx.state.clone(), get_with_cookie(&path, &viewer.cookie)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn opening_with_an_unknown_connector_is_refused() {
+    let fx = connectors().await;
+    let too_many = json!([fx.source, "a", "b"]);
+    for refused in [json!(["nope"]), json!([""]), too_many] {
+        let response = open_with(&fx, refused).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["error"], "connector_not_allowed");
+    }
+    // A configured source the team has no layer on is as unavailable as an unknown one.
+    let response = open_with(&fx, json!([format!("o{}", fx.source)])).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(case_count(&fx).await, 0);
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job WHERE kind = 'detective.run' AND payload->>'run_id' IN \
+         (SELECT run.id::text FROM run JOIN \"case\" ON \"case\".id = run.case_id \
+          WHERE team_id = $1)",
+    )
+    .bind(fx.team)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("job count");
+    assert_eq!(queued, 0);
+}
+
+#[tokio::test]
+async fn opening_without_connectors_sends_no_tools() {
+    let fx = connectors().await;
+    let body = json!({ "team_id": fx.team, "question": "why?" });
+    let response = request(
+        fx.state.clone(),
+        post_json("/api/cases", &fx.operator, true, &body),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let run_id: Uuid = sqlx::query_scalar(
+        "SELECT run.id FROM run JOIN \"case\" ON \"case\".id = run.case_id WHERE team_id = $1",
+    )
+    .bind(fx.team)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("run id");
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let sent = fx.llm.lock().expect("requests lock").clone();
+    assert!(!sent.is_empty());
+    for request in &sent {
+        assert!(
+            request["tools"]
+                .as_array()
+                .is_none_or(|tools| tools.is_empty())
+        );
+    }
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn duplicate_connectors_are_deduplicated() {
+    let fx = connectors().await;
+    let response = open_with(&fx, json!([fx.source, fx.source])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload: Value = sqlx::query_scalar(
+        "SELECT step.payload FROM run_step step JOIN run ON run.id = step.run_id \
+         JOIN \"case\" ON \"case\".id = run.case_id WHERE team_id = $1 AND seq = 0",
+    )
+    .bind(fx.team)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("question step");
+    assert_eq!(payload["connectors"], json!([fx.source]));
 }

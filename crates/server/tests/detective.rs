@@ -145,7 +145,7 @@ async fn fx_inner(
 
 /// Open a case with the live toolset snapshot and the default budget; returns the run id.
 async fn open(fx: &Fx) -> Uuid {
-    let toolset = detective::snapshot_toolset(&fx.state, fx.team)
+    let toolset = detective::snapshot_toolset(&fx.state, fx.team, std::slice::from_ref(&fx.source))
         .await
         .expect("snapshot");
     assert_eq!(toolset.len(), 1, "the fake source shares one tool");
@@ -154,7 +154,7 @@ async fn open(fx: &Fx) -> Uuid {
         &mut conn,
         fx.team,
         "why is checkout slow?",
-        &[],
+        std::slice::from_ref(&fx.source),
         fx.user,
         serde_json::to_value(&toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),

@@ -12,7 +12,7 @@ use serde_json::json;
 /// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`,
 /// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
 /// `password_too_long`, `invalid_input`, `already_exists`, `local_auth_disabled`, `not_found`, `exceeds_ceiling`,
-/// `cannot_delete_self`, `account_has_cases`.
+/// `cannot_delete_self`, `account_has_cases`, `connector_not_allowed`, `run_in_progress`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,
@@ -21,7 +21,7 @@ pub enum ApiError {
     InvalidCredentials,
     TooManyAttempts,
     NotFound,
-    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`, `cannot_delete_self` or `account_has_cases`.
+    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`, `cannot_delete_self` or `account_has_cases`, `connector_not_allowed`, `run_in_progress`.
     Conflict(&'static str),
     /// Holds one of the codes above.
     BadRequest(&'static str),
