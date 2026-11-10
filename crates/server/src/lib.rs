@@ -117,8 +117,8 @@ struct MeResponse {
     csrf_token: String,
 }
 
-async fn me(user: CurrentUser) -> ApiResult<Json<MeResponse>> {
-    user.require(Action::ViewPortal)?;
+async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<MeResponse>> {
+    user.require(&state, Action::ViewPortal).await?;
 
     Ok(Json(MeResponse {
         subject: user.principal.subject,
@@ -143,7 +143,7 @@ async fn tools_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<ToolsResponse>> {
-    user.require(Action::ViewPortal)?;
+    user.require(&state, Action::ViewPortal).await?;
 
     let tools = state.tools.statuses(&user.principal).await;
 

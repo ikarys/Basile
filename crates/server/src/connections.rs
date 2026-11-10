@@ -74,7 +74,7 @@ pub(crate) async fn status(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<ConnectionsStatus>> {
-    user.require(Action::ManagePlatform)?;
+    user.require(&state, Action::ManagePlatform).await?;
 
     let checks: Vec<_> = state
         .mcp
@@ -142,7 +142,7 @@ pub(crate) async fn llm_test(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<LlmTestResponse>> {
-    user.require(Action::ManagePlatform)?;
+    user.require(&state, Action::ManagePlatform).await?;
 
     let Some(llm) = state.llm.as_ref() else {
         return Err(ApiError::BadRequest(
@@ -207,7 +207,7 @@ pub(crate) async fn usage(
     user: CurrentUser,
     Query(query): Query<UsageQuery>,
 ) -> ApiResult<Json<UsageResponse>> {
-    user.require(Action::ManagePlatform)?;
+    user.require(&state, Action::ManagePlatform).await?;
 
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let since = chrono::Utc::now() - chrono::Duration::days(days);
