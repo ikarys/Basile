@@ -31,12 +31,15 @@ export interface AuditPage {
   next_before_id: number | null;
 }
 
+/** An API failure; `code` is the server's stable error code, when the body carried one. */
 export class HttpError extends Error {
   status: number;
+  code?: string;
 
-  constructor(status: number, message?: string) {
-    super(message ?? `HTTP ${status}`);
+  constructor(status: number, code?: string) {
+    super(code ?? `HTTP ${status}`);
     this.status = status;
+    this.code = code;
     this.name = "HttpError";
   }
 }
@@ -204,18 +207,18 @@ export async function testLlm(csrf: string): Promise<LlmTestResult> {
   });
 
   if (!response.ok) {
-    let message: string | undefined;
+    let code: string | undefined;
 
     try {
       const data = (await response.json()) as { error?: string };
       if (data && typeof data.error === "string") {
-        message = data.error;
+        code = data.error;
       }
     } catch {
       // The response body was not JSON.
     }
 
-    throw new HttpError(response.status, message);
+    throw new HttpError(response.status, code);
   }
 
   return (await response.json()) as LlmTestResult;

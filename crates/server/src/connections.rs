@@ -146,9 +146,7 @@ pub(crate) async fn llm_test(
     user.require(&state, Action::ManagePlatform).await?;
 
     let Some(llm) = state.llm.as_ref() else {
-        return Err(ApiError::BadRequest(
-            "the LLM gateway is not configured".to_string(),
-        ));
+        return Err(ApiError::BadRequest("llm_not_configured"));
     };
 
     let model = llm.model().to_string();
@@ -279,5 +277,20 @@ fn short_error(error: &anyhow::Error) -> String {
         message.chars().take(200).collect()
     } else {
         message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_error;
+
+    #[test]
+    fn short_error_counts_characters() {
+        let cjk = short_error(&anyhow::anyhow!("監".repeat(300)));
+        assert_eq!(cjk.chars().count(), 200);
+        assert!(cjk.chars().all(|c| c == '監'));
+
+        let emoji = short_error(&anyhow::anyhow!("🔥".repeat(300)));
+        assert_eq!(emoji.chars().count(), 200);
     }
 }

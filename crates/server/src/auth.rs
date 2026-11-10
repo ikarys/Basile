@@ -179,29 +179,29 @@ async fn callback(
     };
 
     if params.error.is_some() {
-        return Err(ApiError::BadRequest("login failed".to_string()));
+        return Err(ApiError::BadRequest("login_failed"));
     }
 
     let (code, state_param) = match (params.code, params.state) {
         (Some(code), Some(state)) => (code, state),
-        _ => return Err(ApiError::BadRequest("invalid login state".to_string())),
+        _ => return Err(ApiError::BadRequest("invalid_login_state")),
     };
 
     let login_cookie = jar
         .get(LOGIN_COOKIE)
-        .ok_or_else(|| ApiError::BadRequest("invalid login state".to_string()))?;
+        .ok_or_else(|| ApiError::BadRequest("invalid_login_state"))?;
     let login = LoginState::decode(login_cookie.value())
-        .ok_or_else(|| ApiError::BadRequest("invalid login state".to_string()))?;
+        .ok_or_else(|| ApiError::BadRequest("invalid_login_state"))?;
 
     if state_param != login.state {
-        return Err(ApiError::BadRequest("invalid login state".to_string()));
+        return Err(ApiError::BadRequest("invalid_login_state"));
     }
 
     let identity = match oidc.finish(code, &login).await {
         Ok(identity) => identity,
         Err(error) => {
             tracing::warn!(error = %error, "OIDC login failed");
-            return Err(ApiError::BadRequest("login failed".to_string()));
+            return Err(ApiError::BadRequest("login_failed"));
         }
     };
 

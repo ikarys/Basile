@@ -6,11 +6,16 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
 
 /// Errors returned by API handlers.
+///
+/// The body is always `{"error": "<code>"}` with a code from a closed set, so clients translate
+/// it and nothing server-side leaks: `unauthenticated`, `forbidden`, `internal`,
+/// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,
     Forbidden,
-    BadRequest(String),
+    /// Holds one of the codes above.
+    BadRequest(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -25,14 +30,14 @@ impl IntoResponse for ApiError {
             Self::Forbidden => {
                 (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response()
             }
-            Self::BadRequest(message) => {
-                (StatusCode::BAD_REQUEST, Json(json!({ "error": message }))).into_response()
+            Self::BadRequest(code) => {
+                (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response()
             }
             Self::Internal(error) => {
                 tracing::error!(error = %error, "internal server error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "internal error" })),
+                    Json(json!({ "error": "internal" })),
                 )
                     .into_response()
             }
