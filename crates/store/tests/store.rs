@@ -864,7 +864,13 @@ async fn heartbeat_fails_after_lease_lost() {
     let job = jobs::claim(&mut conn, "w1", &kind).await.unwrap().unwrap();
     assert!(jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
 
-    jobs::requeue_stale(&mut conn, Duration::zero())
+    // Aged only this job: a global zero-age requeue steals the running jobs of parallel tests.
+    sqlx::query("UPDATE job SET locked_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(job.id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jobs::requeue_stale(&mut conn, Duration::minutes(30))
         .await
         .unwrap();
     assert!(!jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
