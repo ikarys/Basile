@@ -34,6 +34,15 @@ pub async fn list(conn: &mut PgConnection) -> Result<Vec<Team>> {
     raw::<_, Team>(conn, "SELECT * FROM team ORDER BY name", vec![]).await
 }
 
+/// Whether a team with this id exists.
+pub async fn exists(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
+    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM team WHERE id = $1)")
+        .bind(id)
+        .fetch_one(conn)
+        .await
+        .map_err(crate::db)
+}
+
 /// Delete a team; its groups, members and tool policies go with it.
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> Result<()> {
     raw_execute(

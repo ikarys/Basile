@@ -20,11 +20,6 @@ use crate::tool_toggles::{closed, effective_set};
 /// contain an underscore, so the first `__` splits unambiguously.
 const SEPARATOR: &str = "__";
 
-/// Routes of the cases API.
-pub fn routes() -> axum::Router<AppState> {
-    api::routes()
-}
-
 /// One tool a run may call, frozen at case start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {

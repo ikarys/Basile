@@ -295,10 +295,27 @@ async fn other_team_cannot_read_case_or_evidence() {
 async fn malformed_ids_do_not_panic() {
     let state = state_llm(true).await;
     let viewer = member(&state, team(&state).await, TeamRole::Viewer).await;
-    for path in ["/api/cases/nope", "/api/evidence/nope", "/api/evidence/-1"] {
+    for path in ["/api/cases/nope", "/api/evidence/nope", "/api/evidence/1.5"] {
         let response = request(state.clone(), get_with_cookie(path, &viewer.cookie)).await;
-        assert!(response.status().is_client_error(), "{path}");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
     }
+    let response = request(state, get_with_cookie("/api/evidence/-1", &viewer.cookie)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admin_opening_case_for_unknown_team_is_404() {
+    let state = state_llm(true).await;
+    let (subject, cookie, csrf) = login(&state, &["admin"], HOUR).await;
+    let admin = Session {
+        subject,
+        cookie,
+        csrf,
+    };
+    assert_eq!(
+        open_case(&state, &admin, Uuid::new_v4(), "why?").await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -360,6 +377,21 @@ async fn steps_never_carry_raw_tool_output() {
     let team = team(&state).await;
     let viewer = member(&state, team, TeamRole::Viewer).await;
     let (case, run, evidence) = seed(&state, team, &viewer).await;
+    let mut conn = state.pool.acquire().await.expect("connection");
+    cases::append_step(
+        &mut conn,
+        run,
+        "tool_result",
+        json!({
+            "evidence_id": evidence,
+            "raw": MARKER,
+            "compact": MARKER,
+            "extra": { "nested": MARKER },
+        }),
+    )
+    .await
+    .expect("hostile step");
+    drop(conn);
     finish(&state, run).await;
 
     let detail = body_text(
