@@ -1,4 +1,5 @@
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { useI18n } from "./i18n";
 
 export function Answer({
@@ -22,8 +23,9 @@ export function Answer({
   });
 
   return (
-    <div className="space-y-3 text-sm leading-relaxed [&_code]:rounded [&_code]:bg-deck-2 [&_code]:px-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-deck-2 [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5">
+    <div className="space-y-3 text-sm leading-relaxed [&_code]:rounded [&_code]:bg-deck-2 [&_code]:px-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-deck-2 [&_pre]:p-3 [&_table]:block [&_table]:overflow-x-auto [&_td]:border [&_td]:border-rule [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-rule [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_ul]:list-disc [&_ul]:pl-5">
       <Markdown
+        remarkPlugins={[remarkGfm]}
         skipHtml
         disallowedElements={["img"]}
         components={{
