@@ -1,8 +1,9 @@
 //! Admin endpoints for platform connection health and usage.
 
-use alert_sleuth_connectors::llm::Llm;
+use alert_sleuth_connectors::llm::{Llm, extract_json};
 use alert_sleuth_connectors::mcp::{McpServer, McpTool};
 use alert_sleuth_domain::policy::Action;
+use alert_sleuth_store::PgConnection;
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use axum::extract::{Query, State};
 use axum::response::Json;
@@ -153,52 +154,69 @@ pub(crate) async fn llm_test(
     let model = llm.model().to_string();
     let started = Instant::now();
 
-    let result = ai::chat_json(
+    let completion = match ai::chat(
         &state,
-        &user.principal.subject,
-        "connections.llm-test",
         "You are a health check. Reply with a JSON object only.",
         "Reply with {\"status\":\"ok\"}.",
     )
-    .await;
+    .await
+    {
+        Ok(completion) => completion,
+        Err(error) => {
+            // No tokens are known when the call itself failed, so only the audit row is written.
+            if matches!(error, ApiError::Internal(_)) {
+                let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+                record_audit(&mut conn, &user, Outcome::Error, json!({ "model": model })).await?;
+            }
+            return Err(error);
+        }
+    };
 
     let latency_ms = elapsed_ms(started);
+    let prompt_tokens = i64::try_from(completion.prompt_tokens).unwrap_or(i64::MAX);
+    let completion_tokens = i64::try_from(completion.completion_tokens).unwrap_or(i64::MAX);
+    let reply = extract_json(&completion.content);
+    let outcome = if reply.is_some() {
+        Outcome::Ok
+    } else {
+        Outcome::Error
+    };
 
-    match result {
-        Ok((reply, completion)) => {
-            let prompt_tokens = i64::try_from(completion.prompt_tokens).unwrap_or(i64::MAX);
-            let completion_tokens = i64::try_from(completion.completion_tokens).unwrap_or(i64::MAX);
+    // Tokens are spent even when the reply is unusable, so usage is committed either way.
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    ai::record_usage(
+        &mut tx,
+        &user.principal.subject,
+        "connections.llm-test",
+        &model,
+        &completion,
+    )
+    .await?;
+    record_audit(
+        &mut tx,
+        &user,
+        outcome,
+        json!({
+            "model": model,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "latency_ms": latency_ms,
+        }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
 
-            record_audit(
-                &state,
-                &user,
-                Outcome::Ok,
-                json!({
-                    "model": model,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "latency_ms": latency_ms,
-                }),
-            )
-            .await?;
+    let reply = reply
+        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("model reply is not a JSON object")))?;
 
-            Ok(Json(LlmTestResponse {
-                ok: true,
-                reply,
-                model,
-                prompt_tokens,
-                completion_tokens,
-                latency_ms,
-            }))
-        }
-        Err(error) => {
-            if matches!(error, ApiError::Internal(_)) {
-                record_audit(&state, &user, Outcome::Error, json!({ "model": model })).await?;
-            }
-
-            Err(error)
-        }
-    }
+    Ok(Json(LlmTestResponse {
+        ok: true,
+        reply,
+        model,
+        prompt_tokens,
+        completion_tokens,
+        latency_ms,
+    }))
 }
 
 /// Return usage totals for the requested number of days.
@@ -230,15 +248,13 @@ pub(crate) async fn usage(
 }
 
 async fn record_audit(
-    state: &AppState,
+    conn: &mut PgConnection,
     user: &CurrentUser,
     outcome: Outcome,
     details: serde_json::Value,
 ) -> ApiResult<()> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
-
     audit::record(
-        &mut tx,
+        conn,
         NewAuditEvent {
             actor: &user.principal.subject,
             actor_name: &user.principal.name,
@@ -248,11 +264,7 @@ async fn record_audit(
             details,
         },
     )
-    .await
-    .map_err(|e| ApiError::Internal(anyhow::anyhow!("{e}")))?;
-
-    alert_sleuth_store::commit(tx).await?;
-
+    .await?;
     Ok(())
 }
 

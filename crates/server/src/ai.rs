@@ -1,47 +1,41 @@
-//! LLM calls made on behalf of a user, with usage recorded.
+//! LLM calls made on behalf of a user, and the usage ledger entry they owe.
 
-use alert_sleuth_connectors::llm::{Completion, extract_json};
+use alert_sleuth_connectors::llm::Completion;
+use alert_sleuth_store::PgConnection;
 use serde_json::json;
 
-use crate::{AppState, error::ApiError};
+use crate::AppState;
+use crate::error::{ApiError, ApiResult};
 
-/// Ask the gateway for a JSON object and always record the tokens in the usage ledger under `tool`.
-pub async fn chat_json(
-    state: &AppState,
-    actor: &str,
-    tool: &str,
-    system: &str,
-    user: &str,
-) -> crate::error::ApiResult<(serde_json::Value, Completion)> {
+/// One completion from the gateway. Holds no database connection while the model works.
+pub async fn chat(state: &AppState, system: &str, user: &str) -> ApiResult<Completion> {
     let llm = state
         .llm
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("the LLM gateway is not configured".to_string()))?;
 
     let messages = vec![json!({ "role": "user", "content": user })];
-    let completion = llm
-        .chat(
-            system,
-            messages,
-            json!([]),
-            std::time::Duration::from_secs(120),
-        )
+    llm.chat(system, messages, json!([]))
         .await
-        .map_err(ApiError::Internal)?;
+        .map_err(ApiError::Internal)
+}
 
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+/// Record the tokens a completion spent; call it in the same transaction as the action's audit row.
+pub async fn record_usage(
+    conn: &mut PgConnection,
+    actor: &str,
+    tool: &str,
+    model: &str,
+    completion: &Completion,
+) -> ApiResult<()> {
     alert_sleuth_store::usage::record(
-        &mut conn,
+        conn,
         actor,
         tool,
-        llm.model(),
+        model,
         i64::try_from(completion.prompt_tokens).unwrap_or(i64::MAX),
         i64::try_from(completion.completion_tokens).unwrap_or(i64::MAX),
     )
     .await?;
-
-    // Tokens are spent even when the reply is unusable, so usage is recorded first.
-    let value = extract_json(&completion.content)
-        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("model reply is not a JSON object")))?;
-    Ok((value, completion))
+    Ok(())
 }

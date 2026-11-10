@@ -23,6 +23,8 @@ config:
   llmBaseUrl: ""
   llmModel: ""
   llmMaxTokens: ""
+  # Seconds one completion may take, 1 to 600 (server default 120).
+  llmTimeoutSecs: ""
   rustLog: info
 # File-backed config is mounted only when set, keeping the pod surface small.
 tools: ""

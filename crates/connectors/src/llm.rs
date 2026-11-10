@@ -13,6 +13,8 @@ pub struct LlmConfig {
     pub api_key: Option<String>,
     pub model: String,
     pub max_tokens: u32,
+    /// How long one completion may take before it is abandoned.
+    pub timeout: Duration,
 }
 
 impl std::fmt::Debug for LlmConfig {
@@ -25,6 +27,7 @@ impl std::fmt::Debug for LlmConfig {
             )
             .field("model", &self.model)
             .field("max_tokens", &self.max_tokens)
+            .field("timeout", &self.timeout)
             .finish()
     }
 }
@@ -66,15 +69,15 @@ impl Llm {
             .map(|models| models.into_iter().map(|m| m.id).collect())
     }
 
-    /// One chat completion. Fails after `timeout`.
+    /// One chat completion. Fails after the configured timeout.
     pub async fn chat(
         &self,
         system: &str,
         messages: Vec<serde_json::Value>,
         tools: serde_json::Value,
-        timeout: Duration,
     ) -> anyhow::Result<Completion> {
         let config = self.config.clone();
+        let timeout = config.timeout;
         let system = system.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_task = stop.clone();
@@ -163,6 +166,7 @@ mod tests {
             api_key: Some("secret-key".into()),
             model: "model".into(),
             max_tokens: 10,
+            timeout: Duration::from_secs(1),
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret-key"));

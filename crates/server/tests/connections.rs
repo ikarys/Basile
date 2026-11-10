@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use common::*;
 use serde_json::Value;
+use std::time::Duration;
 
 async fn start_fake_llm() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -102,6 +103,7 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
         api_key: None,
         model: "fake-model".to_string(),
         max_tokens: 64,
+        timeout: Duration::from_secs(5),
     });
 
     let mcp = alert_sleuth_connectors::mcp::from_yaml(
@@ -172,6 +174,7 @@ async fn llm_test_records_usage_and_audit() {
         api_key: None,
         model: "fake-model".to_string(),
         max_tokens: 64,
+        timeout: Duration::from_secs(5),
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
@@ -249,6 +252,7 @@ async fn operator_cannot_test_llm_and_no_usage_is_written() {
         api_key: None,
         model: "fake-model".to_string(),
         max_tokens: 64,
+        timeout: Duration::from_secs(5),
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
@@ -271,4 +275,42 @@ async fn operator_cannot_test_llm_and_no_usage_is_written() {
         .expect("usage count");
 
     assert_eq!(usage_count, 0);
+}
+
+#[tokio::test]
+async fn llm_test_writes_usage_and_audit_together() {
+    let base_url = start_fake_llm().await;
+    let llm = Some(LlmConfig {
+        base_url,
+        api_key: None,
+        model: "fake-model".to_string(),
+        max_tokens: 64,
+        timeout: Duration::from_secs(5),
+    });
+
+    let state = state_with_llm_mcp(llm, Vec::new()).await;
+    let (subject, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+
+    let response = request(
+        state.clone(),
+        post_with_cookie("/api/connections/llm-test", &cookie, Some(&csrf)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let mut conn = state.pool.acquire().await.expect("acquire connection");
+    let usage_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_record WHERE actor = $1")
+        .bind(&subject)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("usage count");
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_event WHERE actor = $1 AND action = 'llm.test'",
+    )
+    .bind(&subject)
+    .fetch_one(&mut *conn)
+    .await
+    .expect("audit count");
+
+    assert_eq!((usage_count, audit_count), (1, 1));
 }

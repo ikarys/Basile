@@ -16,7 +16,7 @@ pub struct Config {
     pub tools_file: Option<String>,
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
     pub web_dir: Option<String>,
-    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`); AI features are off when unset.
+    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`); AI features are off when unset.
     pub llm: Option<alert_sleuth_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
@@ -121,12 +121,23 @@ impl Config {
                     .unwrap_or_else(|| "4096".to_string())
                     .parse()
                     .map_err(|e| anyhow::anyhow!("LLM_MAX_TOKENS must be an integer: {e}"))?;
+                let timeout_secs: u64 = get("LLM_TIMEOUT_SECS")
+                    .unwrap_or_else(|| "120".to_string())
+                    .parse()
+                    .ok()
+                    .filter(|secs| (1..=600).contains(secs))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "LLM_TIMEOUT_SECS must be a number of seconds from 1 to 600"
+                        )
+                    })?;
 
                 Some(alert_sleuth_connectors::llm::LlmConfig {
                     base_url,
                     api_key,
                     model,
                     max_tokens,
+                    timeout: std::time::Duration::from_secs(timeout_secs),
                 })
             }
             None => None,
@@ -369,6 +380,35 @@ mod tests {
             err.to_string()
                 .starts_with("LLM_MAX_TOKENS must be an integer")
         );
+    }
+
+    #[test]
+    fn llm_timeout_default_and_bounds() {
+        let with_timeout = |value: Option<&str>| {
+            let mut vars = vec![
+                ("DATABASE_URL", "postgres://test"),
+                ("PUBLIC_URL", "http://localhost"),
+                ("LLM_BASE_URL", "https://llm.example"),
+                ("LLM_MODEL", "model"),
+            ];
+            vars.extend(value.map(|value| ("LLM_TIMEOUT_SECS", value)));
+            Config::from_lookup(lookup(&vars))
+        };
+
+        let timeout = |value| {
+            with_timeout(value)
+                .expect("config loads")
+                .llm
+                .expect("llm is configured")
+                .timeout
+        };
+        assert_eq!(timeout(None), std::time::Duration::from_secs(120));
+        assert_eq!(timeout(Some("30")), std::time::Duration::from_secs(30));
+
+        for value in ["0", "601", "abc"] {
+            let err = with_timeout(Some(value)).expect_err("out-of-range timeout is rejected");
+            assert!(err.to_string().contains("LLM_TIMEOUT_SECS"), "{value}");
+        }
     }
 
     #[test]

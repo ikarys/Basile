@@ -10,6 +10,7 @@ pub mod users;
 use rango::prelude::*;
 
 pub use rango::{Error, PgPool, Result};
+pub use sqlx::PgConnection;
 
 /// Connect to Postgres.
 pub async fn connect(url: &str) -> Result<PgPool> {
