@@ -292,10 +292,12 @@ pub async fn set_run_state(
     Ok(changed > 0)
 }
 
-/// Ask a run to stop. False when the run is already terminal.
+/// Ask a run to stop. A queued run ends at once (no worker may be free to notice); a running
+/// one stops at its next check. False when the run is already terminal.
 pub async fn request_cancel(conn: &mut PgConnection, run_id: Uuid) -> Result<bool> {
     let changed = sqlx::query(
-        "UPDATE run SET cancel_requested = true, updated_at = now() \
+        "UPDATE run SET cancel_requested = true, updated_at = now(), \
+         status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END \
          WHERE id = $1 AND status IN ('queued', 'running')",
     )
     .bind(run_id)

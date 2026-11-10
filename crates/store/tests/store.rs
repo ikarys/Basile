@@ -1144,3 +1144,31 @@ async fn concurrent_follow_ups_add_one_run() {
         .count();
     assert_eq!(added, 1);
 }
+
+#[tokio::test]
+async fn cancelling_a_queued_run_ends_it_and_frees_the_case() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case, run) = fresh_case(&mut conn).await;
+
+    assert!(cases::request_cancel(&mut conn, run.id.0).await.unwrap());
+    let ended = cases::get_run(&mut conn, run.id.0).await.unwrap().unwrap();
+    assert_eq!(&*ended.status, "cancelled");
+    assert!(
+        !cases::set_run_state(
+            &mut conn,
+            run.id.0,
+            RunStatus::Running,
+            json!({}),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+    );
+    assert!(matches!(
+        add_run_in_tx(&pool, case.id.0, "again", &[]).await,
+        cases::AddRun::Added(_)
+    ));
+}
