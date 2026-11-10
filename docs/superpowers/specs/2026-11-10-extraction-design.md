@@ -29,6 +29,7 @@ In:
 - The internal tool `evidence_search`, offered in Ask and discovery runs.
 - One system-prompt sentence (Ask and discovery) about digests and `evidence_search`.
 - Earlier turns replay each tool result as its first line only (section 5).
+- An Advanced page for platform admins to tune these limits and the run budgets (section 6).
 
 Out: anomaly and change-point detection against earlier periods, time correlation across sources,
 identifier extraction, an LLM extraction pass (all later, if the digest proves insufficient);
@@ -148,7 +149,41 @@ Token cost rules:
 - The digest header therefore carries what a later turn needs to decide whether to look again:
   shape, counts, size.
 
-## 6. Security
+## 6. Advanced settings
+
+Platform-internal settings live in the app (database, UI, audited), not in GitOps files.
+
+- A closed list of integer settings, defined in `domain` (`settings.rs`, pure): key, default, min,
+  max. No free-form keys, no strings.
+
+  | Key | Default | Min | Max |
+  |---|---|---|---|
+  | `digest_max_chars` | 1 500 | 500 | 4 000 |
+  | `search_page_lines` | 30 | 10 | 100 |
+  | `search_max_chars` | 3 000 | 1 000 | 6 000 |
+  | `replay_first_chars` | 200 | 0 | 1 000 |
+  | `run_max_steps` | 30 | 5 | 100 |
+  | `run_max_tool_calls` | 20 | 1 | 100 |
+  | `run_max_tokens` | 200 000 | 20 000 | 2 000 000 |
+  | `run_max_seconds` | 600 | 60 | 3 600 |
+  | `discovery_max_tool_calls` | 60 | 1 | 200 |
+
+  `replay_first_chars` is the length kept for a small, header-less result in earlier turns
+  (section 5). The run budgets replace `Budget::DEFAULT` and the discovery override; the defaults
+  are today's values.
+- Store: one table `platform_setting` (`key` VARCHAR(64) PRIMARY KEY, `value` BIGINT, `updated_by`
+  UUID NULL, `updated_at`). A missing row means the default. Values are read once when a run
+  starts and frozen for that run, like the map.
+- API, `ManagePlatform` through `policy::can`, denials audited:
+  - `GET /api/platform/settings` → every setting with value, default, min, max.
+  - `PUT /api/platform/settings/{key}` `{value: integer | null}`: `null` resets to the default
+    (deletes the row); an unknown key or a value out of range → 400 `invalid_input`. Audited
+    `platform_setting_updated` with key, old and new value (numbers, never secret).
+- Web: `/platform/advanced`, "Advanced" in the Platform navigation (admins only). One row per
+  setting: label and one-line help (en/fr), number input bounded by min/max, the default shown,
+  Save and Reset per row. Changes apply to the next run.
+
+## 7. Security
 
 Each claim goes into `SECURITY.md` with its test.
 
@@ -159,8 +194,10 @@ Each claim goes into `SECURITY.md` with its test.
 | Hostile tool output (resource exhaustion) | Depth limit, 500-group merge cap, per-line and total caps | a deeply nested JSON and a 200 000-char input digest within the budget |
 | Secret leakage | The digest and the search read the already-redacted raw only | a token in a tool result is absent from the digest and the search result |
 | Prompt injection through tool output | The digest header is generated, raw text only appears inside it as data; unchanged system-prompt rule | in a digested result, a raw line starting with `[digest]` is never the first line |
+| Broken access control | `ManagePlatform` on the settings endpoints, audited denials | 403 for operator and viewer |
+| Hostile input (resource exhaustion through settings) | Closed key list, integer range checked server-side | out-of-range and unknown key give 400 |
 
-## 7. Testing
+## 8. Testing
 
 - `forensics`, on fixed fixtures (written by hand, small): Loki streams JSON, Prometheus matrix
   and vector, Elastic hits, JSON Lines logs, plain text logs with a rare error line (it appears
@@ -169,5 +206,8 @@ Each claim goes into `SECURITY.md` with its test.
 - `server`, with the 2a fake LLM and fake MCP: a large tool result's digest is what the next LLM
   request carries; in a follow-up turn the same result is replayed as its header line only; `evidence_search` paging, query, JSON pretty lines, refusal for another case's
   evidence, budget counting.
+- Settings: domain range checks; store get/set/reset; server: a changed `digest_max_chars` and
+  `run_max_tool_calls` apply to the next run, not the running one; 403 and 400 cases.
+- `web`: typecheck and build; a manual pass of the Advanced page.
 - No new crate dependency: `serde_json` (already a workspace crate dependency) is added to
   `forensics`.
