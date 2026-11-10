@@ -40,7 +40,7 @@ fn calls(list: Vec<Value>) -> Value {
 /// A team that shares one fake source (a read tool `search`) with a scripted model. `result` is
 /// what `search` returns; `{src}` in it stands for the source id.
 async fn fx(result: &str, script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
-    fx_inner(result, script, false).await
+    fx_inner(result, script, false, None).await
 }
 
 /// With `cancel_on_call`, the fake source asks the team's running run to cancel while it
@@ -49,6 +49,7 @@ async fn fx_inner(
     result: &str,
     script: impl FnOnce(&str) -> Vec<Value>,
     cancel_on_call: bool,
+    delay: Option<std::time::Duration>,
 ) -> Fx {
     let source = format!("s{}", Uuid::new_v4().simple());
     let tools = json!([{
@@ -61,7 +62,11 @@ async fn fx_inner(
         "search".to_string(),
         json!(result.replace("{src}", &source)),
     )]);
-    let hook: Option<OnCall> = cancel_on_call.then(|| {
+    let slow: Option<OnCall> = delay.map(|delay| {
+        let hook: OnCall = Arc::new(move || Box::pin(tokio::time::sleep(delay)));
+        hook
+    });
+    let hook: Option<OnCall> = slow.or(cancel_on_call.then(|| {
         let pattern = format!("%{source}%");
         let hook: OnCall = Arc::new(move || {
             let pattern = pattern.clone();
@@ -79,7 +84,7 @@ async fn fx_inner(
             })
         });
         hook
-    });
+    }));
     let (url, mcp_calls) = start_fake_mcp_with(tools, results, hook).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
     let servers = alert_sleuth_connectors::mcp::from_yaml(
@@ -474,6 +479,7 @@ async fn cancel_between_steps() {
             ]
         },
         true,
+        None,
     )
     .await;
     let run_id = open(&fx).await;
@@ -518,6 +524,59 @@ async fn step_budget_is_enforced_inside_a_batch() {
     let all = steps(&fx, run_id).await;
     assert_eq!(of_kind(&all, "rejected").len(), 2);
     assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+}
+
+#[tokio::test]
+async fn wall_time_budget_is_enforced_inside_a_batch() {
+    let fx = fx_inner(
+        "p99 is 4.2 s",
+        |src| {
+            let search = format!("{src}__search");
+            vec![
+                calls(vec![
+                    call("c1", &search, json!({ "q": "a" })),
+                    call("c2", &search, json!({ "q": "b" })),
+                    call("c3", &search, json!({ "q": "c" })),
+                ]),
+                say("partial"),
+            ]
+        },
+        false,
+        Some(std::time::Duration::from_millis(1200)),
+    )
+    .await;
+    let run_id = open(&fx).await;
+    let budget = Budget {
+        max_seconds: 1,
+        ..Budget::DEFAULT
+    };
+    set_budget(&fx, run_id, &budget).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    let all = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&all, "rejected").len(), 2);
+    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+}
+
+#[tokio::test]
+async fn blank_conclusion_is_corrected_once_then_wrapped_up() {
+    let fx = fx("unused", |_| {
+        vec![say("  \n "), say(""), say("partial answer")]
+    })
+    .await;
+    let run_id = open(&fx).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "budget_exhausted");
+    assert_eq!(
+        run.conclusion.as_ref().map(|c| c.0.clone()),
+        Some("partial answer".to_string())
+    );
+    assert_eq!(requests(&fx).len(), 3);
 }
 
 #[tokio::test]

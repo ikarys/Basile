@@ -67,22 +67,32 @@ pub async fn heartbeat(conn: &mut PgConnection, id: Uuid, worker: &str) -> Resul
     Ok(changed > 0)
 }
 
-/// Mark a job complete.
-pub async fn complete(conn: &mut PgConnection, id: Uuid, result: serde_json::Value) -> Result<()> {
+/// Mark a job complete. A no-op unless `worker` still holds the lease.
+pub async fn complete(
+    conn: &mut PgConnection,
+    id: Uuid,
+    worker: &str,
+    result: serde_json::Value,
+) -> Result<()> {
     raw_execute(
         conn,
         "UPDATE job SET status = 'done', locked_at = NULL, locked_by = NULL, \
-         result = $1, updated_at = now() WHERE id = $2",
-        vec![SqlValue::Json(result), SqlValue::Uuid(id)],
+         result = $1, updated_at = now() WHERE id = $2 AND status = 'running' AND locked_by = $3",
+        vec![
+            SqlValue::Json(result),
+            SqlValue::Uuid(id),
+            SqlValue::Text(worker.to_string()),
+        ],
     )
     .await?;
     Ok(())
 }
 
-/// Mark a job failed or retryable.
+/// Mark a job failed or retryable. A no-op unless `worker` still holds the lease.
 pub async fn fail(
     conn: &mut PgConnection,
     id: Uuid,
+    worker: &str,
     error: &str,
     retry_in: Option<chrono::Duration>,
 ) -> Result<()> {
@@ -91,11 +101,13 @@ pub async fn fail(
             raw_execute(
                 conn,
                 "UPDATE job SET status = 'queued', run_after = $1, locked_at = NULL, \
-                 locked_by = NULL, error = $2, updated_at = now() WHERE id = $3",
+                 locked_by = NULL, error = $2, updated_at = now() \
+                 WHERE id = $3 AND status = 'running' AND locked_by = $4",
                 vec![
                     SqlValue::DateTime(Utc::now() + delay),
                     SqlValue::Text(error.to_string()),
                     SqlValue::Uuid(id),
+                    SqlValue::Text(worker.to_string()),
                 ],
             )
             .await?;
@@ -104,8 +116,13 @@ pub async fn fail(
             raw_execute(
                 conn,
                 "UPDATE job SET status = 'failed', locked_at = NULL, locked_by = NULL, \
-                 error = $1, updated_at = now() WHERE id = $2",
-                vec![SqlValue::Text(error.to_string()), SqlValue::Uuid(id)],
+                 error = $1, updated_at = now() \
+                 WHERE id = $2 AND status = 'running' AND locked_by = $3",
+                vec![
+                    SqlValue::Text(error.to_string()),
+                    SqlValue::Uuid(id),
+                    SqlValue::Text(worker.to_string()),
+                ],
             )
             .await?;
         }
@@ -115,12 +132,15 @@ pub async fn fail(
 
 /// Requeue stale running jobs.
 pub async fn requeue_stale(conn: &mut PgConnection, older_than: chrono::Duration) -> Result<u64> {
-    let cutoff = Utc::now() - older_than;
     raw_execute(
         conn,
         "UPDATE job SET status = 'queued', locked_at = NULL, locked_by = NULL, \
-         updated_at = now() WHERE status = 'running' AND locked_at < $1",
-        vec![SqlValue::DateTime(cutoff)],
+         updated_at = now() \
+         WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)",
+        // The DB clock on both sides: `locked_at` is written by the DB, so app clock skew must not count.
+        vec![SqlValue::Double(
+            older_than.num_milliseconds() as f64 / 1000.0,
+        )],
     )
     .await
 }

@@ -26,6 +26,7 @@ const RAW_MAX_CHARS: usize = 200_000;
 /// What the model reads of one result.
 const COMPACT_MAX_CHARS: usize = 4_000;
 const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
+const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
 const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far.";
 
 /// Raised when the run reached a terminal state under us (cancelled elsewhere, or finished by
@@ -336,6 +337,18 @@ impl Ctx<'_> {
         steps: &[(String, Value)],
         text: &str,
     ) -> anyhow::Result<Option<anyhow::Result<()>>> {
+        if text.trim().is_empty() {
+            let asked = steps
+                .iter()
+                .any(|(kind, p)| kind == "notice" && p["text"] == EMPTY_NOTICE);
+            if asked {
+                return self.wrap_up(steps).await.map(|()| Some(Ok(())));
+            }
+            self.step("assistant", json!({ "content": text, "tool_calls": [] }))
+                .await?;
+            self.step("notice", json!({ "text": EMPTY_NOTICE })).await?;
+            return Ok(None);
+        }
         let unsupported = self.unsupported(text).await?;
         let corrected = steps.iter().any(|(kind, payload)| {
             kind == "notice"
@@ -400,7 +413,7 @@ impl Ctx<'_> {
             }
             None => None,
         };
-        let Some(text) = answer else {
+        let Some(text) = answer.filter(|t| !t.trim().is_empty()) else {
             return self
                 .finish(RunStatus::BudgetExhausted, None, None, None)
                 .await;
@@ -431,8 +444,10 @@ impl Ctx<'_> {
             let (kind, payload) = answer("rejected", "reason", "tool not available");
             return self.step(kind, payload).await;
         };
+        self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
         if self.used.tool_calls >= self.budget.max_tool_calls
             || self.used.steps >= self.budget.max_steps
+            || self.used.seconds >= self.budget.max_seconds
         {
             let (kind, payload) = answer("rejected", "reason", "budget reached");
             return self.step(kind, payload).await;
