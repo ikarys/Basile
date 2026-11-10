@@ -2,7 +2,7 @@
 //!
 //! The step log is the source of truth. Each turn rebuilds the conversation from it, so a run
 //! interrupted by a lost lease resumes exactly where it stopped. Tool output is hostile: it is
-//! redacted before it is stored, capped, and only a compacted copy reaches the model. Neither
+//! redacted before it is stored, capped, and only a digest reaches the model. Neither
 //! tool output nor error text is ever logged or put in a step payload.
 
 use std::collections::HashMap;
@@ -14,10 +14,11 @@ use alert_sleuth_domain::memory::{
     SELECTOR_MAX_CHARS, check_entry, check_note, check_proof, has_data,
 };
 use alert_sleuth_domain::run::{Budget, RunStatus, Used};
-use alert_sleuth_forensics::{cap, compact, redact};
+use alert_sleuth_domain::settings::Settings;
+use alert_sleuth_forensics::{cap, digest, redact};
 use alert_sleuth_store::cases::{self, NewEvidence};
 use alert_sleuth_store::map::{self, Forgot};
-use alert_sleuth_store::{PgConnection, usage, users};
+use alert_sleuth_store::{PgConnection, settings, usage, users};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -28,8 +29,10 @@ use crate::AppState;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;
-/// What the model reads of one result.
-const COMPACT_MAX_CHARS: usize = 4_000;
+/// One search line is cut at this many characters.
+const SEARCH_LINE_CHARS: usize = 300;
+/// Longest `evidence_search` query.
+const SEARCH_QUERY_MAX_CHARS: usize = 128;
 const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
 
@@ -63,6 +66,8 @@ struct Ctx<'a> {
     toolset: Vec<ToolSpec>,
     /// Messages of the case's earlier runs, replayed as the model saw them.
     history: Vec<Value>,
+    /// Read once when the run starts, so an edit in the settings page never changes a run in flight.
+    settings: Settings,
     budget: Budget,
     used: Used,
     base_seconds: u64,
@@ -99,6 +104,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
             .collect::<Vec<_>>();
         history.extend(prompt::earlier_turn(&steps, &compact));
     }
+    let settings = settings::load(&mut conn).await?;
     drop(conn);
 
     let used: Used = serde_json::from_value(run.used.0.clone())?;
@@ -114,6 +120,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
         },
         toolset: serde_json::from_value(run.toolset.0.clone())?,
         history,
+        settings,
         budget: serde_json::from_value(run.budget.0.clone())?,
         base_seconds: used.seconds,
         used,
@@ -565,7 +572,7 @@ impl Ctx<'_> {
                 tool: spec.tool.clone(),
                 arguments,
                 raw_sha256: format!("{:x}", Sha256::digest(raw.as_bytes())),
-                compact: compact(&raw, COMPACT_MAX_CHARS),
+                compact: digest(&raw, truncated, self.settings.digest_max_chars),
                 raw,
                 raw_chars,
                 truncated,
@@ -625,13 +632,61 @@ impl Ctx<'_> {
     /// hostile model output; a failure of any kind is an answer, never a failed run. Selectors,
     /// notes, reasons and queries are never logged.
     async fn memory_call(&self, spec: &ToolSpec, args: &Value) -> String {
-        match self.memory_run(&spec.tool, args).await {
-            Ok(answer) => answer.to_string(),
+        let answer = if spec.tool == "evidence_search" {
+            self.evidence_search(args).await
+        } else {
+            self.memory_run(&spec.tool, args)
+                .await
+                .map(|answer| answer.to_string())
+        };
+        match answer {
+            Ok(answer) => answer,
             Err(_) => {
                 tracing::warn!(run = %self.run_id, tool = %spec.tool, "memory tool failed");
                 json!({ "refused": STORE_FAILED }).to_string()
             }
         }
+    }
+
+    /// Read the stored raw of one evidence row of this case. Plain text on success, the memory
+    /// tools' `{"refused": ...}` otherwise; the query is hostile and only ever matched literally.
+    async fn evidence_search(&self, args: &Value) -> anyhow::Result<String> {
+        let refuse = |message: &str| Ok(json!({ "refused": message }).to_string());
+        let query = match &args["query"] {
+            Value::Null => None,
+            Value::String(q)
+                if (1..=SEARCH_QUERY_MAX_CHARS).contains(&q.chars().count())
+                    && !q.chars().any(char::is_control) =>
+            {
+                Some(q.as_str())
+            }
+            _ => return refuse("query must be 1 to 128 characters without control characters."),
+        };
+        let page = match &args["page"] {
+            Value::Null => 0,
+            page => match page.as_u64().and_then(|p| usize::try_from(p).ok()) {
+                Some(page) => page,
+                None => return refuse("page must be an integer, 0 or more."),
+            },
+        };
+        let Some(id) = args["evidence_id"].as_i64() else {
+            return refuse("evidence_id must be an integer.");
+        };
+        let mut conn = self.conn().await?;
+        let found = cases::get_evidence(&mut conn, id)
+            .await?
+            .filter(|e| e.case_id.0 == self.case_id);
+        let Some(evidence) = found else {
+            return refuse("No such evidence in this case.");
+        };
+        Ok(search_page(
+            &evidence.raw.0,
+            query,
+            page,
+            id,
+            self.settings.search_page_lines,
+            self.settings.search_max_chars,
+        ))
     }
 
     async fn memory_run(&self, tool: &str, args: &Value) -> anyhow::Result<Value> {
@@ -805,6 +860,51 @@ impl Ctx<'_> {
     }
 }
 
+/// One page of the lines of `raw` that contain `query` (all lines when absent), numbered from 1.
+/// JSON is pretty-printed first so a one-line answer still has lines. The query is a literal,
+/// never compiled; the result stays within `max` characters, header included.
+fn search_page(
+    raw: &str,
+    query: Option<&str>,
+    page: usize,
+    id: i64,
+    lines: usize,
+    max: usize,
+) -> String {
+    let pretty = serde_json::from_str::<Value>(raw)
+        .ok()
+        .filter(|v| v.is_object() || v.is_array())
+        .and_then(|v| serde_json::to_string_pretty(&v).ok());
+    let text = pretty.as_deref().unwrap_or(raw);
+    let needle = query.map(str::to_lowercase);
+    let total = text.lines().count();
+    let hits: Vec<(usize, &str)> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            needle
+                .as_ref()
+                .is_none_or(|needle| line.to_lowercase().contains(needle))
+        })
+        .collect();
+    let pages = hits.len().div_ceil(lines).max(1);
+    let mut out = format!(
+        "[search] evidence {id}: {} matching lines of {total}; page {page} of {pages}.",
+        hits.len()
+    );
+    let mut used = out.chars().count();
+    for (at, line) in hits.iter().skip(page.saturating_mul(lines)).take(lines) {
+        let line: String = line.chars().take(SEARCH_LINE_CHARS).collect();
+        let line = format!("\n{}: {line}", at + 1);
+        used += line.chars().count();
+        if used > max {
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 const STORE_FAILED: &str = "The map is unavailable right now.";
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -888,6 +988,65 @@ fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn numbered(n: usize) -> String {
+        (1..=n)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn search_pages_and_numbers_lines() {
+        let raw = numbered(5);
+        let first = search_page(&raw, None, 0, 7, 2, 3000);
+        assert_eq!(
+            first,
+            "[search] evidence 7: 5 matching lines of 5; page 0 of 3.\n1: line 1\n2: line 2"
+        );
+        let last = search_page(&raw, None, 2, 7, 2, 3000);
+        assert!(last.ends_with("\n5: line 5"), "{last}");
+        let some = search_page(&raw, Some("LINE 4"), 0, 7, 2, 3000);
+        assert!(some.starts_with("[search] evidence 7: 1 matching lines of 5; page 0 of 1."));
+        assert!(some.ends_with("\n4: line 4"), "{some}");
+    }
+
+    #[test]
+    fn search_is_literal_not_regex() {
+        let raw = "a1b\naXXb\na.*b";
+        let out = search_page(raw, Some("a.*b"), 0, 1, 30, 3000);
+        assert!(out.contains("1 matching lines of 3"), "{out}");
+        assert!(out.ends_with("\n3: a.*b"), "{out}");
+    }
+
+    #[test]
+    fn search_pretty_prints_json() {
+        let out = search_page(r#"{"a":{"b":"needle"}}"#, Some("needle"), 0, 1, 30, 3000);
+        assert!(out.contains("1 matching lines of 5"), "{out}");
+        assert!(out.ends_with("\n3:     \"b\": \"needle\""), "{out}");
+    }
+
+    #[test]
+    fn search_page_past_the_end_is_empty() {
+        let out = search_page(&numbered(40), None, 9, 1, 30, 3000);
+        assert_eq!(
+            out,
+            "[search] evidence 1: 40 matching lines of 40; page 9 of 2."
+        );
+    }
+
+    #[test]
+    fn search_respects_max_chars() {
+        let raw = (0..50)
+            .map(|_| "x".repeat(100))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = search_page(&raw, None, 0, 1, 30, 1000);
+        assert!(out.chars().count() <= 1000, "{}", out.chars().count());
+        assert!(out.lines().count() > 3);
+        let cut = search_page(&"y".repeat(5000), None, 0, 1, 30, 1000);
+        assert!(cut.chars().count() <= 1000);
+    }
 
     #[test]
     fn hostile_usage_figures_saturate() {
