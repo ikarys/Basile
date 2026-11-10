@@ -1,6 +1,6 @@
 //! The audit log listing endpoint.
 
-use alert_sleuth_domain::policy::Action;
+use alert_sleuth_domain::policy::{Action, Scope};
 use alert_sleuth_store::audit;
 use axum::extract::{Query, State};
 use axum::response::Json;
@@ -49,7 +49,8 @@ pub(crate) async fn audit_handler(
     user: CurrentUser,
     Query(query): Query<AuditQuery>,
 ) -> ApiResult<Json<AuditListResponse>> {
-    user.require(&state, Action::ViewAudit).await?;
+    user.require(&state, Action::ViewAudit, Scope::Platform)
+        .await?;
 
     let actor = query.actor.filter(|value| !value.is_empty());
     let action = query.action.filter(|value| !value.is_empty());

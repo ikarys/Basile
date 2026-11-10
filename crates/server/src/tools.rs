@@ -1,4 +1,4 @@
-use alert_sleuth_domain::{Principal, Role};
+use alert_sleuth_domain::{Principal, TeamRole};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ pub struct ExternalTool {
     pub description: String,
     pub url: String,
     pub health_url: Option<String>,
-    pub required_role: Role,
+    pub required_role: TeamRole,
 }
 
 /// In-memory registry of external tools.
@@ -90,7 +90,7 @@ impl Registry {
                 );
             }
 
-            let required_role = Role::parse(&tool.required_role).ok_or_else(|| {
+            let required_role = TeamRole::parse(&tool.required_role).ok_or_else(|| {
                 anyhow::anyhow!(
                     "tool {}: invalid required_role '{}'",
                     tool.id,
@@ -134,10 +134,12 @@ impl Registry {
             .tools
             .iter()
             .filter(|tool| {
-                principal
-                    .roles
-                    .iter()
-                    .any(|role| *role >= tool.required_role)
+                principal.access.platform_admin
+                    || principal
+                        .access
+                        .memberships
+                        .iter()
+                        .any(|m| m.role >= tool.required_role)
             })
             .collect();
 
@@ -253,7 +255,7 @@ mod tests {
         assert_eq!(tool.description, "");
         assert_eq!(tool.url, "https://grafana.example.com");
         assert_eq!(tool.health_url, None);
-        assert_eq!(tool.required_role, Role::Viewer);
+        assert_eq!(tool.required_role, TeamRole::Viewer);
     }
 
     #[test]

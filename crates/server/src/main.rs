@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
-    if oidc.is_none() {
+    if oidc.is_none() && cfg.auth_sources.oidc {
         #[cfg(feature = "dev-auth")]
         tracing::warn!("OIDC not configured: dev-auth login only");
 

@@ -3,7 +3,7 @@
 #   id             lowercase letters, digits and dashes, unique
 #   url            where the card links to
 #   health_url     optional; polled by the server, 2xx = up
-#   required_role  viewer (default), operator or admin
+#   required_role  viewer (default), operator or team_admin (held in any team; platform admins see all)
 #   enabled        optional, default true; disabled entries are still validated, then hidden
 tools:
   - id: portal-api

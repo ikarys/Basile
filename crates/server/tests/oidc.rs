@@ -1,6 +1,6 @@
 mod common;
 
-use alert_sleuth_domain::RoleMapping;
+use alert_sleuth_domain::TeamRole;
 use alert_sleuth_server::config::OidcConfig;
 use alert_sleuth_server::oidc::Oidc;
 use alert_sleuth_server::{AppState, app};
@@ -66,12 +66,12 @@ fn idp_key_pem() -> &'static str {
     })
 }
 
-async fn setup(groups_for_admin: &[&str]) -> (AppState, Arc<Mutex<Idp>>) {
-    setup_with_secure(groups_for_admin, false).await
+async fn setup(admin_groups: &[&str]) -> (AppState, Arc<Mutex<Idp>>) {
+    setup_with_secure(admin_groups, false).await
 }
 
 async fn setup_with_secure(
-    groups_for_admin: &[&str],
+    admin_groups: &[&str],
     cookie_secure: bool,
 ) -> (AppState, Arc<Mutex<Idp>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -146,13 +146,8 @@ async fn setup_with_secure(
         |config| {
             config.oidc = Some(oidc_config);
             config.cookie_secure = cookie_secure;
-            config.role_mapping = RoleMapping {
-                admin_groups: groups_for_admin
-                    .iter()
-                    .map(|group| group.to_string())
-                    .collect(),
-                ..RoleMapping::default()
-            };
+            config.platform_admin_groups =
+                admin_groups.iter().map(|group| group.to_string()).collect();
         },
         |state| state.oidc = Some(Arc::new(oidc)),
     )
@@ -374,7 +369,7 @@ async fn login_round_trip_creates_session_and_audit() {
         .await
         .expect("read me body");
     let me: serde_json::Value = serde_json::from_slice(&body).expect("parse me json");
-    assert_eq!(me.get("roles"), Some(&serde_json::json!(["admin"])));
+    assert_eq!(me.get("platform_admin"), Some(&serde_json::json!(true)));
 
     let verifier = idp
         .lock()
@@ -547,4 +542,87 @@ async fn session_cookie_flags() {
             .any(|attribute| attribute == "Secure");
         assert_eq!(has_secure, cookie_secure, "session cookie Secure attribute");
     }
+}
+
+#[tokio::test]
+async fn oidc_login_maps_groups_to_teams() {
+    let (state, idp) = setup(&[]).await;
+    // Unique per run: the test database is shared across runs.
+    let group = format!("sre-{}", uuid::Uuid::new_v4());
+    let mut conn = state.pool.acquire().await.expect("acquire connection");
+    let team =
+        alert_sleuth_store::teams::create(&mut conn, &format!("team-{}", uuid::Uuid::new_v4()))
+            .await
+            .expect("create team");
+    alert_sleuth_store::teams::set_groups(
+        &mut conn,
+        team.id.0,
+        &[(group.clone(), TeamRole::Operator)],
+    )
+    .await
+    .expect("map group");
+    drop(conn);
+    let app = app(state);
+
+    let (login_cookie, params) = start_login(&app).await;
+    arm(&idp, &params, |idp| idp.groups = vec![group.clone()]).await;
+    let response = callback_with_state(&app, &login_cookie, &params).await;
+    assert!(response.status().is_redirection());
+    let session = cookie_named(&set_cookies(&response), "as_session").expect("session cookie");
+
+    let request = Request::builder()
+        .uri("/api/me")
+        .header("cookie", format!("as_session={session}"))
+        .body(axum::body::Body::empty())
+        .expect("build me request");
+    let me = body_json(app.oneshot(request).await.expect("me request")).await;
+
+    assert_eq!(me["platform_admin"], false);
+    assert_eq!(
+        me["memberships"],
+        serde_json::json!([{
+            "team_id": team.id.0,
+            "team_name": team.name.to_string(),
+            "role": "operator"
+        }])
+    );
+}
+
+#[tokio::test]
+async fn oidc_platform_admin_group() {
+    let (state, idp) = setup(&["ops-admins"]).await;
+    let app = app(state);
+
+    let (login_cookie, params) = start_login(&app).await;
+    arm(&idp, &params, |_| {}).await;
+    let response = callback_with_state(&app, &login_cookie, &params).await;
+    let session = cookie_named(&set_cookies(&response), "as_session").expect("session cookie");
+
+    let request = Request::builder()
+        .uri("/api/me")
+        .header("cookie", format!("as_session={session}"))
+        .body(axum::body::Body::empty())
+        .expect("build me request");
+    let me = body_json(app.oneshot(request).await.expect("me request")).await;
+
+    assert_eq!(me["platform_admin"], true);
+}
+
+/// Guards against an IdP user taking over a local account by presenting its "local:" subject.
+#[tokio::test]
+async fn oidc_subject_with_local_prefix_is_refused() {
+    let (state, idp) = setup(&["ops-admins"]).await;
+    let pool = state.pool.clone();
+    let app = app(state);
+
+    let (login_cookie, params) = start_login(&app).await;
+    let subject = format!("local:{}", uuid::Uuid::new_v4());
+    arm(&idp, &params, |idp| idp.subject = subject.clone()).await;
+
+    let response = callback_with_state(&app, &login_cookie, &params).await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!has_cookie(&set_cookies(&response), "as_session"));
+    let rows = audit_rows(&pool, &subject).await;
+    assert_eq!(rows, vec![("auth.login".to_string(), "denied".to_string())]);
 }

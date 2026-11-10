@@ -1,6 +1,6 @@
 mod common;
 
-use alert_sleuth_domain::Role;
+use alert_sleuth_domain::TeamRole;
 use alert_sleuth_server::tools::{ExternalTool, Registry};
 use alert_sleuth_store::audit;
 use axum::Router;
@@ -18,7 +18,7 @@ async fn tools_hides_cards_above_role() {
             description: String::new(),
             url: "https://viewer.example.com".to_string(),
             health_url: None,
-            required_role: Role::Viewer,
+            required_role: TeamRole::Viewer,
         },
         ExternalTool {
             id: "admin-tool".to_string(),
@@ -26,7 +26,7 @@ async fn tools_hides_cards_above_role() {
             description: String::new(),
             url: "https://admin.example.com".to_string(),
             health_url: None,
-            required_role: Role::Admin,
+            required_role: TeamRole::TeamAdmin,
         },
     ])
     .expect("create registry");
@@ -67,7 +67,7 @@ async fn tools_unreachable_is_down_not_error() {
         description: String::new(),
         url: "https://unreachable.example.com".to_string(),
         health_url: Some("http://127.0.0.1:9/health".to_string()),
-        required_role: Role::Viewer,
+        required_role: TeamRole::Viewer,
     }])
     .expect("create registry");
 
@@ -105,7 +105,7 @@ async fn tools_reachable_is_up() {
         description: String::new(),
         url: "https://reachable.example.com".to_string(),
         health_url: Some(format!("http://{addr}/health")),
-        required_role: Role::Viewer,
+        required_role: TeamRole::Viewer,
     }])
     .expect("create registry");
 

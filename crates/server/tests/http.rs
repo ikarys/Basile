@@ -1,6 +1,7 @@
 mod common;
 
-use alert_sleuth_store::{audit, sessions, users};
+use alert_sleuth_domain::{Access, Membership, TeamRole};
+use alert_sleuth_store::{audit, sessions, teams, users};
 use axum::http::StatusCode;
 use common::*;
 
@@ -39,15 +40,34 @@ async fn api_me_without_cookie_returns_401() {
 }
 
 #[tokio::test]
-async fn api_me_with_viewer_session_returns_roles() {
+async fn api_me_with_viewer_session_returns_memberships() {
     let state = state().await;
-    let (_, cookie, _csrf) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let mut conn = state.pool.acquire().await.expect("acquire connection");
+    let team = teams::create(&mut conn, &format!("team-{}", uuid::Uuid::new_v4()))
+        .await
+        .expect("create team");
+    let access = Access {
+        platform_admin: false,
+        memberships: vec![Membership {
+            team_id: team.id.0,
+            role: TeamRole::Viewer,
+        }],
+    };
+    let (_, cookie, _csrf) = login_with(&state, &access, chrono::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/me", &cookie)).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let value = body_json(response).await;
-    assert_eq!(value["roles"], serde_json::json!(["viewer"]));
+    assert_eq!(value["platform_admin"], false);
+    assert_eq!(
+        value["memberships"],
+        serde_json::json!([{
+            "team_id": team.id.0,
+            "team_name": team.name.to_string(),
+            "role": "viewer"
+        }])
+    );
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ pub mod error;
 pub mod oidc;
 pub mod tools;
 
-use alert_sleuth_domain::policy::Action;
+use alert_sleuth_domain::policy::{Action, Scope};
 use alert_sleuth_store::{PgPool, users};
 use axum::Router;
 use axum::extract::State;
@@ -117,28 +117,55 @@ async fn not_found() -> (StatusCode, Json<serde_json::Value>) {
 }
 
 #[derive(Serialize)]
+struct MembershipView {
+    team_id: uuid::Uuid,
+    team_name: String,
+    role: alert_sleuth_domain::TeamRole,
+}
+
+#[derive(Serialize)]
 struct MeResponse {
     subject: String,
     name: String,
     email: Option<String>,
-    roles: Vec<String>,
+    platform_admin: bool,
+    memberships: Vec<MembershipView>,
     csrf_token: String,
     locale: Option<String>,
 }
 
 async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<MeResponse>> {
-    user.require(&state, Action::ViewPortal).await?;
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
+
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let names: std::collections::HashMap<uuid::Uuid, String> =
+        alert_sleuth_store::teams::list(&mut conn)
+            .await?
+            .into_iter()
+            .map(|team| (team.id.0, team.name.to_string()))
+            .collect();
+    // A membership whose team was deleted after login is dropped from the view only; the policy still sees the snapshot.
+    let memberships = user
+        .principal
+        .access
+        .memberships
+        .iter()
+        .filter_map(|m| {
+            Some(MembershipView {
+                team_id: m.team_id,
+                team_name: names.get(&m.team_id)?.clone(),
+                role: m.role,
+            })
+        })
+        .collect();
 
     Ok(Json(MeResponse {
         subject: user.principal.subject,
         name: user.principal.name,
         email: user.principal.email,
-        roles: user
-            .principal
-            .roles
-            .iter()
-            .map(|role| role.as_str().to_string())
-            .collect(),
+        platform_admin: user.principal.access.platform_admin,
+        memberships,
         csrf_token: user.csrf_token,
         locale: user.locale,
     }))
@@ -157,7 +184,8 @@ async fn set_locale(
     user: CurrentUser,
     Json(body): Json<LocaleRequest>,
 ) -> ApiResult<StatusCode> {
-    user.require(&state, Action::ViewPortal).await?;
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
     let locale = body.locale.as_deref();
     if locale.is_some_and(|tag| !SUPPORTED_LOCALES.contains(&tag)) {
         return Err(ApiError::BadRequest("invalid_locale"));
@@ -176,7 +204,8 @@ async fn tools_handler(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<ToolsResponse>> {
-    user.require(&state, Action::ViewPortal).await?;
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
 
     let tools = state.tools.statuses(&user.principal).await;
 

@@ -15,10 +15,12 @@ config:
   oidcIssuerUrl: ""
   oidcScopes: ""
   oidcGroupsClaim: ""
-  roleAdminGroups: ""
-  roleOperatorGroups: ""
-  roleViewerGroups: ""
-  defaultRole: ""
+  platformAdminGroups: ""
+  # Comma list of oidc, local (server default oidc).
+  authSources: ""
+  clientIpHeader: ""
+  # "true" refuses every write.
+  readOnlyMode: ""
   sessionTtlHours: ""
   llmBaseUrl: ""
   llmModel: ""
