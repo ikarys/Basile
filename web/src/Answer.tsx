@@ -1,4 +1,5 @@
 import Markdown from "react-markdown";
+import { useI18n } from "./i18n";
 
 export function Answer({
   text,
@@ -11,11 +12,12 @@ export function Answer({
   unsupported: number[];
   onCite: (evidenceId: number) => void;
 }) {
+  const { t: i18n } = useI18n();
   const linked = text.replace(/\[E-(\d+)\]/g, (_, raw: string) => {
     const id = Number(raw);
     const n = sourceNumber(id);
     return unsupported.includes(id) || n === undefined
-      ? `⚠E-${id}`
+      ? `[⚠E-${id}](#unsupported-E-${id})`
       : `[${n}](#E-${id})`;
   });
 
@@ -26,11 +28,26 @@ export function Answer({
         disallowedElements={["img"]}
         components={{
           a: ({ href, children }) => {
+            if (href?.startsWith("#unsupported-")) {
+              return (
+                <span
+                  title={i18n.answer.unsupported}
+                  aria-label={i18n.answer.unsupported}
+                  className="mx-0.5 text-xs font-semibold text-down"
+                >
+                  {children}
+                </span>
+              );
+            }
             if (href?.startsWith("#E-")) {
-              const id = Number(href.slice(3));
+              const match = /^#E-(\d+)$/.exec(href);
+              if (!match) return <span>{children}</span>;
+              const id = Number(match[1]);
+              const label = String(children);
               return (
                 <button
                   type="button"
+                  aria-label={/^\d+$/.test(label) ? i18n.answer.source(Number(label)) : undefined}
                   onClick={() => onCite(id)}
                   className="mx-0.5 rounded bg-signal/15 px-1 text-xs font-semibold text-signal hover:bg-signal/25"
                 >
