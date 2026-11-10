@@ -202,7 +202,7 @@ Palette, type and spacing follow `web/src/index.css`; no new colours.
 
 ### Markdown
 
-`react-markdown` (no `rehype-raw`), so HTML in model output is shown as text, never parsed
+`react-markdown` with `skipHtml` and no `rehype-raw`, so HTML in model output is dropped, never parsed
 (cross-site scripting). Images are not rendered (`img` disallowed) so an answer cannot make the
 browser fetch an attacker-chosen URL (data exfiltration). Links open in a new tab with
 `rel="noopener noreferrer"`. The package is checked on the npm registry and taken at its current
