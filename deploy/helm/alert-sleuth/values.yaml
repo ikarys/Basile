@@ -1,0 +1,62 @@
+# Image settings; empty tag means use the chart appVersion for reproducible releases.
+image:
+  repository: ghcr.io/ikarys/alert-sleuth
+  tag: ""
+  pullPolicy: IfNotPresent
+# Private registries may need pull secrets.
+imagePullSecrets: []
+# Two replicas keep the portal available during rolling updates.
+replicaCount: 2
+# Secrets are managed out of band so values files never contain credentials.
+existingSecret: ""
+# Non-secret runtime configuration; empty values are omitted from the ConfigMap.
+config:
+  publicUrl: ""
+  oidcIssuerUrl: ""
+  oidcScopes: ""
+  oidcGroupsClaim: ""
+  roleAdminGroups: ""
+  roleOperatorGroups: ""
+  roleViewerGroups: ""
+  defaultRole: ""
+  sessionTtlHours: ""
+  llmBaseUrl: ""
+  llmModel: ""
+  llmMaxTokens: ""
+  rustLog: info
+# File-backed config is mounted only when set, keeping the pod surface small.
+tools: ""
+mcp: ""
+# Migrations run as a Helm hook so the database is ready before the app starts.
+migrations:
+  enabled: true
+serviceAccount:
+  create: true
+  name: ""
+service:
+  type: ClusterIP
+  port: 80
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tls:
+    secretName: ""
+# Ingress is limited to listed peers (or the namespace); egress is open by default, set egress.allowAll=false to keep DNS only.
+networkPolicy:
+  enabled: true
+  ingressFrom: []
+  egress:
+    allowAll: true
+# Modest defaults avoid noisy OOMs while leaving headroom for AI requests.
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

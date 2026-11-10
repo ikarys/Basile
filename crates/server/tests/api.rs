@@ -1,120 +1,13 @@
+mod common;
+
 use alert_sleuth_domain::Role;
-use alert_sleuth_domain::RoleMapping;
-use alert_sleuth_server::config::Config;
 use alert_sleuth_server::tools::{ExternalTool, Registry};
-use alert_sleuth_server::{AppState, app};
-use alert_sleuth_store::{audit, sessions, users};
+use alert_sleuth_store::audit;
 use axum::Router;
-use axum::body::Body;
+use axum::http::StatusCode;
 use axum::http::header::HeaderValue;
-use axum::http::{Request, StatusCode};
-use axum::response::Response;
-
-use http_body_util::BodyExt;
-use std::sync::Arc;
+use common::*;
 use std::time::Duration;
-use tower::ServiceExt;
-
-async fn state_with(tools: Registry, web_dir: Option<String>) -> AppState {
-    let database_url = std::env::var("TEST_DATABASE_URL")
-        .expect("TEST_DATABASE_URL must point to a migrated database (just test)");
-    let pool = alert_sleuth_store::connect(&database_url)
-        .await
-        .expect("connect to test database");
-
-    let config = Config {
-        database_url,
-        bind_addr: "127.0.0.1:0".to_string(),
-        public_url: "http://localhost".to_string(),
-        session_ttl: chrono::Duration::hours(1),
-        cookie_secure: false,
-        oidc: None,
-        role_mapping: RoleMapping::default(),
-        tools_file: None,
-        web_dir,
-        llm: None,
-        mcp_file: None,
-    };
-
-    AppState {
-        pool,
-        config: Arc::new(config),
-        oidc: None,
-        tools: Arc::new(tools),
-        llm: None,
-        mcp: Arc::new(Vec::new()),
-    }
-}
-
-async fn state(tools: Registry) -> AppState {
-    state_with(tools, None).await
-}
-
-async fn login(state: &AppState, roles: &[&str], ttl: chrono::Duration) -> (String, String) {
-    let subject = format!("test-{}", uuid::Uuid::new_v4());
-    let mut conn = state.pool.acquire().await.expect("acquire connection");
-    let user = users::upsert_on_login(
-        &mut conn,
-        &subject,
-        Some(&format!("{subject}@example.com")),
-        "Test User",
-    )
-    .await
-    .expect("upsert user");
-
-    let role_strings: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
-    let (token, session) = sessions::create(&mut conn, user.id.0, &role_strings, ttl)
-        .await
-        .expect("create session");
-
-    (
-        format!("as_session={token}"),
-        session.csrf_token.to_string(),
-    )
-}
-
-async fn request(state: AppState, request: Request<Body>) -> Response {
-    app(state).oneshot(request).await.expect("serve request")
-}
-
-fn get(path: &str) -> Request<Body> {
-    Request::builder()
-        .uri(path)
-        .body(Body::empty())
-        .expect("build request")
-}
-
-fn get_with_cookie(path: &str, cookie: &str) -> Request<Body> {
-    Request::builder()
-        .uri(path)
-        .header("cookie", cookie)
-        .body(Body::empty())
-        .expect("build request")
-}
-
-#[allow(dead_code)]
-fn post_with_cookie(path: &str, cookie: &str, csrf: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method("POST")
-        .uri(path)
-        .header("cookie", cookie);
-
-    if let Some(csrf) = csrf {
-        builder = builder.header("x-csrf-token", csrf);
-    }
-
-    builder.body(Body::empty()).expect("build request")
-}
-
-async fn body_text(response: Response) -> String {
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    String::from_utf8(bytes.to_vec()).expect("body is utf8")
-}
 
 #[tokio::test]
 async fn tools_hides_cards_above_role() {
@@ -138,25 +31,23 @@ async fn tools_hides_cards_above_role() {
     ])
     .expect("create registry");
 
-    let state = state(registry).await;
+    let state = state_with_tools(registry, None).await;
 
-    let (viewer_token, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
-    let response = request(state.clone(), get_with_cookie("/api/tools", &viewer_token)).await;
+    let (_, viewer_cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let response = request(state.clone(), get_with_cookie("/api/tools", &viewer_cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let tools = value["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["id"], "viewer-tool");
     assert_eq!(tools[0]["health"], "unknown");
 
-    let (admin_token, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
-    let response = request(state.clone(), get_with_cookie("/api/tools", &admin_token)).await;
+    let (_, admin_cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let response = request(state.clone(), get_with_cookie("/api/tools", &admin_cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let tools = value["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 2);
 
@@ -180,14 +71,13 @@ async fn tools_unreachable_is_down_not_error() {
     }])
     .expect("create registry");
 
-    let state = state(registry).await;
-    let (token, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let state = state_with_tools(registry, None).await;
+    let (_, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
 
-    let response = request(state, get_with_cookie("/api/tools", &token)).await;
+    let response = request(state, get_with_cookie("/api/tools", &cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     assert_eq!(value["tools"][0]["health"], "down");
 }
 
@@ -219,26 +109,25 @@ async fn tools_reachable_is_up() {
     }])
     .expect("create registry");
 
-    let state = state(registry).await;
-    let (token, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let state = state_with_tools(registry, None).await;
+    let (_, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
 
-    let response = request(state, get_with_cookie("/api/tools", &token)).await;
+    let response = request(state, get_with_cookie("/api/tools", &cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     assert_eq!(value["tools"][0]["health"], "up");
     assert!(value["tools"][0]["latency_ms"].is_number());
 }
 
 #[tokio::test]
 async fn audit_requires_admin() {
-    let state = state(Registry::new(Vec::new()).expect("empty registry")).await;
+    let state = state().await;
 
-    let (operator_token, _) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
+    let (_, operator_cookie, _) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
     let response = request(
         state.clone(),
-        get_with_cookie("/api/audit", &operator_token),
+        get_with_cookie("/api/audit", &operator_cookie),
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -249,8 +138,8 @@ async fn audit_requires_admin() {
 
 #[tokio::test]
 async fn audit_lists_and_filters_for_admin() {
-    let state = state(Registry::new(Vec::new()).expect("empty registry")).await;
-    let (admin_token, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let state = state().await;
+    let (_, admin_cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
 
     let actor = format!("audit-test-{}", uuid::Uuid::new_v4());
     let mut conn = state.pool.acquire().await.expect("acquire connection");
@@ -285,13 +174,12 @@ async fn audit_lists_and_filters_for_admin() {
 
     let response = request(
         state.clone(),
-        get_with_cookie(&format!("/api/audit?actor={actor}"), &admin_token),
+        get_with_cookie(&format!("/api/audit?actor={actor}"), &admin_cookie),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["action"], "test.two");
@@ -301,27 +189,25 @@ async fn audit_lists_and_filters_for_admin() {
         state.clone(),
         get_with_cookie(
             &format!("/api/audit?actor={actor}&action=test.one"),
-            &admin_token,
+            &admin_cookie,
         ),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["action"], "test.one");
 
     let response = request(
         state.clone(),
-        get_with_cookie(&format!("/api/audit?actor={actor}&limit=1"), &admin_token),
+        get_with_cookie(&format!("/api/audit?actor={actor}&limit=1"), &admin_cookie),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
 
@@ -332,14 +218,13 @@ async fn audit_lists_and_filters_for_admin() {
         state,
         get_with_cookie(
             &format!("/api/audit?actor={actor}&limit=1&before_id={first_id}"),
-            &admin_token,
+            &admin_cookie,
         ),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let value: serde_json::Value =
-        serde_json::from_str(&body_text(response).await).expect("json body");
+    let value = body_json(response).await;
     let events = value["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["action"], "test.one");
@@ -347,7 +232,7 @@ async fn audit_lists_and_filters_for_admin() {
 
 #[tokio::test]
 async fn security_headers_present() {
-    let state = state(Registry::new(Vec::new()).expect("empty registry")).await;
+    let state = state().await;
 
     let response = request(state, get("/healthz")).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -366,7 +251,7 @@ async fn unknown_api_path_is_404_even_with_web_dir() {
     std::fs::write(dir.join("index.html"), "spa").expect("write index.html");
 
     let registry = Registry::new(Vec::new()).expect("empty registry");
-    let state = state_with(registry, Some(dir.to_string_lossy().into_owned())).await;
+    let state = state_with_tools(registry, Some(dir.to_string_lossy().into_owned())).await;
 
     let response = request(state.clone(), get("/audit")).await;
     assert_eq!(response.status(), StatusCode::OK);

@@ -231,14 +231,13 @@ export default function Audit({ me }: { me: Me }) {
             htmlFor="audit-actor"
             className="mb-1 block text-[13px] text-drift"
           >
-            Person
+            Person (exact user ID)
           </label>
           <input
             id="audit-actor"
             value={actorInput}
             onChange={(event) => setActorInput(event.target.value)}
-            placeholder="Exact user ID"
-            className="h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm placeholder:text-unknown focus:border-signal"
+            className="h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm focus:border-signal"
           />
         </div>
 
@@ -247,14 +246,13 @@ export default function Audit({ me }: { me: Me }) {
             htmlFor="audit-action"
             className="mb-1 block text-[13px] text-drift"
           >
-            Action
+            Action (for example auth.login)
           </label>
           <input
             id="audit-action"
             value={actionInput}
             onChange={(event) => setActionInput(event.target.value)}
-            placeholder="e.g. auth.login"
-            className="h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm placeholder:text-unknown focus:border-signal"
+            className="h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm focus:border-signal"
           />
         </div>
 

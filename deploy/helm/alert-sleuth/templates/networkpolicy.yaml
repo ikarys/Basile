@@ -1,0 +1,43 @@
+# Ingress limited to listed peers or the namespace; egress open unless allowAll=false (then DNS only, add rules for Postgres, IdP, LLM, MCP).
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "alert-sleuth.fullname" . }}
+  labels:
+    {{- include "alert-sleuth.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- include "alert-sleuth.selectorLabels" . | nindent 4 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    {{- if .Values.networkPolicy.ingressFrom }}
+    {{- range .Values.networkPolicy.ingressFrom }}
+    - from:
+        {{- list . | toYaml | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
+    {{- else }}
+    # No explicit peers means only same-namespace pods may reach the app.
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
+  egress:
+    {{- if .Values.networkPolicy.egress.allowAll }}
+    - {}
+    {{- else }}
+    # Restricting egress requires explicit rules for Postgres, IdP, LLM, and MCP.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+{{- end }}

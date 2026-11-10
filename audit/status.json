@@ -1,0 +1,32 @@
+{
+  "color": "yellow",
+  "label": "vibecoding",
+  "message": "level 3 · checked 2026-11-10 · b8fe9c2",
+  "schemaVersion": 1,
+  "vibecoding": {
+    "checked_by": "vibecheck 0.4.0",
+    "commit": "b8fe9c2",
+    "date": "2026-11-10",
+    "evidence": {
+      "audit": "audit/evidence/audit.json",
+      "coverage": "audit/evidence/coverage.txt",
+      "maintainability": "audit/evidence/jscpd-report.json"
+    },
+    "level": 3,
+    "metrics": {
+      "coverage": 88.37,
+      "file_max": 509,
+      "function_max": 29,
+      "markers": 0
+    },
+    "open_findings": {
+      "BLOCKER": 0,
+      "DOC-WRONG": 0,
+      "MINOR": 0,
+      "PAINFUL": 0
+    },
+    "read_by": null,
+    "report": null,
+    "verdict": "pass with findings"
+  }
+}

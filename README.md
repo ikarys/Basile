@@ -1,5 +1,7 @@
 # alert-sleuth
 
+[![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/alert-sleuth/main/audit/status.json)](VIBECODING.md)
+
 A shared platform of tools for SRE and ops teams. Each tool exists to cut time spent on run work: incident troubleshooting, alert noise, Jira RUN tickets, and finding the right runbook.
 
 Status: rewrite in progress (Rust). The previous Python prototype is in the git history before this branch.
@@ -39,3 +41,13 @@ just sim-down
 
 Administrators see live connection health, a model test and AI usage per person and tool on the Connections page.
 In production the server also serves the built UI when `WEB_DIR` points at `web/dist` (`just web-build`).
+
+## Deployment
+
+A container image (`Dockerfile`) and a Helm chart (`deploy/helm/alert-sleuth`). The chart takes an existing Secret for credentials and runs the database migrations in a pre-install/pre-upgrade Job; see `deploy/helm/alert-sleuth/values.yaml`.
+
+## How it is built and verified
+
+Most of the code is written with AI assistance (Claude Code and a local model), reviewed by the maintainer: see [VIBECODING.md](VIBECODING.md) for the process and the checks anyone can re-run, [SECURITY.md](SECURITY.md) for the threat model and the test behind each security claim, [ARCHITECTURE.md](ARCHITECTURE.md) and [audit/](audit/README.md) for the reviews. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Licensed under MIT or Apache-2.0, at your option.

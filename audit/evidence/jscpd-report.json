@@ -1,0 +1,1317 @@
+{
+  "statistics": {
+    "detectionDate": "2026-11-10T06:53:40.570Z",
+    "formats": {
+      "tsx": {
+        "sources": {
+          "web/src/main.tsx": {
+            "lines": 16,
+            "tokens": 105,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/SignIn.tsx": {
+            "lines": 99,
+            "tokens": 570,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 26,
+            "duplicatedTokens": 123,
+            "percentage": 26.26,
+            "percentageTokens": 21.58,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Home.tsx": {
+            "lines": 366,
+            "tokens": 3012,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 13,
+            "duplicatedTokens": 92,
+            "percentage": 3.55,
+            "percentageTokens": 3.05,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Connections.tsx": {
+            "lines": 443,
+            "tokens": 3822,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Audit.tsx": {
+            "lines": 373,
+            "tokens": 2821,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 13,
+            "duplicatedTokens": 92,
+            "percentage": 3.49,
+            "percentageTokens": 3.26,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/App.tsx": {
+            "lines": 437,
+            "tokens": 3254,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 26,
+            "duplicatedTokens": 123,
+            "percentage": 5.95,
+            "percentageTokens": 3.78,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 1734,
+          "tokens": 13584,
+          "sources": 6,
+          "clones": 2,
+          "duplicatedLines": 39,
+          "duplicatedTokens": 215,
+          "percentage": 2.25,
+          "percentageTokens": 1.58,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "css": {
+        "sources": {
+          "web/src/index.css": {
+            "lines": 42,
+            "tokens": 278,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 42,
+          "tokens": 278,
+          "sources": 1,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "typescript": {
+        "sources": {
+          "web/src/api.ts": {
+            "lines": 222,
+            "tokens": 1689,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 222,
+          "tokens": 1689,
+          "sources": 1,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "javascript": {
+        "sources": {
+          "web/src/SignIn.tsx": {
+            "lines": 1,
+            "tokens": 7,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Home.tsx": {
+            "lines": 338,
+            "tokens": 2795,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Connections.tsx": {
+            "lines": 293,
+            "tokens": 2454,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/Audit.tsx": {
+            "lines": 343,
+            "tokens": 2658,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "web/src/App.tsx": {
+            "lines": 408,
+            "tokens": 3031,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 1383,
+          "tokens": 10945,
+          "sources": 5,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "rust": {
+        "sources": {
+          "crates/server/tests/common/mod.rs": {
+            "lines": 206,
+            "tokens": 2043,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/tests/store.rs": {
+            "lines": 277,
+            "tokens": 2812,
+            "sources": 1,
+            "clones": 4,
+            "duplicatedLines": 38,
+            "duplicatedTokens": 444,
+            "percentage": 13.72,
+            "percentageTokens": 15.79,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/users.rs": {
+            "lines": 48,
+            "tokens": 479,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/usage.rs": {
+            "lines": 68,
+            "tokens": 605,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/sessions.rs": {
+            "lines": 79,
+            "tokens": 723,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/models.rs": {
+            "lines": 69,
+            "tokens": 525,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/lib.rs": {
+            "lines": 17,
+            "tokens": 118,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/jobs.rs": {
+            "lines": 115,
+            "tokens": 1287,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/store/src/audit.rs": {
+            "lines": 106,
+            "tokens": 973,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/tests/oidc.rs": {
+            "lines": 509,
+            "tokens": 5022,
+            "sources": 1,
+            "clones": 12,
+            "duplicatedLines": 88,
+            "duplicatedTokens": 978,
+            "percentage": 17.29,
+            "percentageTokens": 19.47,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/tests/http.rs": {
+            "lines": 139,
+            "tokens": 1354,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/tests/connections.rs": {
+            "lines": 242,
+            "tokens": 2135,
+            "sources": 1,
+            "clones": 4,
+            "duplicatedLines": 26,
+            "duplicatedTokens": 318,
+            "percentage": 10.74,
+            "percentageTokens": 14.89,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/tests/api.rs": {
+            "lines": 262,
+            "tokens": 2782,
+            "sources": 1,
+            "clones": 10,
+            "duplicatedLines": 88,
+            "duplicatedTokens": 1002,
+            "percentage": 33.59,
+            "percentageTokens": 36.02,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/tools.rs": {
+            "lines": 334,
+            "tokens": 2645,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/oidc.rs": {
+            "lines": 237,
+            "tokens": 2112,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/main.rs": {
+            "lines": 81,
+            "tokens": 725,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/lib.rs": {
+            "lines": 237,
+            "tokens": 2023,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/error.rs": {
+            "lines": 56,
+            "tokens": 457,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/connections.rs": {
+            "lines": 271,
+            "tokens": 2319,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/config.rs": {
+            "lines": 389,
+            "tokens": 3434,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/auth.rs": {
+            "lines": 304,
+            "tokens": 2886,
+            "sources": 1,
+            "clones": 2,
+            "duplicatedLines": 18,
+            "duplicatedTokens": 160,
+            "percentage": 5.92,
+            "percentageTokens": 5.54,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/src/ai.rs": {
+            "lines": 47,
+            "tokens": 411,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/domain/src/policy.rs": {
+            "lines": 82,
+            "tokens": 709,
+            "sources": 1,
+            "clones": 2,
+            "duplicatedLines": 10,
+            "duplicatedTokens": 142,
+            "percentage": 12.2,
+            "percentageTokens": 20.03,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/domain/src/lib.rs": {
+            "lines": 171,
+            "tokens": 1314,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/connectors/src/mcp.rs": {
+            "lines": 344,
+            "tokens": 3080,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/connectors/src/llm.rs": {
+            "lines": 171,
+            "tokens": 1564,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 4861,
+          "tokens": 44537,
+          "sources": 26,
+          "clones": 17,
+          "duplicatedLines": 134,
+          "duplicatedTokens": 1522,
+          "percentage": 2.76,
+          "percentageTokens": 3.42,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "toml": {
+        "sources": {
+          "crates/store/Cargo.toml": {
+            "lines": 23,
+            "tokens": 194,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/server/Cargo.toml": {
+            "lines": 44,
+            "tokens": 370,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/domain/Cargo.toml": {
+            "lines": 9,
+            "tokens": 36,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "crates/connectors/Cargo.toml": {
+            "lines": 17,
+            "tokens": 131,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 93,
+          "tokens": 731,
+          "sources": 4,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      }
+    },
+    "total": {
+      "lines": 8335,
+      "tokens": 71764,
+      "sources": 43,
+      "clones": 19,
+      "duplicatedLines": 173,
+      "duplicatedTokens": 1737,
+      "percentage": 2.08,
+      "percentageTokens": 2.42,
+      "newDuplicatedLines": 0,
+      "newClones": 0
+    }
+  },
+  "duplicates": [
+    {
+      "format": "tsx",
+      "lines": 14,
+      "fragment": ");\n      } catch (err) {\n        if (err instanceof DOMException && err.name === \"AbortError\") {\n          return;\n        }\n\n        setError(true);\n      } finally {\n        if (!controller.signal.aborted) {\n          setLoading(false);\n        }\n      }\n    },\n    [appliedActor",
+      "tokens": 92,
+      "firstFile": {
+        "name": "web/src/Audit.tsx",
+        "start": 174,
+        "end": 187,
+        "startLoc": {
+          "line": 174,
+          "column": 44,
+          "position": 1435
+        },
+        "endLoc": {
+          "line": 187,
+          "column": 18,
+          "position": 1527
+        }
+      },
+      "secondFile": {
+        "name": "web/src/Home.tsx",
+        "start": 164,
+        "end": 176,
+        "startLoc": {
+          "line": 164,
+          "column": 32,
+          "position": 1356
+        },
+        "endLoc": {
+          "line": 176,
+          "column": 8,
+          "position": 1447
+        }
+      }
+    },
+    {
+      "format": "tsx",
+      "lines": 27,
+      "fragment": "\n      viewBox=\"0 0 28 28\"\n      fill=\"none\"\n      aria-hidden=\"true\"\n    >\n      <rect\n        x=\"1\"\n        y=\"1\"\n        width=\"26\"\n        height=\"26\"\n        rx=\"6\"\n        fill=\"#13232b\"\n        stroke=\"#2b434e\"\n        strokeWidth=\"1.5\"\n      />\n      <polyline\n        points=\"4,14 9,14 12,8 16,20 19,14 24,14\"\n        stroke=\"#f4b54a\"\n        strokeWidth=\"1.5\"\n        strokeLinecap=\"round\"\n        strokeLinejoin=\"round\"\n      />\n    </svg>\n  );\n}\n\nfunction",
+      "tokens": 123,
+      "firstFile": {
+        "name": "web/src/App.tsx",
+        "start": 21,
+        "end": 47,
+        "startLoc": {
+          "line": 21,
+          "column": 20,
+          "position": 176
+        },
+        "endLoc": {
+          "line": 47,
+          "column": 9,
+          "position": 299
+        }
+      },
+      "secondFile": {
+        "name": "web/src/SignIn.tsx",
+        "start": 11,
+        "end": 37,
+        "startLoc": {
+          "line": 11,
+          "column": 18,
+          "position": 61
+        },
+        "endLoc": {
+          "line": 37,
+          "column": 7,
+          "position": 184
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 12,
+      "fragment": "() {\n    let pool = pool().await;\n    let mut conn = pool.acquire().await.unwrap();\n    let actor = format!(\"actor-{}\", Uuid::new_v4());\n\n    let event = audit::NewAuditEvent {\n        actor: &actor,\n        actor_name: \"Test\",\n        action: \"test.action\",\n        target: \"target\",\n        outcome: audit::Outcome::Ok,\n        details: json!({}",
+      "tokens": 126,
+      "firstFile": {
+        "name": "crates/store/tests/store.rs",
+        "start": 105,
+        "end": 116,
+        "startLoc": {
+          "line": 105,
+          "column": 27,
+          "position": 1048
+        },
+        "endLoc": {
+          "line": 116,
+          "column": 26,
+          "position": 1174
+        }
+      },
+      "secondFile": {
+        "name": "crates/store/tests/store.rs",
+        "start": 79,
+        "end": 90,
+        "startLoc": {
+          "line": 79,
+          "column": 31,
+          "position": 759
+        },
+        "endLoc": {
+          "line": 90,
+          "column": 28,
+          "position": 885
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 9,
+      "fragment": ").await.unwrap();\n    let filter = audit::AuditFilter {\n        actor: Some(actor.as_str()),\n        action: None,\n        before_id: None,\n        limit: 10,\n    };\n    let rows = audit::list(&mut conn, &filter).await.unwrap();\n    assert!(rows.is_empty",
+      "tokens": 96,
+      "firstFile": {
+        "name": "crates/store/tests/store.rs",
+        "start": 163,
+        "end": 171,
+        "startLoc": {
+          "line": 163,
+          "column": 33,
+          "position": 1621
+        },
+        "endLoc": {
+          "line": 171,
+          "column": 26,
+          "position": 1717
+        }
+      },
+      "secondFile": {
+        "name": "crates/store/tests/store.rs",
+        "start": 92,
+        "end": 101,
+        "startLoc": {
+          "line": 92,
+          "column": 47,
+          "position": 916
+        },
+        "endLoc": {
+          "line": 101,
+          "column": 22,
+          "position": 1013
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 6,
+      "fragment": "() {\n    let (state, idp) = setup(&[\"ops-admins\"]).await;\n    let app = app(state);\n\n    let (login_cookie, params) = start_login(&app).await;\n    arm(&idp, &params, |",
+      "tokens": 74,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 422,
+        "end": 427,
+        "startLoc": {
+          "line": 422,
+          "column": 47,
+          "position": 4057
+        },
+        "endLoc": {
+          "line": 427,
+          "column": 25,
+          "position": 4131
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 390,
+        "end": 395,
+        "startLoc": {
+          "line": 390,
+          "column": 47,
+          "position": 3758
+        },
+        "endLoc": {
+          "line": 395,
+          "column": 25,
+          "position": 3832
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 6,
+      "fragment": "() {\n    let (state, idp) = setup(&[\"ops-admins\"]).await;\n    let app = app(state);\n\n    let (login_cookie, params) = start_login(&app).await;\n    arm(&idp, &params, |idp",
+      "tokens": 75,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 437,
+        "end": 442,
+        "startLoc": {
+          "line": 437,
+          "column": 51,
+          "position": 4233
+        },
+        "endLoc": {
+          "line": 442,
+          "column": 28,
+          "position": 4308
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 390,
+        "end": 395,
+        "startLoc": {
+          "line": 390,
+          "column": 47,
+          "position": 3758
+        },
+        "endLoc": {
+          "line": 395,
+          "column": 26,
+          "position": 3833
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 12,
+      "fragment": ")\n    .await;\n\n    let response = callback_with_state(&app, &login_cookie, &params).await;\n\n    assert_eq!(response.status(), StatusCode::BAD_REQUEST);\n    let cookies = set_cookies(&response);\n    assert!(!has_cookie(&cookies, \"as_session\"));\n}\n\n#[tokio::test]\nasync fn pkce_mismatch_is_rejected",
+      "tokens": 88,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 444,
+        "end": 455,
+        "startLoc": {
+          "line": 444,
+          "column": 6,
+          "position": 4328
+        },
+        "endLoc": {
+          "line": 455,
+          "column": 35,
+          "position": 4416
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 427,
+        "end": 437,
+        "startLoc": {
+          "line": 427,
+          "column": 61,
+          "position": 4146
+        },
+        "endLoc": {
+          "line": 437,
+          "column": 51,
+          "position": 4232
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 7,
+      "fragment": "() {\n    let (state, idp) = setup(&[\"ops-admins\"]).await;\n    let app = app(state);\n\n    let (login_cookie, params) = start_login(&app).await;\n    arm(&idp, &params, |idp| {\n        idp.challenge",
+      "tokens": 83,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 455,
+        "end": 461,
+        "startLoc": {
+          "line": 455,
+          "column": 35,
+          "position": 4417
+        },
+        "endLoc": {
+          "line": 461,
+          "column": 22,
+          "position": 4500
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 390,
+        "end": 443,
+        "startLoc": {
+          "line": 390,
+          "column": 47,
+          "position": 3758
+        },
+        "endLoc": {
+          "line": 443,
+          "column": 21,
+          "position": 4316
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 13,
+      "fragment": ".to_string()\n    })\n    .await;\n\n    let response = callback_with_state(&app, &login_cookie, &params).await;\n\n    assert_eq!(response.status(), StatusCode::BAD_REQUEST);\n    let cookies = set_cookies(&response);\n    assert!(!has_cookie(&cookies, \"as_session\"));\n}\n\n#[tokio::test]\nasync fn unmapped_groups_are_denied_and_audited",
+      "tokens": 95,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 461,
+        "end": 473,
+        "startLoc": {
+          "line": 461,
+          "column": 42,
+          "position": 4505
+        },
+        "endLoc": {
+          "line": 473,
+          "column": 48,
+          "position": 4600
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 443,
+        "end": 437,
+        "startLoc": {
+          "line": 443,
+          "column": 38,
+          "position": 4321
+        },
+        "endLoc": {
+          "line": 437,
+          "column": 51,
+          "position": 4232
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 6,
+      "fragment": "]).await;\n    let pool = state.pool.clone();\n    let app = app(state);\n\n    let (login_cookie, params) = start_login(&app).await;\n    let subject = arm(&idp, &params, |",
+      "tokens": 74,
+      "firstFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 474,
+        "end": 479,
+        "startLoc": {
+          "line": 474,
+          "column": 32,
+          "position": 4622
+        },
+        "endLoc": {
+          "line": 479,
+          "column": 39,
+          "position": 4696
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/oidc.rs",
+        "start": 330,
+        "end": 335,
+        "startLoc": {
+          "line": 330,
+          "column": 44,
+          "position": 3209
+        },
+        "endLoc": {
+          "line": 335,
+          "column": 39,
+          "position": 3283
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 8,
+      "fragment": "], chrono::Duration::hours(1)).await;\n\n    let response = request(\n        state.clone(),\n        get_with_cookie_and_csrf(\"/api/connections\", &cookie, &csrf),\n    )\n    .await;\n    assert_eq!(response.status(), StatusCode::OK",
+      "tokens": 73,
+      "firstFile": {
+        "name": "crates/server/tests/connections.rs",
+        "start": 114,
+        "end": 121,
+        "startLoc": {
+          "line": 114,
+          "column": 52,
+          "position": 886
+        },
+        "endLoc": {
+          "line": 121,
+          "column": 49,
+          "position": 959
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/connections.rs",
+        "start": 80,
+        "end": 87,
+        "startLoc": {
+          "line": 80,
+          "column": 55,
+          "position": 595
+        },
+        "endLoc": {
+          "line": 87,
+          "column": 56,
+          "position": 668
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 7,
+      "fragment": "() {\n    let state = state_with_llm_mcp(None, Vec::new()).await;\n    let (_, cookie, csrf) = login(&state, &[\"admin\"], chrono::Duration::hours(1)).await;\n\n    let response = request(\n        state,\n        post_with_cookie",
+      "tokens": 86,
+      "firstFile": {
+        "name": "crates/server/tests/connections.rs",
+        "start": 231,
+        "end": 237,
+        "startLoc": {
+          "line": 231,
+          "column": 45,
+          "position": 2006
+        },
+        "endLoc": {
+          "line": 237,
+          "column": 25,
+          "position": 2092
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/connections.rs",
+        "start": 136,
+        "end": 142,
+        "startLoc": {
+          "line": 136,
+          "column": 46,
+          "position": 1086
+        },
+        "endLoc": {
+          "line": 142,
+          "column": 33,
+          "position": 1172
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 6,
+      "fragment": ")).await;\n    assert_eq!(response.status(), StatusCode::OK);\n\n    let value = body_json(response).await;\n    let tools = value[\"tools\"].as_array().expect(\"tools array\");\n    assert_eq!(tools.len(), 2",
+      "tokens": 71,
+      "firstFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 47,
+        "end": 52,
+        "startLoc": {
+          "line": 47,
+          "column": 86,
+          "position": 530
+        },
+        "endLoc": {
+          "line": 52,
+          "column": 30,
+          "position": 601
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 37,
+        "end": 42,
+        "startLoc": {
+          "line": 37,
+          "column": 87,
+          "position": 357
+        },
+        "endLoc": {
+          "line": 42,
+          "column": 30,
+          "position": 428
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 13,
+      "fragment": ")),\n        required_role: Role::Viewer,\n    }])\n    .expect(\"create registry\");\n\n    let state = state_with_tools(registry, None).await;\n    let (_, cookie, _) = login(&state, &[\"viewer\"], chrono::Duration::hours(1)).await;\n\n    let response = request(state, get_with_cookie(\"/api/tools\", &cookie)).await;\n    assert_eq!(response.status(), StatusCode::OK);\n\n    let value = body_json(response).await;\n    assert_eq!(value[\"tools\"][0][\"health\"], \"up\"",
+      "tokens": 162,
+      "firstFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 107,
+        "end": 119,
+        "startLoc": {
+          "line": 107,
+          "column": 56,
+          "position": 1178
+        },
+        "endLoc": {
+          "line": 119,
+          "column": 49,
+          "position": 1340
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 69,
+        "end": 81,
+        "startLoc": {
+          "line": 69,
+          "column": 64,
+          "position": 772
+        },
+        "endLoc": {
+          "line": 81,
+          "column": 51,
+          "position": 934
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 8,
+      "fragment": "),\n    )\n    .await;\n    assert_eq!(response.status(), StatusCode::OK);\n\n    let value = body_json(response).await;\n    let events = value[\"events\"].as_array().expect(\"events array\");\n    assert_eq!(events.len(), 1",
+      "tokens": 76,
+      "firstFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 193,
+        "end": 200,
+        "startLoc": {
+          "line": 193,
+          "column": 9,
+          "position": 2026
+        },
+        "endLoc": {
+          "line": 200,
+          "column": 31,
+          "position": 2102
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 177,
+        "end": 184,
+        "startLoc": {
+          "line": 177,
+          "column": 76,
+          "position": 1877
+        },
+        "endLoc": {
+          "line": 184,
+          "column": 31,
+          "position": 1953
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 10,
+      "fragment": "), &admin_cookie),\n    )\n    .await;\n    assert_eq!(response.status(), StatusCode::OK);\n\n    let value = body_json(response).await;\n    let events = value[\"events\"].as_array().expect(\"events array\");\n    assert_eq!(events.len(), 1);\n\n    let",
+      "tokens": 87,
+      "firstFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 205,
+        "end": 214,
+        "startLoc": {
+          "line": 205,
+          "column": 68,
+          "position": 2148
+        },
+        "endLoc": {
+          "line": 214,
+          "column": 8,
+          "position": 2235
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 177,
+        "end": 201,
+        "startLoc": {
+          "line": 177,
+          "column": 60,
+          "position": 1872
+        },
+        "endLoc": {
+          "line": 201,
+          "column": 15,
+          "position": 2107
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 12,
+      "fragment": "),\n            &admin_cookie,\n        ),\n    )\n    .await;\n    assert_eq!(response.status(), StatusCode::OK);\n\n    let value = body_json(response).await;\n    let events = value[\"events\"].as_array().expect(\"events array\");\n    assert_eq!(events.len(), 1);\n    assert_eq!(events[0][\"action\"], \"test.one\");\n}",
+      "tokens": 105,
+      "firstFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 220,
+        "end": 231,
+        "startLoc": {
+          "line": 220,
+          "column": 77,
+          "position": 2306
+        },
+        "endLoc": {
+          "line": 231,
+          "column": 2,
+          "position": 2411
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/tests/api.rs",
+        "start": 191,
+        "end": 203,
+        "startLoc": {
+          "line": 191,
+          "column": 64,
+          "position": 2017
+        },
+        "endLoc": {
+          "line": 203,
+          "column": 8,
+          "position": 2124
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 10,
+      "fragment": ") -> ApiResult<Response> {\n    let Some(oidc) = &state.oidc else {\n        // Without an IdP, a dev build sends the sign-in button to the fixed dev user.\n        #[cfg(feature = \"dev-auth\")]\n        return Ok(Redirect::to(\"/auth/dev-login\").into_response());\n        #[cfg(not(feature = \"dev-auth\"))]\n        return Ok(StatusCode::NOT_FOUND.into_response());\n    };\n\n    if",
+      "tokens": 80,
+      "firstFile": {
+        "name": "crates/server/src/auth.rs",
+        "start": 147,
+        "end": 156,
+        "startLoc": {
+          "line": 147,
+          "column": 1,
+          "position": 1385
+        },
+        "endLoc": {
+          "line": 156,
+          "column": 7,
+          "position": 1465
+        }
+      },
+      "secondFile": {
+        "name": "crates/server/src/auth.rs",
+        "start": 112,
+        "end": 121,
+        "startLoc": {
+          "line": 112,
+          "column": 61,
+          "position": 1068
+        },
+        "endLoc": {
+          "line": 121,
+          "column": 8,
+          "position": 1148
+        }
+      }
+    },
+    {
+      "format": "rust",
+      "lines": 6,
+      "fragment": "can(&principal, Action::ViewPortal));\n        assert!(!can(&principal, Action::RunTool));\n        assert!(!can(&principal, Action::ViewAudit));\n        assert!(!can(&principal, Action::ManagePlatform));\n    }\n}",
+      "tokens": 71,
+      "firstFile": {
+        "name": "crates/domain/src/policy.rs",
+        "start": 77,
+        "end": 82,
+        "startLoc": {
+          "line": 77,
+          "column": 18,
+          "position": 638
+        },
+        "endLoc": {
+          "line": 82,
+          "column": 2,
+          "position": 709
+        }
+      },
+      "secondFile": {
+        "name": "crates/domain/src/policy.rs",
+        "start": 47,
+        "end": 53,
+        "startLoc": {
+          "line": 47,
+          "column": 17,
+          "position": 321
+        },
+        "endLoc": {
+          "line": 53,
+          "column": 12,
+          "position": 394
+        }
+      }
+    }
+  ]
+}

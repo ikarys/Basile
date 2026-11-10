@@ -11,8 +11,9 @@ default:
   @just --list
 
 # check that the shared dev Postgres is up
+# CI provides its own Postgres service instead of devpg
 db-check:
-  @docker exec devpg pg_isready -q || (echo "devpg is down: run 'just up' in ~/workspace/dev-postgres" && exit 1)
+  @[ -n "${CI:-}" ] || docker exec devpg pg_isready -q || (echo "devpg is down: run 'just up' in ~/workspace/dev-postgres" && exit 1)
 
 # apply migrations to the dev database
 migrate: db-check
@@ -70,3 +71,20 @@ lint:
 # format code
 fmt:
   cargo fmt --all
+
+# use the repository's git hooks (gitleaks pre-commit)
+hooks:
+  git config core.hooksPath .githooks
+
+# scan the git history for secrets (the pre-commit hook scans staged changes)
+secrets:
+  gitleaks git --no-banner --redact .
+
+# check dependency licences, bans and sources
+deny:
+  cargo deny check licenses bans sources
+
+# line coverage, written to the convention evidence
+coverage: db-check
+  rango migrate -d {{test_db_url}} -m crates/store/migrations
+  TEST_DATABASE_URL={{test_db_url}} cargo llvm-cov --workspace --summary-only | tee audit/evidence/coverage.txt

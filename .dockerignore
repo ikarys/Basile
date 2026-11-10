@@ -1,0 +1,10 @@
+target
+web/node_modules
+web/dist
+.git
+.env
+*.db
+audit
+docs
+deploy
+dev

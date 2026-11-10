@@ -1,0 +1,9 @@
+# Non-secret settings only; secrets stay in the existing Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "alert-sleuth.configName" . }}
+  labels:
+    {{- include "alert-sleuth.labels" . | nindent 4 }}
+data:
+  {{- include "alert-sleuth.configData" . | nindent 2 }}
