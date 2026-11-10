@@ -15,3 +15,34 @@ pub use rango::{Error, PgPool, Result};
 pub async fn connect(url: &str) -> Result<PgPool> {
     connect_postgres(&DatabaseConfig::from_url(url)).await
 }
+
+/// Check that the database answers, for readiness probes.
+pub async fn ping(pool: &PgPool) -> Result<()> {
+    sqlx::query("SELECT 1")
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|e| Error::Connection(e.to_string()))
+}
+
+/// Take a connection from the pool.
+pub async fn acquire(pool: &PgPool) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>> {
+    pool.acquire()
+        .await
+        .map_err(|e| Error::Connection(e.to_string()))
+}
+
+/// Start a transaction; pair with [`commit`]. Dropping it uncommitted rolls back.
+pub async fn begin(pool: &PgPool) -> Result<RangoTransaction<'static>> {
+    pool.begin()
+        .await
+        .map_err(|e| Error::Connection(e.to_string()))
+}
+
+/// Commit a transaction started with [`begin`].
+pub async fn commit(tx: RangoTransaction<'static>) -> Result<()> {
+    tx.commit().await.map_err(|e| Error::Database {
+        code: None,
+        message: e.to_string(),
+    })
+}

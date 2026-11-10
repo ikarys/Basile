@@ -212,7 +212,7 @@ pub(crate) async fn usage(
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let since = chrono::Utc::now() - chrono::Duration::days(days);
 
-    let mut conn = state.pool.acquire().await?;
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     let totals = alert_sleuth_store::usage::totals_since(&mut conn, since).await?;
 
     let prompt_tokens = totals.iter().map(|total| total.prompt_tokens).sum();
@@ -235,7 +235,7 @@ async fn record_audit(
     outcome: Outcome,
     details: serde_json::Value,
 ) -> ApiResult<()> {
-    let mut tx = state.pool.begin().await?;
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
 
     audit::record(
         &mut tx,
@@ -251,7 +251,7 @@ async fn record_audit(
     .await
     .map_err(|e| ApiError::Internal(anyhow::anyhow!("{e}")))?;
 
-    tx.commit().await?;
+    alert_sleuth_store::commit(tx).await?;
 
     Ok(())
 }

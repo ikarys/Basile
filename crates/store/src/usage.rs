@@ -41,7 +41,7 @@ pub struct UsageTotal {
 pub async fn totals_since(
     conn: &mut PgConnection,
     since: DateTime<Utc>,
-) -> sqlx::Result<Vec<UsageTotal>> {
+) -> crate::Result<Vec<UsageTotal>> {
     let rows = sqlx::query_as::<_, (String, String, i64, i64, i64)>(
         "SELECT actor, tool, COUNT(*)::bigint, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint \
          FROM usage_record \
@@ -51,7 +51,11 @@ pub async fn totals_since(
     )
     .bind(since)
     .fetch_all(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| crate::Error::Database {
+        code: None,
+        message: e.to_string(),
+    })?;
 
     Ok(rows
         .into_iter()

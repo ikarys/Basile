@@ -46,11 +46,5 @@ impl From<StoreError> for ApiError {
     }
 }
 
-impl From<sqlx::Error> for ApiError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Internal(error.into())
-    }
-}
-
 /// Result type for API handlers.
 pub type ApiResult<T> = Result<T, ApiError>;

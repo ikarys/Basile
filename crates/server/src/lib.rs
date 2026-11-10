@@ -95,7 +95,7 @@ async fn healthz() -> &'static str {
 }
 
 async fn readyz(State(state): State<AppState>) -> Result<&'static str, (StatusCode, &'static str)> {
-    match sqlx::query("SELECT 1").execute(&state.pool).await {
+    match alert_sleuth_store::ping(&state.pool).await {
         Ok(_) => Ok("ok"),
         Err(_) => Err((StatusCode::SERVICE_UNAVAILABLE, "db unavailable")),
     }
