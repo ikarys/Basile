@@ -638,10 +638,7 @@ impl Ctx<'_> {
         let answer = if spec.tool == "evidence_search" {
             self.evidence_search(args).await
         } else if leads::is_lead_tool(&spec.tool) {
-            match self.conn().await {
-                Ok(mut conn) => leads::tool(&mut conn, self.case_id, &spec.tool, args).await,
-                Err(e) => Err(e),
-            }
+            self.lead_tool(&spec.tool, args).await
         } else {
             self.memory_run(&spec.tool, args)
                 .await
@@ -654,6 +651,14 @@ impl Ctx<'_> {
                 json!({ "refused": STORE_FAILED }).to_string()
             }
         }
+    }
+
+    /// A lead tool in its own transaction, so it holds the case lock until the write is committed.
+    async fn lead_tool(&self, tool: &str, args: &Value) -> anyhow::Result<String> {
+        let mut tx = alert_sleuth_store::begin(&self.state.pool).await?;
+        let answer = leads::tool(&mut tx, self.case_id, tool, args).await?;
+        alert_sleuth_store::commit(tx).await?;
+        Ok(answer)
     }
 
     /// Read the stored raw of one evidence row of this case. Plain text on success, the memory
