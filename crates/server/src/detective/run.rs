@@ -180,7 +180,10 @@ impl Ctx<'_> {
         let mut conn = self.conn().await?;
         cases::append_step(&mut conn, self.run_id, kind, payload).await?;
         drop(conn);
-        self.used.steps += 1;
+        // A step of the budget is a model turn, not a log row: tool results must not eat it.
+        if kind == "assistant" {
+            self.used.steps += 1;
+        }
         if self.set(RunStatus::Running, None, None, None).await? {
             Ok(())
         } else {
@@ -494,7 +497,6 @@ impl Ctx<'_> {
         };
         self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
         if self.used.tool_calls >= self.budget.max_tool_calls
-            || self.used.steps >= self.budget.max_steps
             || self.used.seconds >= self.budget.max_seconds
         {
             let (kind, payload) = answer("rejected", "reason", "budget reached");

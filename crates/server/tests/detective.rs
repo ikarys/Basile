@@ -503,7 +503,7 @@ async fn cancel_between_steps() {
 }
 
 #[tokio::test]
-async fn step_budget_is_enforced_inside_a_batch() {
+async fn steps_count_model_turns_not_log_rows() {
     let fx = fx("p99 is 4.2 s", |src| {
         let search = format!("{src}__search");
         vec![
@@ -512,7 +512,7 @@ async fn step_budget_is_enforced_inside_a_batch() {
                 call("c2", &search, json!({ "q": "b" })),
                 call("c3", &search, json!({ "q": "c" })),
             ]),
-            say("partial"),
+            say("p99 is 4.2 s"),
         ]
     })
     .await;
@@ -525,10 +525,10 @@ async fn step_budget_is_enforced_inside_a_batch() {
 
     run::execute(&fx.state, run_id).await.expect("execute");
 
-    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 3);
     let all = steps(&fx, run_id).await;
-    assert_eq!(of_kind(&all, "rejected").len(), 2);
-    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+    assert!(of_kind(&all, "rejected").is_empty());
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
 }
 
 #[tokio::test]
