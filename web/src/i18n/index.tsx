@@ -34,7 +34,7 @@ type I18nContextValue = {
   locale: Locale;
   setLocale: (locale: Locale) => Promise<void>;
   formatDate: (date: Date | string, options?: Intl.DateTimeFormatOptions) => string;
-  formatNumber: (value: number) => string;
+  formatNumber: (value: number, options?: Intl.NumberFormatOptions) => string;
   errorMessage: (error: unknown) => string;
 };
 
@@ -88,7 +88,7 @@ export function LocaleProvider({
           locale,
           options ?? { dateStyle: "medium", timeStyle: "short" },
         ).format(date instanceof Date ? date : new Date(date)),
-      formatNumber: (value) => new Intl.NumberFormat(locale).format(value),
+      formatNumber: (value, options) => new Intl.NumberFormat(locale, options).format(value),
       errorMessage: (error) => {
         if (
           error instanceof HttpError &&
