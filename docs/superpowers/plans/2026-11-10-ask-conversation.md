@@ -6,8 +6,8 @@
 rail (Connectors, Sources, Timeline).
 
 **Architecture:** A conversation is a `case`, a turn is a `run`. The store gains follow-up runs
-and a list of runs; the worker prepends a condensed history of earlier runs to the model
-messages; the API gains connector listing, follow-up and per-run streaming; the web replaces
+and a list of runs; the worker replays earlier runs as a byte-identical prefix so the
+prompt cache keeps hitting; the API gains connector listing, follow-up and per-run streaming; the web replaces
 `Case.tsx` with `Conversation.tsx` built on a generic `SideRail`.
 
 **Tech Stack:** Rust (Axum 0.8, rango-orm + sqlx, Postgres), React 19, Tailwind 4,
@@ -61,7 +61,6 @@ messages; the API gains connector listing, follow-up and per-run streaming; the 
     status is not terminal (`RunStatus::parse(..).is_none_or(..)` from `alert_sleuth_domain::run`,
     an unknown status counts as busy); otherwise inserts the run (`queued`) and its step 0.
   - `cases::runs_for_case(conn, case_id) -> Result<Vec<Run>>`, ordered `created_at, id` ascending.
-  - `cases::question_steps(conn, run_ids: &[Uuid]) -> Result<HashMap<Uuid, Value>>`: step-0 payload per run.
 
 - [ ] **Step 1: Write failing tests** in `crates/store/tests/store.rs`:
   - `follow_up_run_is_refused_while_the_latest_run_is_active`: create a case (run queued);
@@ -76,46 +75,58 @@ messages; the API gains connector listing, follow-up and per-run streaming; the 
 - [ ] **Step 4: Run** the two tests and `cargo test -p alert-sleuth-store` — Expected: PASS.
 - [ ] **Step 5: Commit** `Store follow-up runs with a row lock against concurrent turns`.
 
-### Task 2: Worker — history of earlier turns and the no-source prompt
+### Task 2: Worker — replay earlier turns, cache-friendly
 
 **Files:**
 - Modify: `crates/server/src/detective/prompt.rs`, `crates/server/src/detective/run.rs`
 - Test: `prompt.rs` unit tests, `crates/server/tests/detective.rs`
 
 **Interfaces:**
-- Consumes: `cases::runs_for_case`, `cases::question_steps` (Task 1); `cases::evidence_for_case`.
+- Consumes: `cases::runs_for_case` (Task 1), `cases::steps_after`.
 - Produces:
-  - `pub struct Turn { pub question: String, pub evidence: Vec<(i64, String, String)> /* id, tool, compact */, pub answer: Option<String>, pub status: String }`
-  - `prompt::history(turns: &[Turn]) -> Vec<Value>`: per turn, user question; if evidence, one
-    user message `"Evidence collected for this question:\n[E-12] grafana__x: <compact>\n…"`
-    (evidence sorted by id); assistant message with `answer` or `"(no answer: <status>)"`.
-  - `prompt::system(has_tools: bool) -> String`: `SYSTEM` when true; when false, `SYSTEM` plus
-    `"\n\nNo source is enabled for this turn: you have no tools. If the question needs data from a system, say that no source is enabled and that the user can enable one in the Connectors panel."`
-  - `Ctx` loads the turns of every run of the case created before the current one, once in
-    `execute`, and every model call (`ask`, `wrap_up`) sends `history ++ messages(steps)` with
-    `system(!toolset.is_empty())`.
+  - `prompt::messages` unchanged in signature; its `"question"` arm builds the content with
+    `prompt::question_text(payload: &Value) -> String`: `text`, a blank line, then
+    `Sources enabled for this turn: a, b.` (ids from `connectors`, in stored order) or, when
+    `connectors` is empty or absent, `No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel.`
+    Absent `connectors` (runs stored before this change) behaves as empty.
+  - `prompt::close_orphans(messages: Vec<Value>) -> Vec<Value>`: after each assistant message
+    with `tool_calls`, inserts `{"role":"tool","tool_call_id":id,"content":"Not run: the turn ended before this call."}`
+    for every call id with no `tool` message before the next non-tool message. Applied to the
+    earlier runs only; the current run's pending calls are still handled by `pending_calls`.
+  - `prompt::SYSTEM` stays the single system prompt for every call; no variant.
+  - `Ctx` gains `history: Vec<Value>`, built once in `execute`: for every run of the case created
+    before the current one, `close_orphans(messages(steps, compact))`, concatenated oldest first.
+    `ask` and `wrap_up` send `history ++ messages(current steps)`. An empty toolset sends
+    `json!([])` as tools.
+  - Budget: `used.tokens += prompt_tokens - min(cached_tokens, prompt_tokens) + completion_tokens`.
 
 - [ ] **Step 1: Write failing unit tests** in `prompt.rs`:
-  - `history_condenses_each_turn`: two turns (one with one evidence and answer `"A [E-3]"`, one
-    cancelled with no answer) → exactly 5 messages: user, user (contains `"[E-3] s__x: compact"`),
-    assistant `"A [E-3]"`, user, assistant `"(no answer: cancelled)"`; no message has `tool_calls`.
-  - `history_is_a_prefix_across_turns`: `history(&turns[..1])` serialized is a byte prefix of
-    `history(&turns)` serialized up to the end of turn 1.
-  - `system_without_tools_says_no_source_is_enabled`: `system(false)` contains
-    `"No source is enabled"`; `system(true) == SYSTEM`.
-- [ ] **Step 2: Write failing worker tests** in `tests/detective.rs` (no HTTP, like the existing
-  ones): `follow_up_sees_the_previous_turn`: run turn 1 to conclusion with the scripted LLM;
-  `add_run` turn 2 with toolset `[]`; execute; the last recorded LLM request has messages
-  containing `"why is checkout slow?"` and turn 1's conclusion text, no `tool_calls` from turn 1,
-  and its `tools` is empty or absent; its system message contains `"No source is enabled"`.
-  Also `follow_up_after_a_cancelled_turn_is_a_valid_request`: turn 1 cancelled after one
-  assistant tool call; turn 2's request has every assistant `tool_calls` id answered by a `tool`
-  message (none from turn 1 at all).
-- [ ] **Step 3: Run** `cargo test -p alert-sleuth-server prompt:: follow_up` — Expected: FAIL.
-- [ ] **Step 4: Implement** the Produces block. When the toolset is empty, pass `json!([])` as
-  tools, as `wrap_up` already does.
-- [ ] **Step 5: Run** the tests and `cargo test -p alert-sleuth-server --test detective` — Expected: PASS (existing tests unchanged).
-- [ ] **Step 6: Commit** `Give follow-up turns a condensed history and a no-source prompt`.
+  - `question_names_the_enabled_sources`: `question_text(&json!({"text":"q","connectors":["grafana","loki"]}))`
+    `== "q\n\nSources enabled for this turn: grafana, loki."`; with `[]` and with no key, it ends
+    with `"No source is enabled for this turn: …Connectors panel."` (full sentence).
+  - `orphan_tool_calls_are_closed`: assistant with calls `a`, `b`, then a tool message for `a`,
+    then a user message → output has a tool message for `b` with the exact "Not run" text, placed
+    before the user message; a fully answered sequence is returned unchanged.
+  - `turn_one_is_a_prefix_of_turn_two`: steps of turn 1 (question, assistant with call, tool_result,
+    assistant answer) and turn 2 (question). `serde_json::to_string` of turn 1's request messages
+    (all steps but the final answer) is a byte prefix of the serialized turn-2 request
+    `close_orphans(messages(turn1)) ++ messages(turn2)`.
+- [ ] **Step 2: Write failing worker tests** in `tests/detective.rs` (no HTTP, like the existing ones):
+  - `follow_up_replays_the_previous_turn`: turn 1 (connectors `["fake"]`) calls a tool then
+    answers; `add_run` turn 2 with connectors `[]` and toolset `[]`; execute. Turn 2's request:
+    system equals turn 1's system byte for byte; messages start with turn 1's final request
+    messages followed by turn 1's answer; the last user message ends with `"No source is enabled for this turn"`…;
+    `tools` empty or absent.
+  - `follow_up_after_a_cancelled_turn_is_a_valid_request`: turn 1 cancelled after an assistant
+    tool call; every `tool_calls` id in turn 2's request has a `tool` message.
+  - `cached_tokens_do_not_count_against_the_budget`: scripted LLM reports `prompt_tokens: 1000,
+    cached_tokens: 900, completion_tokens: 10`; after one call `used.tokens == 110`.
+- [ ] **Step 3: Run** `cargo test -p alert-sleuth-server prompt:: follow_up cached_tokens` — Expected: FAIL.
+- [ ] **Step 4: Implement** the Produces block.
+- [ ] **Step 5: Run** the tests and `cargo test -p alert-sleuth-server --test detective` — Expected: PASS
+  (an existing test asserting the question message equals the raw text is updated to
+  `question_text`; say so in the commit).
+- [ ] **Step 6: Commit** `Replay earlier turns as a cacheable prefix and count only uncached tokens`.
 
 ### Task 3: API — available connectors and the connector choice on open
 
