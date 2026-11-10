@@ -230,7 +230,7 @@ async fn jobs_lifecycle() {
     }
     let claimed = claimed.expect("our job should be claimed");
 
-    jobs::complete(&mut conn, claimed.id.0, json!({}))
+    jobs::complete(&mut conn, claimed.id.0, "worker", json!({}))
         .await
         .unwrap();
     let done = jobs::get(&mut conn, claimed.id.0).await.unwrap().unwrap();
@@ -258,6 +258,7 @@ async fn jobs_lifecycle() {
     jobs::fail(
         &mut conn,
         second.id.0,
+        "worker",
         "retryable",
         Some(Duration::minutes(1)),
     )
@@ -267,7 +268,17 @@ async fn jobs_lifecycle() {
     assert_eq!(&*retried.status, jobs::QUEUED);
     assert_eq!(retried.attempts.0, 1);
 
-    jobs::fail(&mut conn, second.id.0, "fatal", None)
+    sqlx::query("UPDATE job SET run_after = now() WHERE id = $1")
+        .bind(second.id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jobs::claim(&mut conn, "worker", &kind)
+        .await
+        .unwrap()
+        .unwrap();
+
+    jobs::fail(&mut conn, second.id.0, "worker", "fatal", None)
         .await
         .unwrap();
     let failed = jobs::get(&mut conn, second.id.0).await.unwrap().unwrap();
@@ -861,6 +872,43 @@ async fn heartbeat_fails_after_lease_lost() {
     assert_eq!(again.id.0, job.id.0);
     assert!(!jobs::heartbeat(&mut conn, job.id.0, "w1").await.unwrap());
     assert!(jobs::heartbeat(&mut conn, job.id.0, "w2").await.unwrap());
+}
+
+#[tokio::test]
+async fn stale_owner_cannot_complete_or_fail_a_job_it_lost() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let kind = format!("kind-{}", Uuid::new_v4());
+    jobs::enqueue(&mut conn, &kind, json!({}), "test")
+        .await
+        .unwrap();
+    let job = jobs::claim(&mut conn, "w1", &kind).await.unwrap().unwrap();
+    // Aged only this job: a global zero-age requeue would race with the other tests.
+    sqlx::query("UPDATE job SET locked_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(job.id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jobs::requeue_stale(&mut conn, Duration::minutes(30))
+        .await
+        .unwrap();
+    jobs::claim(&mut conn, "w2", &kind).await.unwrap().unwrap();
+
+    jobs::complete(&mut conn, job.id.0, "w1", json!({}))
+        .await
+        .unwrap();
+    jobs::fail(&mut conn, job.id.0, "w1", "late", None)
+        .await
+        .unwrap();
+    let held = jobs::get(&mut conn, job.id.0).await.unwrap().unwrap();
+    assert_eq!(&*held.status, jobs::RUNNING);
+    assert_eq!(held.locked_by.as_ref().map(|w| w.0.as_str()), Some("w2"));
+
+    jobs::complete(&mut conn, job.id.0, "w2", json!({}))
+        .await
+        .unwrap();
+    let done = jobs::get(&mut conn, job.id.0).await.unwrap().unwrap();
+    assert_eq!(&*done.status, jobs::DONE);
 }
 
 #[tokio::test]

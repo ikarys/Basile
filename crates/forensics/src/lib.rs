@@ -18,6 +18,20 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"\bgh[pousr]_[A-Za-z0-9]{36,}", "[redacted:github_token]"),
         (r"\bxox[abprs]-[A-Za-z0-9-]+", "[redacted:slack_token]"),
         (r"\bsk-[A-Za-z0-9_-]{20,}", "[redacted:api_key]"),
+        // Kubernetes env pairs keep the name. The escaped forms (JSON inside a JSON string, as in
+        // last-applied-configuration) come separately: `\"` ends the value, so `\\.` must not eat it.
+        (
+            r#"(?i)("name"\s*:\s*"[A-Za-z0-9_.-]*(?:password|secret|token|key)[A-Za-z0-9_.-]*"\s*,\s*"value"\s*:\s*")(?:[^"\\]|\\.)*(")"#,
+            "${1}[redacted:secret_param]${2}",
+        ),
+        (
+            r#"(?i)(\\"name\\"\s*:\s*\\"[A-Za-z0-9_.-]*(?:password|secret|token|key)[A-Za-z0-9_.-]*\\"\s*,\s*\\"value\\"\s*:\s*\\")[^"\\]*(\\")"#,
+            "${1}[redacted:secret_param]${2}",
+        ),
+        (
+            r#"(?i)([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|apikey|access_token)\\"\s*[=:]\s*\\")[^"\\]*(\\")"#,
+            "${1}[redacted:secret_param]${2}",
+        ),
         // Quoted values (key=, key:, JSON), then bare ones. The key prefix covers db_password, client_secret.
         (
             r#"(?i)([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|apikey|access_token)["']?\s*[=:]\s*")(?:[^"\\]|\\.)*(")"#,
@@ -174,6 +188,41 @@ mod tests {
             assert_eq!(redact(input), want, "{input}");
         }
         assert!(!redact(&format!("{}{}X", "AKIA", "ABCDEFGHIJKLMNOP")).contains("ABCDEF"));
+    }
+
+    #[test]
+    fn redacts_escaped_json() {
+        assert_eq!(
+            redact(r#"{\"db_password\": \"hunter2\", \"user\": \"app\"}"#),
+            r#"{\"db_password\": \"[redacted:secret_param]\", \"user\": \"app\"}"#
+        );
+    }
+
+    #[test]
+    fn redacts_kubernetes_env_pairs_keeping_the_name() {
+        let cases = [
+            (
+                r#"{"name":"DB_PASSWORD","value":"hunter2"}"#,
+                r#"{"name":"DB_PASSWORD","value":"[redacted:secret_param]"}"#,
+            ),
+            (
+                r#"{\"name\":\"api_token\", \"value\": \"hunter2\"}"#,
+                r#"{\"name\":\"api_token\", \"value\": \"[redacted:secret_param]\"}"#,
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact(input), want, "{input}");
+        }
+    }
+
+    #[test]
+    fn leaves_non_secret_env_pairs_alone() {
+        for line in [
+            r#"{"name":"LOG_LEVEL","value":"debug"}"#,
+            r#"{\"name\":\"LOG_LEVEL\",\"value\":\"debug\"}"#,
+        ] {
+            assert_eq!(redact(line), line);
+        }
     }
 
     #[test]

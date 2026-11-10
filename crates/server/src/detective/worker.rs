@@ -70,12 +70,12 @@ pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> 
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
         let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-        jobs::fail(&mut conn, job_id, "invalid payload", None).await?;
+        jobs::fail(&mut conn, job_id, worker_id, "invalid payload", None).await?;
         return Ok(true);
     };
 
     if job.attempts.0 > MAX_ATTEMPTS {
-        give_up(state, job_id, run_id).await?;
+        give_up(state, worker_id, job_id, run_id).await?;
         return Ok(true);
     }
 
@@ -84,7 +84,12 @@ pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> 
 }
 
 /// Fail the run and its job for good: a run that keeps killing its workers must not loop.
-async fn give_up(state: &AppState, job_id: Uuid, run_id: Uuid) -> anyhow::Result<()> {
+async fn give_up(
+    state: &AppState,
+    worker_id: &str,
+    job_id: Uuid,
+    run_id: Uuid,
+) -> anyhow::Result<()> {
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     if let Some(run) = cases::get_run(&mut conn, run_id).await? {
         cases::set_run_state(
@@ -98,7 +103,7 @@ async fn give_up(state: &AppState, job_id: Uuid, run_id: Uuid) -> anyhow::Result
         )
         .await?;
     }
-    jobs::fail(&mut conn, job_id, "too many attempts", None).await?;
+    jobs::fail(&mut conn, job_id, worker_id, "too many attempts", None).await?;
     Ok(())
 }
 
@@ -114,10 +119,10 @@ async fn supervise(
     match outcome {
         // The lease is gone: another worker owns the job, so leave it alone.
         None => tracing::warn!(run = %run_id, "lease lost, run abandoned"),
-        Some(Ok(())) => jobs::complete(&mut conn, job_id, json!({})).await?,
+        Some(Ok(())) => jobs::complete(&mut conn, job_id, worker_id, json!({})).await?,
         Some(Err(error)) => {
             tracing::warn!(run = %run_id, %error, "run failed, job will retry");
-            retry_later(&mut conn, job_id).await?;
+            retry_later(&mut conn, job_id, worker_id).await?;
         }
     }
     Ok(())
@@ -134,11 +139,24 @@ async fn run_with_lease(
     let heartbeat = async {
         let mut tick = tokio::time::interval(HEARTBEAT);
         tick.tick().await;
+        let mut last_ok = tokio::time::Instant::now();
         loop {
             tick.tick().await;
-            let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-            if !jobs::heartbeat(&mut conn, job_id, worker_id).await? {
-                return anyhow::Ok(());
+            // A transient DB error is retried on the next tick; only a lost lease or a whole
+            // lease without a renewal (another worker may have requeued the job) stops the run.
+            let renewed = match alert_sleuth_store::acquire(&state.pool).await {
+                Ok(mut conn) => jobs::heartbeat(&mut conn, job_id, worker_id).await,
+                Err(error) => Err(error),
+            };
+            match renewed {
+                Ok(true) => last_ok = tokio::time::Instant::now(),
+                Ok(false) => return,
+                Err(_) => {
+                    tracing::warn!(run = %run_id, class = "db", "heartbeat failed, retrying");
+                    if last_ok.elapsed() >= LEASE {
+                        return;
+                    }
+                }
             }
         }
     };
@@ -159,10 +177,12 @@ async fn run_with_lease(
 async fn retry_later(
     conn: &mut alert_sleuth_store::PgConnection,
     job_id: Uuid,
+    worker_id: &str,
 ) -> anyhow::Result<()> {
     jobs::fail(
         conn,
         job_id,
+        worker_id,
         "run error",
         Some(chrono::Duration::from_std(RETRY_DELAY)?),
     )
