@@ -38,8 +38,8 @@ re-digesting existing evidence rows (they keep their `compact`).
 ## 3. Digest
 
 `pub fn digest(raw: &str, max_chars: usize) -> String` in `crates/forensics`, pure. Input is the
-stored raw (already redacted and capped). Output is at most `max_chars` characters (`COMPACT_MAX_CHARS`,
-lowered from 4 000 to 1 500), and is stored in the existing `evidence.compact` column, so the
+stored raw (already redacted and capped). Output is at most `max_chars` characters (setting
+`digest_max_chars`, default 1 500 instead of today's 4 000, section 6), and is stored in the existing `evidence.compact` column, so the
 Timeline and the prompt rebuild need no change.
 
 The first line is always a header written by the digest, never copied from the raw:
@@ -127,6 +127,8 @@ tools in Ask and discovery runs.
   Absent: every line matches (paging through the raw).
 - `page`: optional, ≥ 0, default 0. At most 30 matching lines per page, each prefixed with its
   1-based line number and cut at 300 chars; the whole result ≤ 3 000 chars.
+  The 30 lines and 3 000 chars are the defaults of `search_page_lines` and `search_max_chars`
+  (section 6).
 - Result header (first line): `[search] evidence <id>: <m> matching lines of <n>; page <p> of <q>.`
 - Like the memory tools: a `tool_call` / `tool_result` step in the Timeline, no evidence row, and
   one tool call against the run budget.
