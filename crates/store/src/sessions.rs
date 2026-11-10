@@ -1,3 +1,4 @@
+use alert_sleuth_domain::Access;
 use chrono::Utc;
 use rand::RngCore;
 use rango::prelude::*;
@@ -7,7 +8,7 @@ use uuid::Uuid;
 
 use crate::models::Session;
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut buf);
     hex::encode(buf)
@@ -24,7 +25,7 @@ pub fn hash_token(token: &str) -> String {
 pub async fn create(
     conn: &mut PgConnection,
     user_id: Uuid,
-    roles: &[String],
+    access: &Access,
     ttl: chrono::Duration,
 ) -> Result<(String, Session)> {
     let token = random_hex(32);
@@ -36,7 +37,9 @@ pub async fn create(
         id: FieldUuid::from(Uuid::new_v4()),
         token_hash: FieldVarchar::new(&token_hash)?,
         user_id: ForeignKey::new(user_id),
-        roles: FieldJson::from(serde_json::Value::from(roles.to_vec())),
+        access: FieldJson::from(
+            serde_json::to_value(access).map_err(|e| Error::abort(e.to_string()))?,
+        ),
         csrf_token: FieldVarchar::new(&csrf_token)?,
         created_at: FieldDateTime::from(now),
         expires_at: FieldDateTime::from(now + ttl),

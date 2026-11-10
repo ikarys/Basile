@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 rango-orm = "0.2"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+alert-sleuth-domain = { path = "../domain" }
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
