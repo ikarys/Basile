@@ -99,12 +99,13 @@ connector check and the `connectors` field in the question step.
 
 ### Context
 
-The worker builds the model's messages from every run of the case in creation order, then the
-current run, through `prompt::messages`:
+The worker builds the model's messages from a condensed history of the case's earlier runs, in
+creation order, followed by the current run's messages from `prompt::messages`:
 
-- Earlier runs contribute their question, assistant and tool steps (tool results as their compact
-  form, as today) and their answer once as an assistant message. Notices, rejected calls and tool
-  errors of earlier runs are dropped.
+- Each earlier run contributes, in order: a user message with its question; if it collected
+  evidence, a user message listing each item as `[E-<id>] <tool>: <compact>`; an assistant
+  message with its conclusion, or `(no answer: <status>)` when it has none. Its tool calls are not
+  replayed: a cancelled run can end on a call with no result, which the chat API rejects.
 - The history is append-only, so the prefix stays byte-identical from one turn to the next and the
   prompt cache keeps working.
 - Citations may name any admitted evidence of the case, from any turn; the existing citation check
@@ -134,8 +135,8 @@ new run id.
 
 - `/ask`: a new conversation (empty thread, composer, rail). Sending creates the case and moves to
   `/cases/{id}` without a page reload.
-- `/cases/{id}`: the conversation. `Case.tsx` is replaced by `Conversation.tsx`; `Ask.tsx` renders
-  the same component with no case.
+- `/cases/{id}`: the conversation. `Case.tsx` and `Ask.tsx` are replaced by `Conversation.tsx`,
+  which `/ask` renders with no case.
 - History keeps listing conversations by their first question.
 
 ### Thread
@@ -153,6 +154,19 @@ new run id.
   above it and is fixed once the conversation exists.
 
 ### Right rail
+
+The rail is a platform component, not an Ask one: `web/src/SideRail.tsx` exports `SideRail`,
+which every page that needs side panels uses, so the concept and the rendering are the same
+everywhere. It knows nothing about cases.
+
+- Props: `tabs: { id, label, icon, content, badge? }[]` (`badge` an optional count shown on the
+  rail), `open: string | null`, `onOpenChange(id | null)`. The page owns the open state, so it can
+  open a tab from elsewhere (a citation opening Sources).
+- It renders the rail, the panel header (tab icon, title, close button) and the panel body; the
+  page renders only each tab's content. Sections inside a panel use an exported
+  `RailSection` (title, optional count, collapsible), so panels look alike.
+- Keyboard: the rail is a `tablist` with arrow-key navigation, the panel is its `tabpanel`,
+  Escape closes the panel and returns focus to the tab.
 
 A vertical icon rail on the right edge with three tabs, each icon above its label: Connectors,
 Sources, Timeline. Clicking a tab opens its panel to the left of the rail; the active tab has the
