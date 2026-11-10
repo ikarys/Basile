@@ -78,6 +78,9 @@ LLM_MODEL: {{ $cfg.llmModel | quote }}
 {{- if $cfg.llmMaxTokens }}
 LLM_MAX_TOKENS: {{ $cfg.llmMaxTokens | quote }}
 {{- end }}
+{{- if $cfg.llmTimeoutSecs }}
+LLM_TIMEOUT_SECS: {{ $cfg.llmTimeoutSecs | quote }}
+{{- end }}
 {{- if .Values.tools }}
 TOOLS_FILE: "/etc/alert-sleuth/tools.yaml"
 tools.yaml: {{ .Values.tools | quote }}
