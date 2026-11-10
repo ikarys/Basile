@@ -665,3 +665,212 @@ async fn duplicate_connectors_are_deduplicated() {
     .expect("question step");
     assert_eq!(payload["connectors"], json!([fx.source]));
 }
+
+/// These tests run turns by calling `run::execute` themselves. A job left queued would be
+/// claimed by `worker_completes_a_job_and_gives_up_on_the_fourth_claim`, which drains the
+/// global queue, and eat its claim budget.
+async fn drop_queued_jobs(fx: &Connectors) {
+    sqlx::query(
+        "DELETE FROM job WHERE kind = 'detective.run' AND status = 'queued' \
+         AND payload->>'run_id' IN (SELECT run.id::text FROM run \
+         JOIN \"case\" ON \"case\".id = run.case_id WHERE team_id = $1)",
+    )
+    .bind(fx.team)
+    .execute(&fx.state.pool)
+    .await
+    .expect("drop queued jobs");
+}
+
+async fn follow_up(fx: &Connectors, case: Uuid, connectors: Value) -> axum::response::Response {
+    let response = follow_up_as(fx, &fx.operator, case, connectors).await;
+    drop_queued_jobs(fx).await;
+    response
+}
+
+async fn follow_up_as(
+    fx: &Connectors,
+    who: &Session,
+    case: Uuid,
+    connectors: Value,
+) -> axum::response::Response {
+    let body = json!({ "question": "and the errors?", "connectors": connectors });
+    request(
+        fx.state.clone(),
+        post_json(&format!("/api/cases/{case}/runs"), who, true, &body),
+    )
+    .await
+}
+
+/// Open a case on the fixture's team and return its id and first run id.
+async fn open_first_turn(fx: &Connectors, connectors: Value) -> (Uuid, Uuid) {
+    let response = open_with(fx, connectors).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    drop_queued_jobs(fx).await;
+    let case: Uuid = body_json(response).await["id"]
+        .as_str()
+        .expect("case id")
+        .parse()
+        .expect("uuid");
+    let run: Uuid = sqlx::query_scalar("SELECT id FROM run WHERE case_id = $1")
+        .bind(case)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("run id");
+    (case, run)
+}
+
+async fn detail_of(fx: &Connectors, case: Uuid) -> Value {
+    body_json(
+        request(
+            fx.state.clone(),
+            get_with_cookie(&format!("/api/cases/{case}"), &fx.operator.cookie),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn follow_up_runs_a_second_turn() {
+    let fx = connectors().await;
+    let (case, first) = open_first_turn(&fx, json!([fx.source])).await;
+    run::execute(&fx.state, first).await.expect("first turn");
+
+    let response = follow_up(&fx, case, json!([fx.source])).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second: Uuid = body_json(response).await["run_id"]
+        .as_str()
+        .expect("run id")
+        .parse()
+        .expect("uuid");
+    run::execute(&fx.state, second).await.expect("second turn");
+
+    let detail = detail_of(&fx, case).await;
+    let runs = detail["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0]["id"], first.to_string());
+    assert_eq!(runs[1]["id"], second.to_string());
+    assert_eq!(runs[1]["steps"][0]["text"], "and the errors?");
+    assert_eq!(runs[1]["steps"][0]["connectors"], json!([fx.source]));
+
+    let sent = fx.llm.lock().expect("requests lock").clone();
+    let last = sent.last().expect("a request").to_string();
+    assert!(
+        last.contains("why?") && last.contains("nothing found"),
+        "{last}"
+    );
+
+    // Cancel targets the latest run: a third turn is queued, cancelling it leaves the others.
+    let third = follow_up(&fx, case, json!([])).await;
+    assert_eq!(third.status(), StatusCode::OK);
+    let cancel = post_with_cookie(
+        &format!("/api/cases/{case}/cancel"),
+        &fx.operator.cookie,
+        Some(&fx.operator.csrf),
+    );
+    assert!(
+        request(fx.state.clone(), cancel)
+            .await
+            .status()
+            .is_success()
+    );
+    let statuses: Vec<String> = detail_of(&fx, case).await["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .map(|r| r["status"].as_str().expect("status").to_string())
+        .collect();
+    assert_eq!(statuses[0], "succeeded");
+    assert_eq!(statuses[1], "succeeded");
+    assert_ne!(statuses[2], "succeeded");
+}
+
+#[tokio::test]
+async fn follow_up_while_a_turn_runs_is_refused() {
+    let fx = connectors().await;
+    let (case, _) = open_first_turn(&fx, json!([])).await;
+    let response = follow_up(&fx, case, json!([])).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(response).await["error"], "run_in_progress");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    assert_eq!(
+        cases::runs_for_case(&mut conn, case)
+            .await
+            .expect("runs")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn follow_up_on_another_teams_case_is_forbidden() {
+    let fx = connectors().await;
+    let (case, first) = open_first_turn(&fx, json!([])).await;
+    finish(&fx.state, first).await;
+    let other_team = team(&fx.state).await;
+    let outsider = member(&fx.state, other_team, TeamRole::Operator).await;
+
+    let response = follow_up_as(&fx, &outsider, case, json!([])).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let denied: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_event WHERE actor = $1 AND outcome = 'denied'",
+    )
+    .bind(&outsider.subject)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("denied count");
+    assert_eq!(denied, 1);
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    assert_eq!(
+        cases::runs_for_case(&mut conn, case)
+            .await
+            .expect("runs")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn follow_up_with_a_connector_the_team_lost() {
+    let fx = connectors().await;
+    let (case, first) = open_first_turn(&fx, json!([fx.source])).await;
+    run::execute(&fx.state, first).await.expect("first turn");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    tool_policy::delete_layer(&mut conn, fx.team, &fx.source)
+        .await
+        .expect("remove layer");
+    drop(conn);
+
+    let response = follow_up(&fx, case, json!([fx.source])).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(response).await["error"], "connector_not_allowed");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    assert_eq!(
+        cases::runs_for_case(&mut conn, case)
+            .await
+            .expect("runs")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn events_for_a_run_of_another_case_is_not_found() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let owner = member(&state, team, TeamRole::Operator).await;
+    let (case_a, run_a, _) = seed(&state, team, &owner).await;
+    let (_, run_b, _) = seed(&state, team, &owner).await;
+    finish(&state, run_a).await;
+
+    let get = |run: Uuid| {
+        get_with_cookie(
+            &format!("/api/cases/{case_a}/events?run={run}"),
+            &owner.cookie,
+        )
+    };
+    let response = request(state.clone(), get(run_b)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = request(state, get(run_a)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

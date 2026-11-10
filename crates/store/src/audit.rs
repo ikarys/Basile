@@ -33,6 +33,7 @@ pub enum AuditAction {
     ToolPolicySet,
     ToolReviewed,
     CaseOpen,
+    CaseFollowUp,
     RunCancel,
 }
 
@@ -55,6 +56,7 @@ impl AuditAction {
             Self::ToolPolicySet => "tool.policy_set",
             Self::ToolReviewed => "tool.reviewed",
             Self::CaseOpen => "case.open",
+            Self::CaseFollowUp => "case.follow_up",
             Self::RunCancel => "run.cancel",
         }
     }

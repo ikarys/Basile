@@ -21,9 +21,9 @@ pub enum ApiError {
     InvalidCredentials,
     TooManyAttempts,
     NotFound,
-    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`, `cannot_delete_self` or `account_has_cases`, `connector_not_allowed`, `run_in_progress`.
+    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`, `cannot_delete_self`, `account_has_cases` or `run_in_progress`.
     Conflict(&'static str),
-    /// Holds one of the codes above.
+    /// Holds one of the codes above, e.g. `invalid_input` or `connector_not_allowed`.
     BadRequest(&'static str),
     Internal(anyhow::Error),
 }
