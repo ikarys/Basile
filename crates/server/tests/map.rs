@@ -502,3 +502,313 @@ async fn discovery_endpoints_need_manage_platform() {
         "ids only, deduplicated"
     );
 }
+
+async fn put_alias(fx: &Fx, who: &Who, id: i64, body: Value) -> (StatusCode, Value) {
+    send(
+        fx,
+        who,
+        Method::PUT,
+        &format!("/api/map/aliases/{id}"),
+        Some(body),
+    )
+    .await
+}
+
+fn new_alias(fx: &Fx, entity: &str, selector: &str) -> Value {
+    json!({ "entity": entity, "kind": "service", "source": fx.source, "selector": selector })
+}
+
+#[tokio::test]
+async fn map_endpoints_need_manage_platform() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    for role in [TeamRole::Operator, TeamRole::Viewer] {
+        let (user, _) = member(&fx, role).await;
+        let calls = [
+            (Method::GET, "/api/map".to_string(), None),
+            (
+                Method::POST,
+                "/api/map/aliases".into(),
+                Some(new_alias(&fx, "e", "s")),
+            ),
+            (
+                Method::PUT,
+                "/api/map/aliases/1".into(),
+                Some(json!({ "action": "confirm" })),
+            ),
+            (
+                Method::PUT,
+                format!("/api/map/notes/{}", fx.source),
+                Some(json!({ "status": "confirmed" })),
+            ),
+        ];
+        for (method, path, body) in calls {
+            let (status, _) = send(&fx, &user, method, &path, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let denied: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_event WHERE action = 'access.denied' \
+             AND target = 'manage_platform' AND actor = $1",
+        )
+        .bind(&user.subject)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("audit count");
+        assert_eq!(denied, 4, "every denial audited");
+    }
+}
+
+#[tokio::test]
+async fn admin_adds_corrects_and_rejects_an_alias() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let entity = format!("svc-{}", Uuid::new_v4().simple());
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, "old")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_i64().expect("id");
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, "old")),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::CONFLICT, Some("already_exists"))
+    );
+
+    let other = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, "taken")),
+    )
+    .await;
+    assert_eq!(other.0, StatusCode::CREATED);
+    let (status, body) = put_alias(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "selector": "taken" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::CONFLICT, Some("already_exists"))
+    );
+
+    sqlx::query("UPDATE entity_alias SET misses_in_a_row = 3, status = 'proposed' WHERE id = $1")
+        .bind(id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("seed misses");
+    let (status, _) = put_alias(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "selector": " new " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let row: (String, String, String, i64) = sqlx::query_as(
+        "SELECT selector, status, origin, misses_in_a_row FROM entity_alias WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("alias");
+    assert_eq!(row, ("new".into(), "confirmed".into(), "manual".into(), 0));
+
+    sqlx::query("UPDATE entity_alias SET misses_in_a_row = 3, status = 'proposed' WHERE id = $1")
+        .bind(id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("seed misses");
+    let (status, _) = put_alias(&fx, &admin, id, json!({ "action": "confirm" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let misses: i64 = sqlx::query_scalar("SELECT misses_in_a_row FROM entity_alias WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("misses");
+    assert_eq!(misses, 0, "confirming clears the miss streak");
+
+    let (status, _) = put_alias(&fx, &admin, id, json!({ "action": "reject" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, listed) = send(
+        &fx,
+        &admin,
+        Method::GET,
+        &format!("/api/map?status=rejected&source={}&q={entity}", fx.source),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let aliases = listed["aliases"].as_array().expect("aliases");
+    assert_eq!(aliases.len(), 1);
+    assert_eq!(aliases[0]["id"].as_i64(), Some(id));
+    assert!(listed["sources"].to_string().contains(&fx.source));
+
+    assert_eq!(
+        put_alias(&fx, &admin, i64::MAX, json!({ "action": "confirm" }))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        put_alias(&fx, &admin, id, json!({ "action": "delete" }))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        put_alias(&fx, &admin, id, json!({ "action": "correct" }))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn manual_selector_is_stored_redacted() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let token = "Bearer abcdef0123456789abcdef0123456789";
+    let entity = format!("svc-{}", Uuid::new_v4().simple());
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, &format!("job {token}"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = send(
+        &fx,
+        &admin,
+        Method::PUT,
+        &format!("/api/map/notes/{}", fx.source),
+        Some(json!({ "body": format!("auth {token}") })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let stored: String = sqlx::query_scalar("SELECT selector FROM entity_alias WHERE id = $1")
+        .bind(body["id"].as_i64())
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("selector");
+    let note: String = sqlx::query_scalar("SELECT body FROM source_note WHERE source = $1")
+        .bind(&fx.source)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("note");
+    for text in [&stored, &note] {
+        assert!(!text.contains("abcdef0123456789"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn audit_of_map_changes_carries_ids_only() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let marker = format!("marker-{}", Uuid::new_v4().simple());
+    let entity = format!("svc-{}", Uuid::new_v4().simple());
+    let (_, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, &marker)),
+    )
+    .await;
+    let id = body["id"].as_i64().expect("id");
+    put_alias(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "selector": format!("{marker}-2") }),
+    )
+    .await;
+    send(
+        &fx,
+        &admin,
+        Method::PUT,
+        &format!("/api/map/notes/{}", fx.source),
+        Some(json!({ "body": format!("note {marker}") })),
+    )
+    .await;
+    let rows: Vec<(String, String, Value)> = sqlx::query_as(
+        "SELECT action, target, details FROM audit_event \
+         WHERE actor = $1 AND action LIKE 'map.%' ORDER BY id",
+    )
+    .bind(&admin.subject)
+    .fetch_all(&fx.state.pool)
+    .await
+    .expect("audit");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].2, json!({ "alias_id": id, "action": "correct" }));
+    assert_eq!(rows[2].2, json!({ "source": fx.source, "action": "edit" }));
+    for (action, target, details) in &rows {
+        let text = format!("{action} {target} {details}");
+        assert!(!text.contains(&marker) && !text.contains(&entity), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn hostile_map_input_is_a_400() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let long = "x".repeat(129);
+    let mut bad_kind = new_alias(&fx, "e", "s");
+    bad_kind["kind"] = json!("planet");
+    let mut bad_source = new_alias(&fx, "e", "s");
+    bad_source["source"] = json!("nope");
+    for body in [
+        new_alias(&fx, &long, "s"),
+        bad_kind,
+        bad_source,
+        json!([1]),
+        json!({}),
+    ] {
+        let (status, _) = send(&fx, &admin, Method::POST, "/api/map/aliases", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let note = format!("/api/map/notes/{}", fx.source);
+    for body in [
+        json!({ "body": "n".repeat(2001) }),
+        json!({ "body": 5 }),
+        json!({ "status": "proposed" }),
+        json!({}),
+    ] {
+        let (status, _) = send(&fx, &admin, Method::PUT, &note, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = send(
+        &fx,
+        &admin,
+        Method::PUT,
+        "/api/map/notes/nope",
+        Some(json!({ "status": "confirmed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for query in [
+        format!("q={long}"),
+        "status=weird".into(),
+        "origin=weird".into(),
+        "source=nope".into(),
+    ] {
+        let (status, _) = send(&fx, &admin, Method::GET, &format!("/api/map?{query}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+}

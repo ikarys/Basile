@@ -1,19 +1,22 @@
-//! Environment-map routes: discovery runs.
+//! Environment-map routes: discovery runs and the admin review of aliases and notes.
 //!
 //! A discovery case belongs to no team, so every route here is `ManagePlatform` on the
 //! platform scope (broken access control; cross-team exposure is closed because a discovery
 //! case is never listed or readable through a team).
 
+use alert_sleuth_domain::memory::{QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note};
 use alert_sleuth_domain::policy::{Action, Scope};
 use alert_sleuth_domain::run::Budget;
+use alert_sleuth_forensics::redact;
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use alert_sleuth_store::cases::{self, CaseSummary};
-use alert_sleuth_store::jobs;
+use alert_sleuth_store::map;
+use alert_sleuth_store::{Error as StoreError, PgConnection, jobs};
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Json;
-use axum::routing::get;
+use axum::routing::{get, post, put};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,9 +25,14 @@ use crate::auth::CurrentUser;
 use crate::detective::{discovery_toolset, worker};
 use crate::error::{ApiError, ApiResult};
 
-/// Discovery routes.
+/// Map routes.
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/map/discoveries", get(list).post(start))
+    Router::new()
+        .route("/api/map/discoveries", get(list).post(start))
+        .route("/api/map", get(overview))
+        .route("/api/map/aliases", post(add_alias))
+        .route("/api/map/aliases/{id}", put(update_alias))
+        .route("/api/map/notes/{source}", put(update_note))
 }
 
 #[derive(Deserialize)]
@@ -119,4 +127,239 @@ async fn list(
         .await?;
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
     Ok(Json(cases::list_discoveries(&mut conn).await?))
+}
+
+const ORIGINS: [&str; 3] = ["manual", "learned", "discovered"];
+const STATUSES: [&str; 3] = ["proposed", "confirmed", "rejected"];
+
+#[derive(Deserialize)]
+struct MapFilter {
+    source: Option<String>,
+    origin: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
+}
+
+/// Aliases (filtered), every note and the configured sources, for the Map page.
+async fn overview(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(filter): Query<MapFilter>,
+) -> ApiResult<Json<Value>> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let known = |value: &Option<String>, allowed: &[&str]| {
+        value.as_deref().is_none_or(|v| allowed.contains(&v))
+    };
+    let ids: Vec<&str> = state.mcp.iter().map(|s| s.id.as_str()).collect();
+    if !known(&filter.source, &ids)
+        || !known(&filter.origin, &ORIGINS)
+        || !known(&filter.status, &STATUSES)
+        || filter
+            .q
+            .as_ref()
+            .is_some_and(|q| q.chars().count() > QUERY_MAX_CHARS)
+    {
+        return Err(ApiError::BadRequest("invalid_input"));
+    }
+    let q = filter.q.as_deref().filter(|q| !q.is_empty());
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let aliases = map::list(
+        &mut conn,
+        filter.source.as_deref(),
+        filter.origin.as_deref(),
+        filter.status.as_deref(),
+        q,
+    )
+    .await?;
+    let notes = map::all_notes(&mut conn).await?;
+    let sources: Vec<Value> = state
+        .mcp
+        .iter()
+        .map(|s| json!({ "id": s.id, "name": s.name }))
+        .collect();
+    Ok(Json(
+        json!({ "aliases": aliases, "notes": notes, "sources": sources }),
+    ))
+}
+
+/// A trimmed, NUL-free, redacted copy of a text field; `None` when empty or past `max` chars.
+fn clean(value: &Value, max: usize) -> Option<String> {
+    let text = redact(&cases::scrub(value.as_str()?.trim()));
+    (1..=max).contains(&text.chars().count()).then_some(text)
+}
+
+async fn audit_change(
+    conn: &mut PgConnection,
+    user: &CurrentUser,
+    action: AuditAction,
+    target: &str,
+    details: Value,
+) -> ApiResult<()> {
+    audit::record(
+        conn,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action,
+            target,
+            outcome: Outcome::Ok,
+            details,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Add an alias by hand: manual and confirmed. The audit row holds the id, never the selector.
+async fn add_alias(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let text = |key: &str| body[key].as_str().unwrap_or_default();
+    let configured: Vec<String> = state.mcp.iter().map(|s| s.id.clone()).collect();
+    let entity = cases::scrub(text("entity").trim());
+    let selector = cases::scrub(text("selector").trim());
+    let invalid = || ApiError::BadRequest("invalid_input");
+    let kind = check_entry(
+        &entity,
+        text("kind"),
+        text("source"),
+        &selector,
+        &configured,
+    )
+    .map_err(|_| invalid())?;
+    let (entity, selector) = (redact(&entity), redact(&selector));
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let stored = map::store_alias(
+        &mut tx,
+        &entity,
+        kind.as_str(),
+        text("source"),
+        &selector,
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await?;
+    if !stored.created {
+        return Err(ApiError::Conflict("already_exists"));
+    }
+    audit_change(
+        &mut tx,
+        &user,
+        AuditAction::MapAliasUpdated,
+        &stored.alias_id.to_string(),
+        json!({ "alias_id": stored.alias_id, "action": "add" }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": stored.alias_id }))))
+}
+
+/// Confirm, reject or correct an alias.
+async fn update_alias(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult<StatusCode> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let action = body["action"].as_str().unwrap_or_default();
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let found = match action {
+        "confirm" => map::set_status(&mut tx, id, "confirmed").await?,
+        "reject" => map::set_status(&mut tx, id, "rejected").await?,
+        "correct" => {
+            let selector = clean(&body["selector"], SELECTOR_MAX_CHARS)
+                .ok_or(ApiError::BadRequest("invalid_input"))?;
+            match map::correct(&mut tx, id, &selector).await {
+                Ok(found) => found,
+                Err(StoreError::UniqueViolation { .. }) => {
+                    return Err(ApiError::Conflict("already_exists"));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        _ => return Err(ApiError::BadRequest("invalid_input")),
+    };
+    if !found {
+        return Err(ApiError::NotFound);
+    }
+    audit_change(
+        &mut tx,
+        &user,
+        AuditAction::MapAliasUpdated,
+        &id.to_string(),
+        json!({ "alias_id": id, "action": action }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Edit a source note's text and/or review status.
+async fn update_note(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(source): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<StatusCode> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    if !state.mcp.iter().any(|s| s.id == source) {
+        return Err(ApiError::NotFound);
+    }
+    let invalid = || ApiError::BadRequest("invalid_input");
+    let text = match &body["body"] {
+        Value::Null => None,
+        value => {
+            let text = redact(&cases::scrub(value.as_str().ok_or_else(invalid)?.trim()));
+            check_note(&text).map_err(|_| invalid())?;
+            Some(text)
+        }
+    };
+    let status = match body["status"].as_str() {
+        None if body["status"].is_null() => None,
+        Some(s @ ("confirmed" | "rejected")) => Some(s),
+        _ => return Err(invalid()),
+    };
+    if text.is_none() && status.is_none() {
+        return Err(invalid());
+    }
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    if let Some(text) = &text {
+        map::set_note(
+            &mut tx,
+            &source,
+            text,
+            "manual",
+            status.unwrap_or("confirmed"),
+            Some(user.user_id),
+        )
+        .await?;
+    } else if let Some(status) = status
+        && !map::set_note_status(&mut tx, &source, status).await?
+    {
+        return Err(ApiError::NotFound);
+    }
+    let action = match (&text, status) {
+        (Some(_), _) => "edit",
+        (None, Some("rejected")) => "reject",
+        _ => "confirm",
+    };
+    audit_change(
+        &mut tx,
+        &user,
+        AuditAction::MapNoteUpdated,
+        &source,
+        json!({ "source": source, "action": action }),
+    )
+    .await?;
+    alert_sleuth_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
