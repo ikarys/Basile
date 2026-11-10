@@ -17,6 +17,12 @@ message field, service field and level field, within the discovery budget. A fol
 "why did checkout fail in the last hour?" queries a specific pattern with a time range and finds
 the planted incident. The same two runs before the change are the baseline.
 
+Baseline discovery (2026-11-10, before the change): budget exhausted at 60 tool calls, 18 model
+turns, 55.6 k tokens, 114 s. About 47 `list_indices` with guessed prefixes (`metric-*`, `a-*`,
+`b-*`), 11 `evidence_search` that all returned the same truncated line, 0 `get_mappings`, 0
+`search`, 0 `memory_propose`. Families seen: app, k8s, logs, access; java missed; no field
+recorded.
+
 ## 2. Scope
 
 In:
@@ -75,6 +81,8 @@ line that starts with `[` or `{` and parses to the end of `raw` is shaped instea
 lines before it total at most 200 chars. The header says `after a <k>-char preamble`; the
 preamble itself is never copied (the header stays generated). The array then reaches the records
 shape and its `index` field gets the name patterns above.
+`evidence_search` uses the same fallback before pretty-printing, so a search over that result
+returns one line per index instead of the same 27 000-char line cut at the page size.
 
 ## 5. `fan_out`
 
