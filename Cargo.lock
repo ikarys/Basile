@@ -38,6 +38,10 @@ dependencies = [
 [[package]]
 name = "alert-sleuth-domain"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "uuid",
+]
 
 [[package]]
 name = "alert-sleuth-server"
