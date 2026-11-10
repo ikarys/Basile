@@ -16,6 +16,7 @@ import {
   type StepView,
 } from "./api";
 import { Answer } from "./Answer";
+import { CaseBar, EvidenceAdmission, LeadsPanel } from "./Leads";
 import { useI18n } from "./i18n";
 import type { Messages } from "./i18n/en";
 import { RailSection, SideRail } from "./SideRail";
@@ -96,6 +97,11 @@ const PlugIcon = () => (
 const SourcesIcon = () => (
   <Icon>
     <path d="M3 3.5h7l3 3v6H3v-9ZM10 3.5v3h3" />
+  </Icon>
+);
+const LeadsIcon = () => (
+  <Icon>
+    <path d="M2.5 8h4M6.5 8l3-4.5h4M6.5 8l3 4.5h4M13.5 3.5l-1.5-1M13.5 12.5l-1.5 1" />
   </Icon>
 );
 const TimelineIcon = () => (
@@ -204,12 +210,21 @@ function Turn({
   );
 }
 
-function Source({ item, number }: { item: EvidenceView; number: number }) {
+function Source({
+  item,
+  number,
+  admission,
+}: {
+  item: EvidenceView;
+  number: number;
+  admission: ReactNode;
+}) {
   const { t, formatNumber, errorMessage } = useI18n();
   const [raw, setRaw] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rejected = item.admission === "rejected";
 
   const toggle = async () => {
     if (open) return setOpen(false);
@@ -233,9 +248,12 @@ function Source({ item, number }: { item: EvidenceView; number: number }) {
         <span className="rounded bg-signal/15 px-1 text-xs font-semibold text-signal">{number}</span>
         <span className="font-medium">{item.source}</span>
         <span className="text-drift">{item.tool}</span>
+        {rejected && <span className="text-down">{t.leads.rejectedBadge}</span>}
       </div>
-      <code className="mt-1 block break-all text-[13px] text-drift">{JSON.stringify(item.arguments)}</code>
-      <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[13px] text-fog">{item.compact}</p>
+      <div className={rejected ? "line-through opacity-60" : undefined}>
+        <code className="mt-1 block break-all text-[13px] text-drift">{JSON.stringify(item.arguments)}</code>
+        <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[13px] text-fog">{item.compact}</p>
+      </div>
       <p className="mt-1 text-[13px] text-drift">
         {t.caseView.chars(formatNumber(item.raw_chars))}
         {item.truncated ? ` (${t.caseView.truncated})` : ""}
@@ -249,6 +267,7 @@ function Source({ item, number }: { item: EvidenceView; number: number }) {
       >
         {busy ? t.caseView.loadingRaw : open ? t.caseView.hideRaw : t.caseView.viewRaw}
       </button>
+      {admission}
       {open && raw !== null && <pre className={PRE}>{raw}</pre>}
       {error && (
         <p role="alert" className="mt-2 text-[13px] text-down">
@@ -263,10 +282,12 @@ function SourcesPanel({
   runs,
   steps,
   evidence,
+  admission,
 }: {
   runs: RunView[];
   steps: Record<string, StepView[]>;
   evidence: EvidenceView[];
+  admission: (item: EvidenceView) => ReactNode;
 }) {
   const { t } = useI18n();
   if (evidence.length === 0) return <p className="text-sm text-drift">{t.caseView.noSources}</p>;
@@ -282,7 +303,7 @@ function SourcesPanel({
           <RailSection key={run.id} title={question} count={items.length} defaultOpen>
             <ul>
               {items.map((item) => (
-                <Source key={item.id} item={item} number={evidence.indexOf(item) + 1} />
+                <Source key={item.id} item={item} number={evidence.indexOf(item) + 1} admission={admission(item)} />
               ))}
             </ul>
           </RailSection>
@@ -448,6 +469,7 @@ export default function Conversation({
   const discovery = detail?.case.kind === "discovery";
   const canAsk = !discovery && teams.some((m) => m.team_id === teamId);
   const evidence = detail?.evidence ?? [];
+  const closed = detail !== null && detail.case.status !== "open";
 
   const refresh = useCallback(() => {
     if (id === null) return Promise.resolve(null);
@@ -554,7 +576,7 @@ export default function Conversation({
 
   // Same unit as the server's limit: characters, not UTF-16 units.
   const length = Array.from(question.trim()).length;
-  const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null;
+  const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null && !closed;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -653,8 +675,30 @@ export default function Conversation({
       label: t.caseView.sources,
       icon: <SourcesIcon />,
       badge: evidence.length,
-      content: <SourcesPanel runs={runs} steps={steps} evidence={evidence} />,
+      content: (
+        <SourcesPanel
+          runs={runs}
+          steps={steps}
+          evidence={evidence}
+          admission={(item) =>
+            detail !== null && detail.rights.act && !closed ? (
+              <EvidenceAdmission csrf={me.csrf_token} caseId={detail.case.id} item={item} onChanged={refresh} />
+            ) : null
+          }
+        />
+      ),
     },
+    ...(discovery || detail === null
+      ? []
+      : [
+          {
+            id: "leads",
+            label: t.leads.title,
+            icon: <LeadsIcon />,
+            badge: detail.leads.length,
+            content: <LeadsPanel detail={detail} csrf={me.csrf_token} onChanged={refresh} onCite={cite} />,
+          },
+        ]),
     {
       id: "timeline",
       label: t.caseView.timeline,
@@ -680,6 +724,9 @@ export default function Conversation({
   return (
     <SideRail tabs={tabs} open={tab} onOpenChange={setTab}>
       <div className="flex h-full min-h-0 flex-col">
+        {detail !== null && !discovery && (
+          <CaseBar detail={detail} csrf={me.csrf_token} onChanged={refresh} />
+        )}
         <div ref={thread} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto max-w-3xl space-y-6">
             {runs.length === 0 && (
@@ -735,10 +782,12 @@ export default function Conversation({
                   }
                 }}
                 placeholder={t.ask.placeholder}
+                disabled={closed}
                 rows={3}
                 aria-describedby="question-count"
                 className="w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus:border-signal"
               />
+              {closed && <p className="mt-2 text-[13px] text-drift">{t.leads.closedNotice}</p>}
               <div className="mt-2 flex items-center justify-between gap-3">
                 <span id="question-count" className={`text-[13px] ${length > MAX_CHARS ? "text-down" : "text-drift"}`}>
                   {t.ask.counter(formatNumber(length), formatNumber(MAX_CHARS))}
