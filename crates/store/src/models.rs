@@ -158,7 +158,11 @@ pub struct ToolPolicy {
 #[model(table = "case")]
 pub struct Case {
     pub id: FieldUuid,
-    pub team_id: ForeignKey<Team>,
+    /// NULL only for discovery cases, which belong to no team.
+    pub team_id: Option<ForeignKey<Team>>,
+    /// `ask` or `discovery`.
+    #[field(default = "'ask'")]
+    pub kind: FieldVarchar<1, 16>,
     pub question: FieldText,
     #[field(default = "'open'")]
     pub status: FieldVarchar<1, 16>,
@@ -219,4 +223,48 @@ pub struct Evidence {
     pub compact: FieldText,
     #[field(default = "'admitted'")]
     pub admission: FieldVarchar<1, 16>,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "entity")]
+pub struct Entity {
+    pub id: FieldAutoBigInt,
+    #[field(unique)]
+    pub name: FieldVarchar<1, 128>,
+    pub kind: FieldVarchar<1, 16>,
+    pub created_at: FieldDateTime,
+}
+
+/// How one source names an entity. `entity_id` and `evidence_id` are BIGINT foreign keys that
+/// rango's `ForeignKey` (UUID only) cannot express, and (entity_id, source, selector) is unique;
+/// the migration carries all of that.
+#[derive(Model, Clone, Debug)]
+#[model(table = "entity_alias")]
+pub struct EntityAlias {
+    pub id: FieldAutoBigInt,
+    pub entity_id: FieldBigInt,
+    pub source: FieldVarchar<1, 64>,
+    pub selector: FieldVarchar<1, 512>,
+    pub origin: FieldVarchar<1, 16>,
+    pub status: FieldVarchar<1, 16>,
+    pub evidence_id: Option<FieldBigInt>,
+    #[field(default = "0")]
+    pub hits: FieldBigInt,
+    #[field(default = "0")]
+    pub misses_in_a_row: FieldBigInt,
+    pub last_used_at: Option<FieldDateTime>,
+    pub created_at: FieldDateTime,
+    pub updated_at: FieldDateTime,
+}
+
+#[derive(Model, Clone, Debug)]
+#[model(table = "source_note")]
+pub struct SourceNote {
+    #[field(primary_key)]
+    pub source: FieldVarchar<1, 64>,
+    pub body: FieldVarchar<0, 2000>,
+    pub origin: FieldVarchar<1, 16>,
+    pub status: FieldVarchar<1, 16>,
+    pub updated_by: Option<FieldUuid>,
+    pub updated_at: FieldDateTime,
 }

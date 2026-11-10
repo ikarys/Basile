@@ -4,6 +4,7 @@ pub mod audit;
 pub mod cases;
 pub mod jobs;
 pub mod local_accounts;
+pub mod map;
 pub mod models;
 pub mod sessions;
 pub mod teams;

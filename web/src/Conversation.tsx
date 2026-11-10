@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { Answer } from "./Answer";
 import { useI18n } from "./i18n";
+import type { Messages } from "./i18n/en";
 import { RailSection, SideRail } from "./SideRail";
 
 const MAX_CHARS = 4000;
@@ -57,7 +58,28 @@ const mergeSteps = (current: StepView[], incoming: StepView[]) => {
 };
 
 const questionStep = (steps: StepView[]) => steps.find((s) => s.kind === "question");
-const RESULT_KINDS = ["tool_result", "repeat", "rejected", "tool_error"];
+const RESULT_KINDS = ["tool_result", "repeat", "rejected", "tool_error", "memory"];
+
+/** One short phrase for a memory step, read from the JSON text the model got back. */
+function memorySummary(step: StepView, c: Messages["caseView"]): string {
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(step.text ?? "") as Record<string, unknown>;
+  } catch {
+    return c.memoryDone;
+  }
+  const { stored, refused, aliases, notes } = data;
+  const reasons = (Array.isArray(refused) ? refused : []).map((r) => String((r as { reason?: unknown }).reason ?? ""));
+  if (typeof refused === "string") return c.memoryRefused(refused);
+  if (step.name === "memory_propose" && typeof stored === "number") {
+    return reasons.length > 0 ? `${c.memoryStored(stored)}, ${c.memoryRefused(reasons.join("; "))}` : c.memoryStored(stored);
+  }
+  if (stored !== undefined) return c.memoryRemembered;
+  if (data.rejected !== undefined) return c.memoryForgotten;
+  if (data.missed !== undefined) return c.memoryMissed;
+  if (Array.isArray(aliases) && Array.isArray(notes)) return c.memoryResults(aliases.length + notes.length);
+  return c.memoryDone;
+}
 
 function Icon({ children }: { children: ReactNode }) {
   return (
@@ -91,6 +113,7 @@ function CallLine({ call, result }: { call: { name: string; arguments: unknown }
   else if (result?.kind === "repeat") outcome = c.outcomeRepeat;
   else if (result?.kind === "rejected") outcome = c.outcomeRejected(result.reason ?? "");
   else if (result?.kind === "tool_error") outcome = c.outcomeError(result.message ?? "");
+  else if (result?.kind === "memory") outcome = memorySummary(result, c);
   return (
     <li className="py-1 text-[13px]">
       <span className="font-medium text-fog">{call.name}</span>{" "}
@@ -297,6 +320,8 @@ function timelineOf(
           return [entry(c.rejected(step.name ?? ""))];
         case "tool_error":
           return [entry(c.failed(step.name ?? ""))];
+        case "memory":
+          return [entry(`${step.name ?? ""}: ${memorySummary(step, c)}`)];
         case "conclusion":
           return [entry(c.answered)];
         default:
@@ -420,7 +445,8 @@ export default function Conversation({
   const runs = detail?.runs ?? [];
   const latestRun = runs.length > 0 ? runs[runs.length - 1] : null;
   const streamRun = latestRun !== null && !TERMINAL.includes(latestRun.status) ? latestRun.id : null;
-  const canAsk = teams.some((m) => m.team_id === teamId);
+  const discovery = detail?.case.kind === "discovery";
+  const canAsk = !discovery && teams.some((m) => m.team_id === teamId);
   const evidence = detail?.evidence ?? [];
 
   const refresh = useCallback(() => {
@@ -597,6 +623,9 @@ export default function Conversation({
 
   const timeline = timelineOf(runs, steps, connectorNames, t.caseView);
   const tabs = [
+    ...(discovery
+      ? []
+      : [
     {
       id: "connectors",
       label: t.caseView.connectors,
@@ -618,6 +647,7 @@ export default function Conversation({
         />
       ),
     },
+    ]),
     {
       id: "sources",
       label: t.caseView.sources,
@@ -669,6 +699,9 @@ export default function Conversation({
             ))}
           </div>
         </div>
+        {discovery && (
+          <p className="border-t border-rule px-6 py-4 text-center text-[13px] text-drift">{t.caseView.discoveryNotice}</p>
+        )}
         {canAsk && (
           <form onSubmit={submit} className="border-t border-rule px-6 py-4">
             <div className="mx-auto max-w-3xl">

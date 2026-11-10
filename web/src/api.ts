@@ -434,7 +434,7 @@ export interface EvidenceView {
 }
 
 export interface CaseDetail {
-  case: { id: string; team_id: string; question: string; status: string; created_at: string };
+  case: { id: string; team_id: string | null; kind: "ask" | "discovery"; question: string; status: string; created_at: string };
   runs: RunView[];
   evidence: EvidenceView[];
 }
@@ -459,3 +459,70 @@ export const cancelCase = (csrf: string, id: string) =>
 
 /** Teams where the user may ask questions (operator or above). */
 export const askableTeams = (me: Me) => me.memberships.filter((m) => m.role !== "viewer");
+
+export const ENTITY_KINDS = ["service", "namespace", "app", "team", "host", "database", "other"] as const;
+export const ORIGINS = ["manual", "learned", "discovered"] as const;
+export const ALIAS_STATUSES = ["proposed", "confirmed", "rejected"] as const;
+
+export interface MapAlias {
+  id: number;
+  entity: string;
+  kind: string;
+  source: string;
+  selector: string;
+  origin: string;
+  status: string;
+  case_id: string | null;
+  hits: number;
+  misses_in_a_row: number;
+  last_used_at: string | null;
+}
+
+export interface MapNote {
+  source: string;
+  body: string;
+  origin: string;
+  status: string;
+  updated_at: string;
+}
+
+export interface MapOverview {
+  aliases: MapAlias[];
+  notes: MapNote[];
+  sources: McpSource[];
+}
+
+export interface DiscoverySummary {
+  id: string;
+  question: string;
+  status: string;
+  created_at: string;
+  run_status: string | null;
+}
+
+export function fetchMap(
+  filter: { source: string; origin: string; status: string; q: string },
+  signal?: AbortSignal,
+) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(filter)) if (value) search.set(key, value);
+  return getJson<MapOverview>(`/api/map?${search}`, signal);
+}
+export const addAlias = (
+  csrf: string,
+  alias: { entity: string; kind: string; source: string; selector: string },
+) => send<{ id: number }>("POST", "/api/map/aliases", csrf, alias);
+export const updateAlias = (
+  csrf: string,
+  id: number,
+  body: { action: "confirm" | "reject" } | { action: "correct"; selector: string },
+) => send("PUT", `/api/map/aliases/${id}`, csrf, body);
+export const updateNote = (
+  csrf: string,
+  source: string,
+  body: { body: string } | { status: "confirmed" | "rejected" },
+) => send("PUT", `/api/map/notes/${encodeURIComponent(source)}`, csrf, body);
+export const startDiscovery = (csrf: string, connectors: string[]) =>
+  send<{ case_id: string; run_id: string }>("POST", "/api/map/discoveries", csrf, { connectors });
+export const fetchDiscoveries = (signal?: AbortSignal) =>
+  getJson<DiscoverySummary[]>("/api/map/discoveries", signal);

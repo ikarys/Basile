@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{available_connectors, snapshot_toolset, worker};
+use super::{ToolKit, available_connectors, map_for, snapshot_toolset, with_memory_tools, worker};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
@@ -136,7 +136,11 @@ async fn open(
     let toolset = snapshot_toolset(&state, body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
+    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
+    let map = map_for(&state, &connectors)
+        .await
+        .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let (case, run) = cases::create(
         &mut tx,
@@ -146,6 +150,7 @@ async fn open(
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+        &map,
     )
     .await?;
     jobs::enqueue(
@@ -180,10 +185,14 @@ async fn follow_up(
     Path(id): Path<Uuid>,
     Json(body): Json<FollowUpBody>,
 ) -> ApiResult<Json<Value>> {
-    let case = {
+    let team_id = {
         let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-        authorized_case(&state, &user, &mut conn, id, Action::RunTool).await?
+        authorized_case(&state, &user, &mut conn, id, Action::RunTool)
+            .await?
+            .1
     };
+    // A discovery has no team and no conversation to continue.
+    let team_id = team_id.ok_or(ApiError::BadRequest("invalid_input"))?;
     let question = body.question.trim();
     if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
         return Err(ApiError::BadRequest("invalid_input"));
@@ -191,7 +200,6 @@ async fn follow_up(
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
-    let team_id = case.team_id.0;
     let available = available_connectors(&state, team_id)
         .await
         .map_err(ApiError::Internal)?;
@@ -199,7 +207,11 @@ async fn follow_up(
     let toolset = snapshot_toolset(&state, team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
+    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
+    let map = map_for(&state, &connectors)
+        .await
+        .map_err(ApiError::Internal)?;
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
     let run = match cases::add_run(
         &mut tx,
@@ -208,6 +220,7 @@ async fn follow_up(
         &connectors,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,
+        &map,
     )
     .await?
     {
@@ -256,7 +269,10 @@ async fn list(
         .await?
         .into_iter()
         .map(|case| ListedCase {
-            team_name: visible.get(&case.team_id).cloned().unwrap_or_default(),
+            team_name: visible
+                .get(&case.team_id.unwrap_or_default())
+                .cloned()
+                .unwrap_or_default(),
             case,
         })
         .collect();
@@ -272,18 +288,25 @@ struct ListedCase {
     team_name: String,
 }
 
-/// The case, 404 when unknown, 403 when `action` is denied on its team.
+/// The case and its team, 404 when unknown, 403 when `action` is denied on its team. A discovery
+/// case has no team: whatever the `action`, it needs `ManagePlatform`, and its team is `None`.
 async fn authorized_case(
     state: &AppState,
     user: &CurrentUser,
     conn: &mut PgConnection,
     id: Uuid,
     action: Action,
-) -> ApiResult<Case> {
+) -> ApiResult<(Case, Option<Uuid>)> {
     let case = cases::get(conn, id).await?.ok_or(ApiError::NotFound)?;
-    user.require(state, action, Scope::Team(case.team_id.0))
-        .await?;
-    Ok(case)
+    let team_id = case.team_id.as_ref().map(|team| team.0);
+    match team_id {
+        Some(team_id) => user.require(state, action, Scope::Team(team_id)).await?,
+        None => {
+            user.require(state, Action::ManagePlatform, Scope::Platform)
+                .await?
+        }
+    }
+    Ok((case, team_id))
 }
 
 /// Payload keys a client may see, per step kind, as `run.rs` writes them. Anything else is
@@ -299,6 +322,7 @@ fn visible_keys(kind: &str) -> &'static [&'static str] {
         "repeat" => &["call_id", "name", "evidence_id"],
         "rejected" => &["call_id", "name", "reason"],
         "tool_error" => &["call_id", "name", "message"],
+        "memory" => &["call_id", "name", "text"],
         _ => &[],
     }
 }
@@ -376,7 +400,7 @@ async fn detail(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    let case = authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
+    let (case, team_id) = authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
     let mut runs = Vec::new();
     for run in cases::runs_for_case(&mut conn, id).await? {
         runs.push(run_view(&mut conn, &run).await?);
@@ -389,7 +413,8 @@ async fn detail(
     Ok(Json(json!({
         "case": {
             "id": case.id.0,
-            "team_id": case.team_id.0,
+            "team_id": team_id,
+            "kind": &*case.kind,
             "question": case.question.0,
             "status": &*case.status,
             "created_at": case.created_at.0,
