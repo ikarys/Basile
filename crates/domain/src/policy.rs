@@ -9,6 +9,11 @@ use crate::{Principal, TeamRole};
 pub enum Scope {
     Platform,
     Team(Uuid),
+    /// A case of `team`; `is_author` is whether the caller opened it.
+    Case {
+        team: Uuid,
+        is_author: bool,
+    },
 }
 
 /// Actions that can be authorized.
@@ -20,6 +25,7 @@ pub enum Action {
     ManageTeamTools,
     ViewAudit,
     ManagePlatform,
+    CloseCase,
 }
 
 impl Action {
@@ -32,6 +38,7 @@ impl Action {
             Self::ManageTeamTools => "manage_team_tools",
             Self::ViewAudit => "view_audit",
             Self::ManagePlatform => "manage_platform",
+            Self::CloseCase => "close_case",
         }
     }
 }
@@ -58,6 +65,10 @@ pub fn can(principal: &Principal, action: Action, scope: Scope) -> bool {
         (Action::ViewTeam, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Viewer),
         (Action::RunTool, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Operator),
         (Action::ManageTeamTools, Scope::Team(t)) => team_role(t) >= Some(TeamRole::TeamAdmin),
+        (Action::CloseCase, Scope::Case { team, is_author }) => {
+            let role = team_role(team);
+            role >= Some(TeamRole::TeamAdmin) || (is_author && role >= Some(TeamRole::Operator))
+        }
         _ => false,
     }
 }
@@ -68,13 +79,14 @@ mod tests {
     use crate::{Access, Membership, TeamRole};
     use uuid::Uuid;
 
-    const ACTIONS: [Action; 6] = [
+    const ACTIONS: [Action; 7] = [
         Action::ViewPortal,
         Action::RunTool,
         Action::ViewTeam,
         Action::ManageTeamTools,
         Action::ViewAudit,
         Action::ManagePlatform,
+        Action::CloseCase,
     ];
 
     #[test]
@@ -88,7 +100,8 @@ mod tests {
                 "view_team",
                 "manage_team_tools",
                 "view_audit",
-                "manage_platform"
+                "manage_platform",
+                "close_case"
             ]
         );
     }
@@ -151,6 +164,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn close_case_rules() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let close = |p: &Principal, team, is_author| {
+            can(p, Action::CloseCase, Scope::Case { team, is_author })
+        };
+        let role = |r| principal(false, Some((a, r)));
+        assert!(close(&role(TeamRole::Operator), a, true));
+        assert!(!close(&role(TeamRole::Viewer), a, true));
+        assert!(!close(&role(TeamRole::Operator), a, false));
+        assert!(close(&role(TeamRole::TeamAdmin), a, false));
+        assert!(!close(&role(TeamRole::TeamAdmin), b, false));
+        assert!(!close(&role(TeamRole::Operator), b, true));
+        assert!(close(&principal(true, None), a, false));
     }
 
     #[test]
