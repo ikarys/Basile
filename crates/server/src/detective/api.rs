@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{snapshot_toolset, worker};
+use super::{available_connectors, snapshot_toolset, worker};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
@@ -45,6 +45,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/cases/{id}", get(detail))
         .route("/api/cases/{id}/events", get(events))
         .route("/api/cases/{id}/cancel", post(cancel))
+        .route("/api/teams/{team_id}/connectors", get(connectors))
         .route("/api/evidence/{id}", get(evidence))
 }
 
@@ -52,6 +53,50 @@ pub fn routes() -> Router<AppState> {
 struct OpenBody {
     team_id: Uuid,
     question: String,
+    #[serde(default)]
+    connectors: Vec<String>,
+}
+
+/// The connectors a client may offer a turn: sorted and deduplicated.
+///
+/// Every id must be in `available` (the case team's own set), and a list longer than the
+/// `configured` servers is refused before any lookup, so a hostile body costs nothing.
+/// Guards broken access control and excessive agency.
+fn checked_connectors(
+    available: &[(String, String)],
+    asked: Vec<String>,
+    configured: usize,
+) -> ApiResult<Vec<String>> {
+    if asked.len() > configured
+        || !asked
+            .iter()
+            .all(|id| available.iter().any(|(a, _)| a == id))
+    {
+        return Err(ApiError::BadRequest("connector_not_allowed"));
+    }
+    let mut asked = asked;
+    asked.sort();
+    asked.dedup();
+    Ok(asked)
+}
+
+/// The connectors the team may offer a turn.
+async fn connectors(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(team_id): Path<Uuid>,
+) -> ApiResult<Json<Vec<Value>>> {
+    user.require(&state, Action::RunTool, Scope::Team(team_id))
+        .await?;
+    let available = available_connectors(&state, team_id)
+        .await
+        .map_err(ApiError::Internal)?;
+    Ok(Json(
+        available
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect(),
+    ))
 }
 
 /// Open a case: snapshot the team's toolset, store the case and its run, queue the job and audit
@@ -76,7 +121,11 @@ async fn open(
             return Err(ApiError::NotFound);
         }
     }
-    let toolset = snapshot_toolset(&state, body.team_id)
+    let available = available_connectors(&state, body.team_id)
+        .await
+        .map_err(ApiError::Internal)?;
+    let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
+    let toolset = snapshot_toolset(&state, body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
 
@@ -85,7 +134,7 @@ async fn open(
         &mut tx,
         body.team_id,
         question,
-        &[],
+        &connectors,
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(Budget::DEFAULT).map_err(|e| ApiError::Internal(e.into()))?,

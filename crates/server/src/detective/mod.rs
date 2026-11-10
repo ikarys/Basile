@@ -80,34 +80,62 @@ fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[String]) -> Vec<To
         .collect()
 }
 
-/// The tools a team's run may call: per shared source, the tools that the platform ceiling, the
+/// The tool names of `server_id` that the platform ceiling, the team layer and read-only mode
+/// all allow, or `None` when the source is not shared with the team or nothing is allowed.
+async fn effective_tools(
+    state: &AppState,
+    team_id: Uuid,
+    server_id: &str,
+) -> anyhow::Result<Option<Vec<String>>> {
+    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let Some(team) = tool_policy::layer(&mut conn, Some(team_id), server_id).await? else {
+        return Ok(None);
+    };
+    let ceiling = tool_policy::layer(&mut conn, None, server_id)
+        .await?
+        .unwrap_or_else(closed);
+    let catalog = tool_policy::catalog(&mut conn, server_id).await?;
+    let allowed = effective_set(
+        &catalog,
+        &ceiling,
+        Some(&team),
+        None,
+        state.config.read_only_mode,
+    );
+    Ok((!allowed.is_empty()).then_some(allowed))
+}
+
+/// The sources a team may offer a turn, as `(id, name)` sorted by name: those it shares with a
+/// non-empty effective tool set. The servers are not called.
+pub async fn available_connectors(
+    state: &AppState,
+    team_id: Uuid,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for server in state.mcp.iter() {
+        if effective_tools(state, team_id, &server.id).await?.is_some() {
+            found.push((server.id.clone(), server.name.clone()));
+        }
+    }
+    found.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(found)
+}
+
+/// The tools a team's run may call: per chosen source, the tools that the platform ceiling, the
 /// team layer and read-only mode all allow, and that the source lists right now. Sorted by name
-/// so the prompt prefix is stable.
+/// so the prompt prefix is stable. No `connectors` means no tools.
 ///
 /// A source that cannot be reached is left out; the run then simply has fewer tools.
-pub async fn snapshot_toolset(state: &AppState, team_id: Uuid) -> anyhow::Result<Vec<ToolSpec>> {
+pub async fn snapshot_toolset(
+    state: &AppState,
+    team_id: Uuid,
+    connectors: &[String],
+) -> anyhow::Result<Vec<ToolSpec>> {
     let mut specs = Vec::new();
-    for server in state.mcp.iter() {
-        let allowed = {
-            let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-            let Some(team) = tool_policy::layer(&mut conn, Some(team_id), &server.id).await? else {
-                continue;
-            };
-            let ceiling = tool_policy::layer(&mut conn, None, &server.id)
-                .await?
-                .unwrap_or_else(closed);
-            let catalog = tool_policy::catalog(&mut conn, &server.id).await?;
-            effective_set(
-                &catalog,
-                &ceiling,
-                Some(&team),
-                None,
-                state.config.read_only_mode,
-            )
-        };
-        if allowed.is_empty() {
+    for server in state.mcp.iter().filter(|s| connectors.contains(&s.id)) {
+        let Some(allowed) = effective_tools(state, team_id, &server.id).await? else {
             continue;
-        }
+        };
         match server.list_tools().await {
             Ok(listed) => specs.extend(build_specs(&server.id, listed, &allowed)),
             Err(_) => {
