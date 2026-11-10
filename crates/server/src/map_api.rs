@@ -185,9 +185,15 @@ async fn overview(
     ))
 }
 
-/// A trimmed, NUL-free, redacted copy of a text field; `None` when empty or past `max` chars.
+/// A trimmed, NUL-free, redacted copy of a text field; `None` when empty, past `max` chars
+/// or holding a control character.
 fn clean(value: &Value, max: usize) -> Option<String> {
-    let text = redact(&cases::scrub(value.as_str()?.trim()));
+    let trimmed = value.as_str()?.trim();
+    // A line break would let a selector forge lines of the map shown to every team.
+    if trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let text = redact(&cases::scrub(trimmed));
     (1..=max).contains(&text.chars().count()).then_some(text)
 }
 

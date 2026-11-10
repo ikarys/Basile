@@ -552,8 +552,7 @@ impl Ctx<'_> {
 
         // Scrubbed before hashing so the stored hash matches the stored text.
         let stored = redact(&cases::scrub(&extract_text(&result)));
-        self.count_use(&spec.source, &arguments, has_data(&stored))
-            .await;
+        self.count_answer(&spec.source, &arguments, &stored).await;
         let raw_chars = i64::try_from(stored.chars().count()).unwrap_or(i64::MAX);
         let (raw, truncated) = cap(&stored, RAW_MAX_CHARS);
         let mut conn = self.conn().await?;
@@ -590,6 +589,13 @@ impl Ctx<'_> {
 }
 
 impl Ctx<'_> {
+    /// An empty answer proves nothing about an alias: neither a hit nor a miss.
+    async fn count_answer(&self, source: &str, arguments: &Value, answer: &str) {
+        if has_data(answer) {
+            self.count_use(source, arguments, true).await;
+        }
+    }
+
     /// A failure here is logged without the arguments and never fails the run.
     async fn count_use(&self, source: &str, arguments: &Value, success: bool) {
         let counted = async {

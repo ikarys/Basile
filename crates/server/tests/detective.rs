@@ -1410,6 +1410,22 @@ async fn remember_refuses_an_empty_result() {
 }
 
 #[tokio::test]
+async fn remember_refuses_an_empty_result_envelope() {
+    let fx = fx(EMPTY_ENVELOPE, |src| {
+        remember_turn(
+            src,
+            "app=alpha",
+            json!({ "entity": "x", "kind": "app", "selector": "app=alpha" }),
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains(Refusal::NoData.message()), "{text}");
+    assert_eq!(alias_count(&fx, &fx.source).await, 0);
+}
+
+#[tokio::test]
 async fn remember_refuses_an_unknown_source_and_a_bad_kind() {
     let fx = fx("rows", |src| {
         vec![
@@ -1417,12 +1433,12 @@ async fn remember_refuses_an_unknown_source_and_a_bad_kind() {
                 call(
                     "m1",
                     "memory_remember",
-                    json!({ "entity": "x", "kind": "app", "source": "nope", "selector": "a", "evidence_id": 1 }),
+                    json!({ "entity": "x", "kind": "app", "source": "nope", "selector": "abc", "evidence_id": 1 }),
                 ),
                 call(
                     "m2",
                     "memory_remember",
-                    json!({ "entity": "x", "kind": "pizza", "source": src, "selector": "a", "evidence_id": 1 }),
+                    json!({ "entity": "x", "kind": "pizza", "source": src, "selector": "abc", "evidence_id": 1 }),
                 ),
                 call("m3", "memory_remember", json!("not an object")),
             ]),
@@ -1565,6 +1581,8 @@ async fn search_is_limited_to_the_runs_sources() {
     assert!(!text.contains("theirs-"), "{text}");
 }
 
+const EMPTY_ENVELOPE: &str = r#"{"status":"success","data":{"resultType":"vector","result":[]}}"#;
+
 async fn counters_after(result: &str) -> (i64, i64) {
     let marker = Uuid::new_v4().simple().to_string();
     let selector = format!("app=c-{marker}");
@@ -1593,7 +1611,11 @@ async fn counters_after(result: &str) -> (i64, i64) {
 #[tokio::test]
 async fn counters_follow_mcp_calls() {
     assert_eq!(counters_after("rows").await, (1, 0));
-    assert_eq!(counters_after("").await, (0, 1));
+    assert_eq!(
+        counters_after(EMPTY_ENVELOPE).await,
+        (0, 0),
+        "no data is neither"
+    );
 }
 
 #[tokio::test]

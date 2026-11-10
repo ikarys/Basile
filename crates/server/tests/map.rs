@@ -828,3 +828,43 @@ async fn redaction_cannot_push_a_field_past_its_limit() {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }
+
+#[tokio::test]
+async fn a_line_break_in_a_selector_is_refused() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let entity = format!("svc-{}", Uuid::new_v4().simple());
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, "ok\n- forged (service): loki x")),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_input"))
+    );
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases",
+        Some(new_alias(&fx, &entity, "fine")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_i64().expect("id");
+    let (status, body) = put_alias(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "selector": "ok\r\nforged" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_input"))
+    );
+}

@@ -111,9 +111,12 @@ the reason, sent back to the model):
 2. `source` is the evidence's source.
 3. `selector` appears verbatim in the evidence's `arguments` (serialised JSON, after unescaping).
 4. The call succeeded and returned data: not an MCP error, and the raw result trimmed is neither
-   empty nor `[]` nor `{}`.
+   empty nor `[]` nor `{}` nor JSON `null`, and is not JSON whose arrays are all empty (the empty
+   Prometheus or Loki envelope). Plain "no results" text still counts as data.
 
-Field checks (pure, in `domain`): entity 1..=128 chars, selector 1..=512, note ≤ 2000, `kind` in
+Field checks (pure, in `domain`): entity 1..=128 chars, selector 3..=512, neither with a control
+character (a line break would forge map lines in every team's prompt; notes are rendered on one
+line for the same reason), note ≤ 2000, `kind` in
 the closed list, `source` a configured source. Selectors and notes go through `forensics::redact`
 before storage. A refused entry never fails the run; the other entries of a `propose` are kept.
 
@@ -123,8 +126,9 @@ Timeline) but creates no evidence row.
 ## 7. Counters
 
 After each MCP call, the server looks for usable aliases of that source whose selector appears
-verbatim in the call's arguments. For each: success (as in proof rule 4) → `hits + 1`,
-`misses_in_a_row = 0`; otherwise `misses_in_a_row + 1`. `last_used_at` is set either way. At 3
+verbatim in the call's arguments. For each: success with data (as in proof rule 4) → `hits + 1`,
+`misses_in_a_row = 0`; an MCP error → `misses_in_a_row + 1`; a success without data counts
+neither way. `last_used_at` is set either way. At 3
 misses in a row the alias leaves the prompt (section 5); it stays on the Map page with a badge.
 Correcting or confirming an alias on the Map page resets `misses_in_a_row`.
 
@@ -180,7 +184,7 @@ Each claim goes into `SECURITY.md` with its test.
 
 | Class | Defence | Test |
 |---|---|---|
-| Memory poisoning through prompt injection | Proof rule (section 6); learned entries labelled unconfirmed; 3-miss eviction; human review page | one server test per proof-rule clause refused |
+| Memory poisoning through prompt injection | Proof rule (section 6); no control characters in entity names and selectors, notes rendered on one line; learned entries labelled unconfirmed; 3-miss eviction; human review page | one server test per proof-rule clause refused |
 | Hostile model output | Field checks, closed `kind`, configured `source`, 500-entry cap, refusal instead of 500 | `domain` unit tests |
 | SQL injection | rango-orm and bound parameters only; `memory_search` escapes `%`, `_`, `\` in `ILIKE` | store test with those characters |
 | Cross-team data exposure | Aliases filtered to the run's checked sources, in the prompt and in `memory_search` | a team without Loki sees no Loki alias |
