@@ -162,6 +162,8 @@ pub struct Case {
     pub question: FieldText,
     #[field(default = "'open'")]
     pub status: FieldVarchar<1, 16>,
+    /// Restrict: deleting a user must not wipe a team's investigation history.
+    #[field(on_delete = "restrict")]
     pub created_by: ForeignKey<AppUser>,
     pub created_at: FieldDateTime,
 }

@@ -880,17 +880,32 @@ async fn request_cancel_is_false_on_terminal_run() {
             .0
     );
 
-    cases::set_run_state(
-        &mut conn,
-        done.id.0,
-        RunStatus::Succeeded,
-        json!({}),
-        Some("done [E-1]"),
-        Some(&[7]),
-        None,
-    )
-    .await
-    .unwrap();
+    assert!(
+        cases::set_run_state(
+            &mut conn,
+            done.id.0,
+            RunStatus::Succeeded,
+            json!({}),
+            Some("done [E-1]"),
+            Some(&[7]),
+            None,
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !cases::set_run_state(
+            &mut conn,
+            done.id.0,
+            RunStatus::Failed,
+            json!({}),
+            None,
+            None,
+            Some("late"),
+        )
+        .await
+        .unwrap()
+    );
     assert!(!cases::request_cancel(&mut conn, done.id.0).await.unwrap());
     let run = cases::get_run(&mut conn, done.id.0).await.unwrap().unwrap();
     assert_eq!(&*run.status, "succeeded");
@@ -922,4 +937,18 @@ async fn deleting_team_cascades_cases() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn deleting_user_with_cases_is_refused() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, user, case, _) = fresh_case(&mut conn).await;
+
+    let res = sqlx::query("DELETE FROM app_user WHERE id = $1")
+        .bind(user)
+        .execute(&mut *conn)
+        .await;
+    assert!(res.is_err());
+    assert!(cases::get(&mut conn, case.id.0).await.unwrap().is_some());
 }
