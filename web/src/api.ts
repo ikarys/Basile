@@ -526,3 +526,15 @@ export const startDiscovery = (csrf: string, connectors: string[]) =>
   send<{ case_id: string; run_id: string }>("POST", "/api/map/discoveries", csrf, { connectors });
 export const fetchDiscoveries = (signal?: AbortSignal) =>
   getJson<DiscoverySummary[]>("/api/map/discoveries", signal);
+
+export interface Setting {
+  key: string;
+  value: number;
+  default: number;
+  min: number;
+  max: number;
+}
+export const getSettings = (signal?: AbortSignal) =>
+  getJson<Setting[]>("/api/platform/settings", signal);
+export const putSetting = (csrf: string, key: string, value: number | null) =>
+  send("PUT", `/api/platform/settings/${encodeURIComponent(key)}`, csrf, { value });
