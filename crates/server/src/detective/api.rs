@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{available_connectors, map_for, snapshot_toolset, worker};
+use super::{ToolKit, available_connectors, map_for, snapshot_toolset, with_memory_tools, worker};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
@@ -136,6 +136,7 @@ async fn open(
     let toolset = snapshot_toolset(&state, body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
+    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
     let map = map_for(&state, &connectors)
         .await
@@ -204,6 +205,7 @@ async fn follow_up(
     let toolset = snapshot_toolset(&state, team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
+    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
     let map = map_for(&state, &connectors)
         .await
@@ -312,6 +314,7 @@ fn visible_keys(kind: &str) -> &'static [&'static str] {
         "repeat" => &["call_id", "name", "evidence_id"],
         "rejected" => &["call_id", "name", "reason"],
         "tool_error" => &["call_id", "name", "message"],
+        "memory" => &["call_id", "name", "text"],
         _ => &[],
     }
 }

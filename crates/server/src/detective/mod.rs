@@ -9,7 +9,10 @@ pub mod run;
 pub mod worker;
 
 use alert_sleuth_connectors::mcp::McpTool;
-use alert_sleuth_domain::memory::{MapAlias, MapEntity, MapNote, render_map};
+use alert_sleuth_domain::memory::{
+    ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES,
+    QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
+};
 use alert_sleuth_store::{map, tool_policy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,6 +150,109 @@ pub async fn snapshot_toolset(
     }
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(specs)
+}
+
+/// Which internal memory tools a run is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKit {
+    /// An investigation: search, remember, forget.
+    Ask,
+    /// A discovery run: search, propose.
+    Discovery,
+}
+
+fn memory_spec(name: &str, description: &str, input_schema: serde_json::Value) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        source: String::new(),
+        tool: name.into(),
+        description: description.into(),
+        input_schema,
+    }
+}
+
+/// The platform's own tools, which are never sent to an MCP server. Their `source` is empty,
+/// which is how the run loop tells them apart; their names contain no `__`.
+pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
+    use serde_json::json;
+    let search = memory_spec(
+        "memory_search",
+        "Search the environment map: known selectors and source notes whose entity name, selector or text contains the query.",
+        json!({
+            "type": "object",
+            "properties": { "query": { "type": "string", "maxLength": QUERY_MAX_CHARS } },
+            "required": ["query"],
+        }),
+    );
+    let entry = json!({
+        "type": "object",
+        "properties": {
+            "entity": { "type": "string", "maxLength": ENTITY_MAX_CHARS },
+            "kind": { "type": "string", "enum": ["service", "namespace", "app", "team", "host", "database", "other"] },
+            "source": { "type": "string" },
+            "selector": { "type": "string", "maxLength": SELECTOR_MAX_CHARS },
+            "evidence_id": { "type": "integer" },
+        },
+        "required": ["entity", "kind", "source", "selector", "evidence_id"],
+    });
+    let mut tools = vec![search];
+    match kit {
+        ToolKit::Ask => {
+            tools.push(memory_spec(
+                "memory_remember",
+                "Store a selector that worked. Cite the evidence of the successful call that used it.",
+                entry,
+            ));
+            tools.push(memory_spec(
+                "memory_forget",
+                "Report that a map entry proved wrong.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "alias_id": { "type": "integer" },
+                        "reason": { "type": "string", "maxLength": REASON_MAX_CHARS },
+                    },
+                    "required": ["alias_id"],
+                }),
+            ));
+        }
+        ToolKit::Discovery => tools.push(memory_spec(
+            "memory_propose",
+            "Record what you found: map entries, each citing the evidence of the call that returned it, and a note per source.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "entries": { "type": "array", "maxItems": PROPOSE_MAX_ENTRIES, "items": entry },
+                    "notes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "source": { "type": "string" },
+                                "body": { "type": "string", "maxLength": NOTE_MAX_CHARS },
+                            },
+                            "required": ["source", "body"],
+                        },
+                    },
+                },
+            }),
+        )),
+    }
+    tools
+}
+
+/// Add the memory tools of `kit` to a snapshot that has at least one connector, keeping the
+/// name order the prompt prefix relies on.
+pub fn with_memory_tools(
+    mut toolset: Vec<ToolSpec>,
+    connectors: &[String],
+    kit: ToolKit,
+) -> Vec<ToolSpec> {
+    if !connectors.is_empty() {
+        toolset.extend(memory_tools(kit));
+        toolset.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    toolset
 }
 
 /// The environment map of `connectors` rendered for the prompt: confirmed and learned selectors

@@ -9,9 +9,14 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use alert_sleuth_domain::citations;
+use alert_sleuth_domain::memory::{
+    ENTITY_MAX_CHARS, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence, QUERY_MAX_CHARS, Refusal,
+    SELECTOR_MAX_CHARS, check_entry, check_note, check_proof, has_data,
+};
 use alert_sleuth_domain::run::{Budget, RunStatus, Used};
 use alert_sleuth_forensics::{cap, compact, redact};
 use alert_sleuth_store::cases::{self, NewEvidence};
+use alert_sleuth_store::map::{self, Forgot};
 use alert_sleuth_store::{PgConnection, usage, users};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -443,6 +448,22 @@ impl Ctx<'_> {
         .await
     }
 
+    /// An internal memory tool: one tool call of the budget, a `memory` step, no evidence row.
+    async fn handle_memory(
+        &mut self,
+        call: &Call,
+        spec: &ToolSpec,
+        arguments: &Value,
+    ) -> anyhow::Result<()> {
+        self.used.tool_calls += 1;
+        let text = self.memory_call(spec, arguments).await;
+        self.step(
+            "memory",
+            json!({ "call_id": call.id, "name": call.name, "text": text }),
+        )
+        .await
+    }
+
     async fn handle_call(&mut self, call: Call) -> anyhow::Result<()> {
         let answer = |kind: &'static str, key: &'static str, value: &str| {
             (
@@ -471,6 +492,10 @@ impl Ctx<'_> {
             let (kind, payload) = answer("tool_error", "message", "invalid arguments");
             return self.step(kind, payload).await;
         };
+
+        if spec.source.is_empty() {
+            return self.handle_memory(&call, &spec, &arguments).await;
+        }
 
         let mut conn = self.conn().await?;
         let earlier = cases::evidence_for_case(&mut conn, self.case_id)
@@ -507,17 +532,21 @@ impl Ctx<'_> {
                 } else {
                     "source unavailable"
                 };
+                self.count_use(&spec.source, &arguments, false).await;
                 let (kind, payload) = answer("tool_error", "message", message);
                 return self.step(kind, payload).await;
             }
         };
         if result["isError"].as_bool().unwrap_or(false) {
+            self.count_use(&spec.source, &arguments, false).await;
             let (kind, payload) = answer("tool_error", "message", "tool failed");
             return self.step(kind, payload).await;
         }
 
         // Scrubbed before hashing so the stored hash matches the stored text.
         let stored = redact(&cases::scrub(&extract_text(&result)));
+        self.count_use(&spec.source, &arguments, has_data(&stored))
+            .await;
         let raw_chars = i64::try_from(stored.chars().count()).unwrap_or(i64::MAX);
         let (raw, truncated) = cap(&stored, RAW_MAX_CHARS);
         let mut conn = self.conn().await?;
@@ -551,6 +580,207 @@ impl Ctx<'_> {
         )
         .await
     }
+}
+
+impl Ctx<'_> {
+    /// A failure here is logged without the arguments and never fails the run.
+    async fn count_use(&self, source: &str, arguments: &Value, success: bool) {
+        let counted = async {
+            let mut conn = self.conn().await?;
+            map::record_use(&mut conn, source, arguments, success).await?;
+            anyhow::Ok(())
+        };
+        if counted.await.is_err() {
+            tracing::warn!(run = %self.run_id, source, "map counters not updated");
+        }
+    }
+
+    /// The sources this run may read the map of and write to.
+    fn run_sources(&self) -> Vec<String> {
+        let mut sources: Vec<String> = self
+            .toolset
+            .iter()
+            .filter(|s| !s.source.is_empty())
+            .map(|s| s.source.clone())
+            .collect();
+        sources.sort();
+        sources.dedup();
+        sources
+    }
+
+    /// Run one internal memory tool and return the JSON text the model reads. Arguments are
+    /// hostile model output; a failure of any kind is an answer, never a failed run. Selectors,
+    /// notes, reasons and queries are never logged.
+    async fn memory_call(&self, spec: &ToolSpec, args: &Value) -> String {
+        match self.memory_run(&spec.tool, args).await {
+            Ok(answer) => answer.to_string(),
+            Err(_) => {
+                tracing::warn!(run = %self.run_id, tool = %spec.tool, "memory tool failed");
+                json!({ "refused": STORE_FAILED }).to_string()
+            }
+        }
+    }
+
+    async fn memory_run(&self, tool: &str, args: &Value) -> anyhow::Result<Value> {
+        let sources = self.run_sources();
+        let mut conn = self.conn().await?;
+        Ok(match tool {
+            "memory_search" => {
+                let query: String = str_arg(args, "query")
+                    .trim()
+                    .chars()
+                    .take(QUERY_MAX_CHARS)
+                    .collect();
+                let (aliases, notes) = map::search(&mut conn, &sources, &query).await?;
+                json!({
+                    "aliases": aliases.iter().map(|a| json!({
+                        "id": a.id, "entity": a.entity, "kind": a.kind, "source": a.source,
+                        "selector": a.selector, "confirmed": a.status == "confirmed",
+                    })).collect::<Vec<_>>(),
+                    "notes": notes.iter()
+                        .map(|n| json!({ "source": n.source, "body": n.body }))
+                        .collect::<Vec<_>>(),
+                })
+            }
+            "memory_remember" => match self.store_entry(&mut conn, args, "learned").await {
+                Ok(id) => json!({ "stored": id }),
+                Err(message) => json!({ "refused": message }),
+            },
+            "memory_forget" => {
+                let Some(id) = args["alias_id"].as_i64() else {
+                    return Ok(json!({ "refused": "alias_id must be an integer." }));
+                };
+                match map::forget(&mut conn, id, &sources).await? {
+                    Forgot::Rejected => json!({ "rejected": id }),
+                    Forgot::Missed => json!({ "missed": id }),
+                    Forgot::Unknown => {
+                        json!({ "refused": "No such entry among the map of your sources." })
+                    }
+                }
+            }
+            "memory_propose" => self.propose(&mut conn, args, &sources).await?,
+            _ => json!({ "refused": "Unknown memory tool." }),
+        })
+    }
+
+    async fn propose(
+        &self,
+        conn: &mut PgConnection,
+        args: &Value,
+        sources: &[String],
+    ) -> anyhow::Result<Value> {
+        let empty = Vec::new();
+        let entries = args["entries"].as_array().unwrap_or(&empty);
+        let notes = args["notes"].as_array().unwrap_or(&empty);
+        if entries.len() > PROPOSE_MAX_ENTRIES || notes.len() > PROPOSE_MAX_ENTRIES {
+            return Ok(json!({
+                "stored": 0,
+                "refused": [{ "index": 0, "reason": Refusal::TooManyEntries.message() }],
+            }));
+        }
+        let (mut stored, mut refused) = (0, Vec::new());
+        for (index, entry) in entries.iter().enumerate() {
+            match self.store_entry(conn, entry, "discovered").await {
+                Ok(_) => stored += 1,
+                Err(reason) => refused.push(json!({ "index": index, "reason": reason })),
+            }
+        }
+        for (index, note) in notes.iter().enumerate() {
+            let source = str_arg(note, "source");
+            let body = cases::scrub(str_arg(note, "body").trim());
+            let body = redact(&body);
+            let checked = if !sources.iter().any(|s| s == source) {
+                Err(Refusal::UnknownSource)
+            } else if body.chars().count() > NOTE_MAX_CHARS {
+                Err(Refusal::NoteLength)
+            } else {
+                check_note(&body)
+            };
+            let reason = match checked {
+                Err(refusal) => refusal.message(),
+                Ok(()) => match map::propose_note(conn, source, &body).await {
+                    Ok(()) => {
+                        stored += 1;
+                        continue;
+                    }
+                    Err(_) => STORE_FAILED,
+                },
+            };
+            refused.push(json!({ "note": index, "reason": reason }));
+        }
+        Ok(json!({ "stored": stored, "refused": refused }))
+    }
+
+    /// Check and store one entry under the proof rule. The same trimmed values are checked and
+    /// stored; the stored ones are redacted, the proof is checked on the unredacted selector
+    /// because that is what the evidence arguments hold. The error is the sentence for the model.
+    async fn store_entry(
+        &self,
+        conn: &mut PgConnection,
+        entry: &Value,
+        origin: &str,
+    ) -> Result<i64, &'static str> {
+        let entity = cases::scrub(str_arg(entry, "entity").trim());
+        let selector = cases::scrub(str_arg(entry, "selector").trim());
+        let source = str_arg(entry, "source");
+        let configured: Vec<String> = self.state.mcp.iter().map(|s| s.id.clone()).collect();
+        let kind = check_entry(
+            &entity,
+            str_arg(entry, "kind"),
+            source,
+            &selector,
+            &configured,
+        )
+        .map_err(Refusal::message)?;
+
+        let evidence = match entry["evidence_id"].as_i64() {
+            Some(id) => {
+                let found = cases::get_evidence(conn, id)
+                    .await
+                    .map_err(|_| STORE_FAILED)?;
+                found.filter(|e| e.case_id.0 == self.case_id)
+            }
+            None => None,
+        };
+        // An MCP error never becomes an evidence row, so a found row is a successful call.
+        check_proof(
+            source,
+            &selector,
+            evidence.as_ref().map(|e| ProofEvidence {
+                source: &e.source,
+                arguments: &e.arguments.0,
+                raw: &e.raw.0,
+            }),
+        )
+        .map_err(Refusal::message)?;
+
+        let (entity, selector) = (redact(&entity), redact(&selector));
+        if entity.chars().count() > ENTITY_MAX_CHARS {
+            return Err(Refusal::EntityLength.message());
+        }
+        if selector.chars().count() > SELECTOR_MAX_CHARS {
+            return Err(Refusal::SelectorLength.message());
+        }
+        let stored = map::store_alias(
+            conn,
+            &entity,
+            kind.as_str(),
+            source,
+            &selector,
+            origin,
+            "proposed",
+            evidence.and_then(|e| e.id.0),
+        )
+        .await
+        .map_err(|_| STORE_FAILED)?;
+        Ok(stored.alias_id)
+    }
+}
+
+const STORE_FAILED: &str = "The map is unavailable right now.";
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args[key].as_str().unwrap_or("")
 }
 
 /// Billable tokens of one call. The figures come from the provider, so the sum saturates
@@ -603,7 +833,7 @@ fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
         .filter(|(kind, _)| {
             matches!(
                 kind.as_str(),
-                "tool_result" | "tool_error" | "rejected" | "repeat"
+                "tool_result" | "tool_error" | "rejected" | "repeat" | "memory"
             )
         })
         .filter_map(|(_, payload)| payload["call_id"].as_str())

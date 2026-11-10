@@ -321,7 +321,7 @@ pub async fn start_fake_mcp_with(
 /// A fake `OpenAI`-compatible gateway that answers each chat request with the next scripted
 /// completion (the last one repeats), as the SSE stream the real gateway sends. A completion is
 /// `{"content": "...", "tool_calls": [{"id", "name", "arguments": "<json text>"}]}`; both keys
-/// are optional, and `{E}` in the content stands for the newest evidence id the request mentions.
+/// are optional, and `{E}` in the content or the arguments stands for the newest evidence id the request mentions.
 /// Returns the base URL (ending in `/v1`) and every request body received.
 pub async fn start_scripted_llm(
     responses: Vec<serde_json::Value>,
@@ -353,6 +353,7 @@ pub async fn start_scripted_llm(
                 seen.len() - 1
             };
             let scripted = &responses[index.min(responses.len() - 1)];
+            let evidence_id = newest_evidence.as_deref().unwrap_or("0");
             let tool_calls: Vec<Value> = scripted["tool_calls"]
                 .as_array()
                 .into_iter()
@@ -363,7 +364,12 @@ pub async fn start_scripted_llm(
                         "index": i,
                         "id": call["id"],
                         "type": "function",
-                        "function": { "name": call["name"], "arguments": call["arguments"] },
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"]
+                                .as_str()
+                                .map(|a| a.replace("{E}", evidence_id)),
+                        },
                     })
                 })
                 .collect();
