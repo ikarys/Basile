@@ -14,8 +14,7 @@ import Connections from "./Connections";
 import Teams from "./Teams";
 import McpTools from "./McpTools";
 import SetPassword from "./SetPassword";
-import Ask from "./Ask";
-import Case from "./Case";
+import Conversation from "./Conversation";
 import History from "./History";
 
 type Status =
@@ -408,13 +407,12 @@ function Shell({
   };
 
   const caseId = /^\/cases\/([0-9a-f-]{36})$/i.exec(path)?.[1];
+  const chat = path === "/ask" || caseId !== undefined;
   const route =
-    path === "/ask" ? (
-      <Ask me={me} onOpen={onNavigate} />
+    path === "/ask" || caseId ? (
+      <Conversation me={me} id={caseId ?? null} onOpen={onNavigate} />
     ) : path === "/history" ? (
       <History onOpen={onNavigate} />
-    ) : caseId ? (
-      <Case me={me} id={caseId} />
     ) : path === "/audit" ? (
       admin ? (
         <Audit me={me} />
@@ -505,9 +503,13 @@ function Shell({
         </div>
       </aside>
 
-      <main className="md:pl-56">
-        <div className="mx-auto max-w-[1120px] px-8 py-8">{route}</div>
-      </main>
+      {chat ? (
+        <main className="flex h-[calc(100dvh-3.5rem)] md:h-dvh md:pl-56">{route}</main>
+      ) : (
+        <main className="md:pl-56">
+          <div className="mx-auto max-w-[1120px] px-8 py-8">{route}</div>
+        </main>
+      )}
     </div>
   );
 }

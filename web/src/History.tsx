@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchCases, type CaseSummary } from "./api";
 import { useI18n } from "./i18n";
-import { StatusBadge } from "./Case";
+import { StatusBadge } from "./Conversation";
 
 const PREVIEW_CHARS = 120;
 

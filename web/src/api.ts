@@ -392,7 +392,10 @@ export interface Dimensions {
 }
 
 export interface RunView {
+  id: string;
   status: string;
+  created_at: string;
+  steps: StepView[];
   used: Dimensions;
   budget: { max_steps: number; max_tool_calls: number; max_tokens: number; max_seconds: number };
   conclusion: string | null;
@@ -405,6 +408,7 @@ export interface StepView {
   kind: string;
   created_at: string;
   text?: string;
+  connectors?: string[];
   content?: string;
   tool_calls?: { id: string; name: string; arguments: unknown }[];
   unsupported?: number[];
@@ -419,6 +423,7 @@ export interface StepView {
 
 export interface EvidenceView {
   id: number;
+  run_id: string;
   source: string;
   tool: string;
   arguments: unknown;
@@ -430,8 +435,7 @@ export interface EvidenceView {
 
 export interface CaseDetail {
   case: { id: string; team_id: string; question: string; status: string; created_at: string };
-  run: RunView;
-  steps: StepView[];
+  runs: RunView[];
   evidence: EvidenceView[];
 }
 
@@ -440,8 +444,16 @@ export const fetchCase = (id: string, signal?: AbortSignal) =>
   getJson<CaseDetail>(`/api/cases/${id}`, signal);
 export const fetchEvidence = (id: number, signal?: AbortSignal) =>
   getJson<EvidenceView & { raw: string; raw_sha256: string }>(`/api/evidence/${id}`, signal);
-export const openCase = (csrf: string, teamId: string, question: string) =>
-  send<{ id: string }>("POST", "/api/cases", csrf, { team_id: teamId, question });
+export interface Connector {
+  id: string;
+  name: string;
+}
+export const fetchConnectors = (teamId: string, signal?: AbortSignal) =>
+  getJson<Connector[]>(`/api/teams/${encodeURIComponent(teamId)}/connectors`, signal);
+export const openCase = (csrf: string, teamId: string, question: string, connectors: string[]) =>
+  send<{ id: string }>("POST", "/api/cases", csrf, { team_id: teamId, question, connectors });
+export const followUp = (csrf: string, caseId: string, question: string, connectors: string[]) =>
+  send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, { question, connectors });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
 
