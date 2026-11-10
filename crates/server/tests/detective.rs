@@ -1720,6 +1720,43 @@ async fn evidence_search_reads_raw_lines() {
 }
 
 #[tokio::test]
+async fn follow_up_replays_digests_byte_identical() {
+    let fx = fx(&log_lines(3000), |src| {
+        search_then(
+            src,
+            vec![
+                calls(vec![evidence_search(
+                    "e1",
+                    &json!({ "evidence_id": "{E}", "query": "request 7 " }),
+                )]),
+                say("Slow [E-{E}]"),
+                say("Same the day before."),
+            ],
+        )
+    })
+    .await;
+    let first = open_http(&fx, &[&fx.source]).await;
+    run::execute(&fx.state, first).await.expect("turn one");
+    let second = follow_up(&fx, first).await;
+    run::execute(&fx.state, second).await.expect("turn two");
+
+    let sent = requests(&fx);
+    assert_eq!(sent.len(), 4);
+    let before = sent[2]["messages"].as_array().expect("messages");
+    assert!(
+        before.iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("[digest]"))),
+        "turn one carries a digest"
+    );
+    let after = sent[3]["messages"].as_array().expect("messages");
+    assert!(after.len() > before.len());
+    for (i, (a, b)) in before.iter().zip(after).enumerate() {
+        assert_eq!(a.to_string(), b.to_string(), "message {i} differs");
+    }
+}
+
+#[tokio::test]
 async fn evidence_search_refuses_another_cases_evidence() {
     let foreign = foreign_evidence().await;
     let fx = fx("rows", move |_| {
