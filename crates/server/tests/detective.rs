@@ -1636,3 +1636,201 @@ async fn internal_tools_are_not_offered_without_connectors() {
     assert!(names.contains(&"memory_remember".to_string()));
     assert!(names.windows(2).all(|w| w[0] <= w[1]), "sorted: {names:?}");
 }
+
+fn log_lines(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("2026-11-10T10:00:00Z svc request {i} took {} ms", i % 13))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One search call, then `later` turns of the script; `{E}` is the evidence of that search.
+fn search_then(src: &str, later: Vec<Value>) -> Vec<Value> {
+    let mut script = vec![calls(vec![call(
+        "c1",
+        &format!("{src}__search"),
+        json!({ "q": "x" }),
+    )])];
+    script.extend(later);
+    script
+}
+
+fn evidence_search(id: &str, args: &Value) -> Value {
+    call_e(id, "evidence_search", args)
+}
+
+#[tokio::test]
+async fn large_result_reaches_the_model_as_a_digest() {
+    let fx = fx(&log_lines(3000), |src| {
+        search_then(src, vec![say("done [E-{E}]")])
+    })
+    .await;
+    let run_id = open(&fx).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let request = requests(&fx)[1].clone();
+    let tool = request["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool message")["content"]
+        .as_str()
+        .expect("content")
+        .to_string();
+    let mut lines = tool.lines();
+    assert!(lines.next().expect("first").starts_with("Evidence E-"));
+    assert!(lines.next().expect("second").starts_with("[digest] logs:"));
+    let first = tool.lines().next().expect("first").chars().count() + 1;
+    assert!(tool.chars().count() <= 1500 + first, "{}", tool.len());
+}
+
+#[tokio::test]
+async fn evidence_search_reads_raw_lines() {
+    let fx = fx("alpha\nbeta Needle here\ngamma", |src| {
+        search_then(
+            src,
+            vec![
+                calls(vec![evidence_search(
+                    "e1",
+                    &json!({ "evidence_id": "{E}", "query": "nEEdle" }),
+                )]),
+                say("done"),
+            ],
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let id = evidence(&fx, run_id).await[0].id.0.expect("id");
+    let all = steps(&fx, run_id).await;
+    let text = memory_texts(&all).remove(0);
+    assert!(
+        text.starts_with(&format!(
+            "[search] evidence {id}: 1 matching lines of 3; page 0 of 1."
+        )),
+        "{text}"
+    );
+    assert!(text.contains("2: beta Needle here"), "{text}");
+    assert_eq!(evidence(&fx, run_id).await.len(), 1, "no evidence row");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+}
+
+#[tokio::test]
+async fn evidence_search_refuses_another_cases_evidence() {
+    let foreign = foreign_evidence().await;
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![evidence_search(
+                "e1",
+                &json!({ "evidence_id": foreign }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.starts_with(r#"{"refused""#), "{text}");
+    assert!(!text.contains("[search]"), "{text}");
+}
+
+#[tokio::test]
+async fn evidence_search_counts_against_the_budget() {
+    // Both calls in one batch: the id does not matter, the budget refuses the second first.
+    let fx = fx("rows", |src| {
+        vec![
+            calls(vec![
+                call("c1", &format!("{src}__search"), json!({ "q": "x" })),
+                evidence_search("e1", &json!({ "evidence_id": 1 })),
+            ]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    set_budget(
+        &fx,
+        run_id,
+        &Budget {
+            max_tool_calls: 1,
+            ..Budget::DEFAULT
+        },
+    )
+    .await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let all = steps(&fx, run_id).await;
+    assert!(memory_texts(&all).is_empty());
+    assert_eq!(of_kind(&all, "rejected")[0]["reason"], "budget reached");
+}
+
+#[tokio::test]
+async fn evidence_search_rejects_bad_queries() {
+    let bad = [
+        json!({ "evidence_id": "{E}", "query": "" }),
+        json!({ "evidence_id": "{E}", "query": "a".repeat(129) }),
+        json!({ "evidence_id": "{E}", "query": "a\nb" }),
+        json!({ "evidence_id": "{E}", "query": 7 }),
+        json!({ "evidence_id": "{E}", "page": -1 }),
+        json!({ "evidence_id": "{E}", "page": 1.5 }),
+        json!({ "evidence_id": "{E}", "page": "1" }),
+        json!({ "query": "a" }),
+    ];
+    let count = bad.len();
+    let fx = fx("rows", move |src| {
+        let batch = bad
+            .iter()
+            .enumerate()
+            .map(|(i, args)| evidence_search(&format!("e{i}"), args))
+            .collect();
+        search_then(src, vec![calls(batch), say("done")])
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert_eq!(texts.len(), count);
+    for text in texts {
+        assert!(text.starts_with(r#"{"refused""#), "{text}");
+    }
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+}
+
+#[tokio::test]
+async fn secret_absent_from_digest_and_search() {
+    let secret = "hunter2hunter2";
+    let raw = format!("{}\nconfig password={secret} end", log_lines(3000));
+    let fx = fx(&raw, |src| {
+        search_then(
+            src,
+            vec![
+                calls(vec![evidence_search(
+                    "e1",
+                    &json!({ "evidence_id": "{E}", "query": "password" }),
+                )]),
+                say("done"),
+            ],
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains("[redacted:"), "{text}");
+    assert!(!text.contains(secret));
+    for body in requests(&fx) {
+        assert!(!body.to_string().contains(secret));
+    }
+}

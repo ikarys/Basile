@@ -231,7 +231,20 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
         },
         "required": ["entity", "kind", "source", "selector", "evidence_id"],
     });
-    let mut tools = vec![search];
+    let evidence = memory_spec(
+        "evidence_search",
+        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. Pages count from 0.",
+        json!({
+            "type": "object",
+            "properties": {
+                "evidence_id": { "type": "integer" },
+                "query": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "page": { "type": "integer", "minimum": 0 },
+            },
+            "required": ["evidence_id"],
+        }),
+    );
+    let mut tools = vec![search, evidence];
     match kit {
         ToolKit::Ask => {
             tools.push(memory_spec(

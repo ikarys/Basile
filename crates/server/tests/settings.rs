@@ -1,10 +1,11 @@
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use alert_sleuth_connectors::llm::LlmConfig;
 use alert_sleuth_domain::settings::DEFS;
+use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
 use alert_sleuth_domain::{Access, Membership, TeamRole};
 use alert_sleuth_server::AppState;
 use alert_sleuth_store::teams;
@@ -308,4 +309,100 @@ async fn discovery_uses_its_setting() {
     assert_eq!(status, StatusCode::CREATED, "{started}");
     let case_id = started["case_id"].as_str().expect("case id");
     assert_eq!(max_tool_calls(&state, case_id).await, 5);
+}
+
+#[tokio::test]
+async fn digest_setting_applies_to_the_next_run() {
+    let _guard = LOCK.lock().await;
+    let source = format!("s{}", Uuid::new_v4().simple());
+    let log = (0..3000)
+        .map(|i| format!("2026-11-10T10:00:00Z svc request {i} took {} ms", i % 13))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tools = json!([{
+        "name": "search",
+        "description": "Search",
+        "inputSchema": { "type": "object" },
+        "annotations": { "readOnlyHint": true },
+    }]);
+    let (url, _) = start_fake_mcp(tools, HashMap::from([("search".to_string(), json!(log))])).await;
+    let (llm_url, _) = start_scripted_llm(vec![
+        json!({ "tool_calls": [{
+            "id": "c1", "name": format!("{source}__search"), "arguments": "{}",
+        }] }),
+        json!({ "content": "done" }),
+    ])
+    .await;
+    let servers = alert_sleuth_connectors::mcp::from_yaml(
+        &format!("servers:\n  - id: {source}\n    name: Up\n    url: {url}\n"),
+        |_| None,
+    )
+    .expect("servers");
+    let state = state_with_llm_mcp(
+        Some(LlmConfig {
+            base_url: llm_url,
+            api_key: None,
+            model: "fake-model".into(),
+            max_tokens: 1000,
+            timeout: Duration::from_secs(20),
+        }),
+        servers,
+    )
+    .await;
+    let admin = admin(&state).await;
+    let team_id = team(&state).await;
+    let mut conn = state.pool.acquire().await.expect("connection");
+    alert_sleuth_store::tool_policy::sync_catalog(
+        &mut conn,
+        &source,
+        &[("search".into(), ToolCategory::Read)],
+    )
+    .await
+    .expect("catalog");
+    let layer = Layer {
+        switches: Switches {
+            read: true,
+            write: false,
+            destructive: false,
+        },
+        overrides: BTreeMap::new(),
+    };
+    for scope in [None, Some(team_id)] {
+        alert_sleuth_store::tool_policy::set_layer(&mut conn, scope, &source, &layer)
+            .await
+            .expect("layer");
+    }
+    drop(conn);
+    let (status, _) = put(&state, &admin, "digest_max_chars", r#"{"value":500}"#).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let body = json!({ "team_id": team_id, "question": "why?", "connectors": [source] });
+    let (status, opened) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/cases",
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let case_id: Uuid = opened["id"].as_str().expect("id").parse().expect("uuid");
+    let run_id: Uuid = sqlx::query_scalar("SELECT id FROM run WHERE case_id = $1")
+        .bind(case_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("run");
+    let ran = alert_sleuth_server::detective::run::execute(&state, run_id).await;
+    reset(&state, &admin, "digest_max_chars").await;
+    ran.expect("execute");
+    let compact: String = sqlx::query_scalar("SELECT compact FROM evidence WHERE case_id = $1")
+        .bind(case_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("compact");
+    assert!(compact.starts_with("[digest]"), "{compact}");
+    assert!(
+        compact.chars().count() <= 500,
+        "{}",
+        compact.chars().count()
+    );
 }
