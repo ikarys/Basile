@@ -8,12 +8,11 @@ use alert_sleuth_domain::memory::{
     ENTITY_MAX_CHARS, QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note,
 };
 use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_domain::run::Budget;
 use alert_sleuth_forensics::redact;
 use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use alert_sleuth_store::cases::{self, CaseSummary};
-use alert_sleuth_store::map;
 use alert_sleuth_store::{Error as StoreError, PgConnection, jobs};
+use alert_sleuth_store::{map, settings};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -41,9 +40,6 @@ pub fn routes() -> Router<AppState> {
 struct StartBody {
     connectors: Vec<String>,
 }
-
-/// Tool calls a discovery run may make: it walks several sources, so more than a question.
-const DISCOVERY_TOOL_CALLS: u32 = 60;
 
 /// Start a discovery run over the chosen sources. The question text is fixed and holds only
 /// source ids, so it is safe to audit by id and to show.
@@ -80,11 +76,8 @@ async fn start(
             unreachable.join(", ")
         ));
     }
-    let budget = Budget {
-        max_tool_calls: DISCOVERY_TOOL_CALLS,
-        ..Budget::DEFAULT
-    };
     let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let budget = settings::load(&mut tx).await?.discovery_budget();
     let (case, run) = cases::create_discovery(
         &mut tx,
         &question,
