@@ -240,3 +240,35 @@ async fn llm_test_without_llm_is_bad_request() {
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn operator_cannot_test_llm_and_no_usage_is_written() {
+    let base_url = start_fake_llm().await;
+    let llm = Some(LlmConfig {
+        base_url,
+        api_key: None,
+        model: "fake-model".to_string(),
+        max_tokens: 64,
+    });
+
+    let state = state_with_llm_mcp(llm, Vec::new()).await;
+    let (subject, cookie, csrf) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
+
+    let response = request(
+        state.clone(),
+        post_with_cookie("/api/connections/llm-test", &cookie, Some(&csrf)),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let mut conn = state.pool.acquire().await.expect("acquire connection");
+
+    let usage_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_record WHERE actor = $1")
+        .bind(&subject)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("usage count");
+
+    assert_eq!(usage_count, 0);
+}

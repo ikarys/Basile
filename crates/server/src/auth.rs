@@ -108,7 +108,7 @@ impl FromRequestParts<AppState> for CurrentUser {
                 .get(CSRF_HEADER)
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            if csrf != session.csrf_token.to_string() {
+            if !tokens_equal(csrf, &session.csrf_token.to_string()) {
                 return Err(ApiError::Forbidden);
             }
         }
@@ -326,4 +326,31 @@ async fn start_session(
     }
 
     Ok(jar.add(cookie))
+}
+
+/// The comparison time does not depend on where the tokens differ.
+fn tokens_equal(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+
+    let mut acc = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        acc |= x ^ y;
+    }
+
+    acc == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_equal_cases() {
+        assert!(tokens_equal("abc", "abc"));
+        assert!(!tokens_equal("abc", "abd"));
+        assert!(!tokens_equal("abc", "abcd"));
+        assert!(tokens_equal("", ""));
+    }
 }
