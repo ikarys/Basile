@@ -34,7 +34,7 @@ use crate::error::{ApiError, ApiResult};
 const QUESTION_MAX_CHARS: usize = 4_000;
 const LIST_LIMIT: i64 = 100;
 /// Polling the step log is one indexed query per viewer per tick.
-const POLL: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_secs(1);
 /// A stream is closed after this long; the client resumes with `Last-Event-ID`.
 const STREAM_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -72,11 +72,7 @@ async fn open(
     }
     {
         let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-        let known = teams::list(&mut conn)
-            .await?
-            .iter()
-            .any(|team| team.id.0 == body.team_id);
-        if !known {
+        if !teams::exists(&mut conn, body.team_id).await? {
             return Err(ApiError::NotFound);
         }
     }
@@ -150,15 +146,31 @@ async fn authorized_case(
     Ok(case)
 }
 
-/// A step as the client sees it. Evidence text lives only in `evidence.raw`; the keys dropped
-/// here are a second guard in case a payload ever carries it.
+/// Payload keys a client may see, per step kind, as `run.rs` writes them. Anything else is
+/// dropped, so evidence text (which lives only in `evidence.raw`) cannot reach a step view even
+/// if a payload one day carries it.
+fn visible_keys(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "question" | "notice" => &["text"],
+        "assistant" => &["content", "tool_calls"],
+        "conclusion" => &["text", "unsupported"],
+        "tool_result" => &["call_id", "name", "evidence_id", "raw_chars", "truncated"],
+        "repeat" => &["call_id", "name", "evidence_id"],
+        "rejected" => &["call_id", "name", "reason"],
+        "tool_error" => &["call_id", "name", "message"],
+        _ => &[],
+    }
+}
+
 fn step_view(step: &Step) -> Value {
-    let mut view = match &step.payload.0 {
-        Value::Object(map) => map.clone(),
-        other => serde_json::Map::from_iter([("payload".to_string(), other.clone())]),
-    };
-    view.remove("raw");
-    view.remove("compact");
+    let mut view = serde_json::Map::new();
+    if let Value::Object(payload) = &step.payload.0 {
+        for key in visible_keys(&step.kind) {
+            if let Some(value) = payload.get(*key) {
+                view.insert((*key).to_string(), value.clone());
+            }
+        }
+    }
     view.insert("seq".into(), json!(step.seq.0));
     view.insert("kind".into(), json!(&*step.kind));
     view.insert("created_at".into(), json!(step.created_at.0));
@@ -177,10 +189,15 @@ struct EvidenceView {
     compact: String,
 }
 
-impl From<&Evidence> for EvidenceView {
-    fn from(e: &Evidence) -> Self {
-        Self {
-            id: e.id.0.unwrap_or_default(),
+impl TryFrom<&Evidence> for EvidenceView {
+    type Error = ApiError;
+
+    fn try_from(e: &Evidence) -> ApiResult<Self> {
+        Ok(Self {
+            id: e
+                .id
+                .0
+                .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("evidence row without id")))?,
             source: e.source.to_string(),
             tool: e.tool.to_string(),
             arguments: e.arguments.0.clone(),
@@ -188,7 +205,7 @@ impl From<&Evidence> for EvidenceView {
             raw_chars: e.raw_chars.0,
             truncated: e.truncated.0,
             compact: e.compact.0.clone(),
-        }
+        })
     }
 }
 
@@ -217,11 +234,11 @@ async fn detail(
         .iter()
         .map(step_view)
         .collect();
-    let evidence: Vec<EvidenceView> = cases::evidence_for_case(&mut conn, id)
+    let evidence = cases::evidence_for_case(&mut conn, id)
         .await?
         .iter()
-        .map(EvidenceView::from)
-        .collect();
+        .map(EvidenceView::try_from)
+        .collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(json!({
         "case": {
             "id": case.id.0,
@@ -247,7 +264,7 @@ async fn evidence(
         .await?
         .ok_or(ApiError::NotFound)?;
     authorized_case(&state, &user, &mut conn, row.case_id.0, Action::ViewTeam).await?;
-    let mut view = json!(EvidenceView::from(&row));
+    let mut view = json!(EvidenceView::try_from(&row)?);
     view["raw"] = json!(row.raw.0);
     view["raw_sha256"] = json!(&*row.raw_sha256);
     Ok(Json(view))
@@ -260,6 +277,15 @@ struct Tail {
     queue: VecDeque<Step>,
     ended: bool,
     deadline: Instant,
+}
+
+async fn poll(tail: &Tail) -> Option<(Run, Vec<Step>)> {
+    let mut conn = alert_sleuth_store::acquire(&tail.state.pool).await.ok()?;
+    let run = cases::get_run(&mut conn, tail.run_id).await.ok()??;
+    let steps = cases::steps_after(&mut conn, tail.run_id, tail.last)
+        .await
+        .ok()?;
+    Some((run, steps))
 }
 
 /// Next step, or the closing `end` event, or `None` once the stream is over. The status is read
@@ -277,12 +303,10 @@ async fn next_event(mut tail: Tail) -> Option<(Result<Event, Infallible>, Tail)>
         if tail.ended || Instant::now() >= tail.deadline {
             return None;
         }
-        let mut conn = alert_sleuth_store::acquire(&tail.state.pool).await.ok()?;
-        let run = cases::get_run(&mut conn, tail.run_id).await.ok()??;
-        let steps = cases::steps_after(&mut conn, tail.run_id, tail.last)
-            .await
-            .ok()?;
-        drop(conn);
+        let Some((run, steps)) = poll(&tail).await else {
+            tracing::warn!(run = %tail.run_id, "step stream ended on a database error");
+            return None;
+        };
         if !steps.is_empty() {
             tail.queue.extend(steps);
         } else if RunStatus::parse(&run.status).is_none_or(RunStatus::is_terminal) {
@@ -328,16 +352,16 @@ async fn cancel(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    authorized_case(&state, &user, &mut conn, id, Action::RunTool).await?;
-    let run = cases::run_for_case(&mut conn, id)
+    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    authorized_case(&state, &user, &mut tx, id, Action::RunTool).await?;
+    let run = cases::run_for_case(&mut tx, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    if !cases::request_cancel(&mut conn, run.id.0).await? {
+    if !cases::request_cancel(&mut tx, run.id.0).await? {
         return Err(ApiError::Conflict("already_finished"));
     }
     audit::record(
-        &mut conn,
+        &mut tx,
         NewAuditEvent {
             actor: &user.principal.subject,
             actor_name: &user.principal.name,
@@ -348,5 +372,6 @@ async fn cancel(
         },
     )
     .await?;
+    alert_sleuth_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
