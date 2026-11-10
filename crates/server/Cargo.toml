@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 alert-sleuth-domain = { path = "../domain" }
+alert-sleuth-forensics = { path = "../forensics" }
 alert-sleuth-connectors = { path = "../connectors" }
 alert-sleuth-store = { path = "../store" }
 anyhow.workspace = true
@@ -23,6 +24,7 @@ rpassword = "7.5.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
+sha2 = "0.10"
 time = "0.3"
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs", "set-header", "trace"] }
@@ -36,7 +38,6 @@ dev-auth = []
 [dev-dependencies]
 http-body-util.workspace = true
 tower.workspace = true
-sha2 = "0.10"
 serde_urlencoded = "0.7"
 # 0.9, not 0.10: the version openidconnect already pulls in, so no second RSA stack is compiled
 rsa = { version = "0.9", features = ["getrandom"] }

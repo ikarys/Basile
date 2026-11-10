@@ -25,6 +25,8 @@ pub struct Config {
     pub llm: Option<alert_sleuth_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
+    /// Detective workers in this process (`AGENT_WORKERS`, default 2); 0 serves HTTP only.
+    pub agent_workers: usize,
 }
 
 /// Sign-in methods the deployment accepts.
@@ -170,6 +172,13 @@ impl Config {
             None => None,
         };
 
+        let agent_workers = match non_empty_var(&get, "AGENT_WORKERS") {
+            None => 2,
+            Some(value) => value.parse().map_err(|e| {
+                anyhow::anyhow!("AGENT_WORKERS must be a non-negative integer: {e}")
+            })?,
+        };
+
         Ok(Config {
             database_url,
             bind_addr,
@@ -187,6 +196,7 @@ impl Config {
             web_dir: non_empty_var(&get, "WEB_DIR"),
             llm,
             mcp_file: non_empty_var(&get, "MCP_FILE"),
+            agent_workers,
         })
     }
 }
@@ -388,6 +398,32 @@ mod tests {
             ("READ_ONLY_MODE", "maybe"),
         ]));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn agent_workers_default_and_override() {
+        let base = [
+            ("DATABASE_URL", "postgres://test"),
+            ("PUBLIC_URL", "http://localhost"),
+        ];
+        let default = Config::from_lookup(lookup(&base)).expect("config");
+        assert_eq!(default.agent_workers, 2);
+
+        let mut env = base.to_vec();
+        env.push(("AGENT_WORKERS", "0"));
+        assert_eq!(
+            Config::from_lookup(lookup(&env))
+                .expect("config")
+                .agent_workers,
+            0
+        );
+
+        env[2] = ("AGENT_WORKERS", "-1");
+        let err = Config::from_lookup(lookup(&env)).expect_err("negative");
+        assert!(
+            err.to_string()
+                .starts_with("AGENT_WORKERS must be a non-negative integer")
+        );
     }
 
     #[test]

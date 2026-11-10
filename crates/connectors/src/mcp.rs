@@ -40,6 +40,8 @@ pub struct McpTool {
     /// The server's own claim; untrusted. `None` when it sent no hint.
     pub read_only_hint: Option<bool>,
     pub destructive_hint: Option<bool>,
+    /// JSON Schema of the arguments; untrusted, forwarded to the model as is.
+    pub input_schema: serde_json::Value,
 }
 
 #[derive(serde::Deserialize)]
@@ -198,6 +200,7 @@ impl McpServer {
                     .unwrap_or_default(),
                 read_only_hint: tool.annotations.as_ref().and_then(|a| a.read_only_hint),
                 destructive_hint: tool.annotations.as_ref().and_then(|a| a.destructive_hint),
+                input_schema: serde_json::Value::Object((*tool.input_schema).clone()),
             })
             .filter(|tool| self.allows(&tool.name))
             .collect();

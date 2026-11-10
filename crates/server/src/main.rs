@@ -71,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::spawn(purge_expired(state.pool.clone()));
+    alert_sleuth_server::detective::worker::spawn(&state);
 
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
     tracing::info!(bind_addr = %state.config.bind_addr, "listening");

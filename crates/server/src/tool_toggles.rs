@@ -65,7 +65,7 @@ fn info(row: &ToolRow) -> ToolInfo {
 }
 
 /// With no ceiling stored nothing is allowed: a source is dark until a platform admin opens it.
-fn closed() -> Layer {
+pub(crate) fn closed() -> Layer {
     Layer {
         switches: Switches {
             read: false,

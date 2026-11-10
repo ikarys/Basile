@@ -1,0 +1,141 @@
+//! The detective: an agent loop that answers a question by calling the team's MCP tools.
+//!
+//! A run only ever sees the toolset snapshotted when its case was opened, so a changed policy
+//! or a prompt-injected tool name cannot widen what a running case may call.
+
+pub mod prompt;
+pub mod run;
+pub mod worker;
+
+use alert_sleuth_connectors::mcp::McpTool;
+use alert_sleuth_store::tool_policy;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::tool_toggles::{closed, effective_set};
+
+/// Separates the source id from the tool name in the name the model sees. Source ids never
+/// contain an underscore, so the first `__` splits unambiguously.
+const SEPARATOR: &str = "__";
+
+/// One tool a run may call, frozen at case start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    /// Name offered to the model: `<source>__<tool>`.
+    pub name: String,
+    pub source: String,
+    pub tool: String,
+    pub description: String,
+    /// JSON Schema of the arguments, as the (untrusted) server declared it.
+    pub input_schema: serde_json::Value,
+}
+
+/// Function names must be `^[A-Za-z0-9_-]{1,64}$` for OpenAI-compatible APIs.
+fn function_safe(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Turn the tools a source lists into specs, keeping only the allowed ones whose combined name
+/// the model API accepts.
+fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[String]) -> Vec<ToolSpec> {
+    listed
+        .into_iter()
+        .filter(|tool| allowed.contains(&tool.name))
+        .filter_map(|tool| {
+            let name = format!("{source}{SEPARATOR}{}", tool.name);
+            if !function_safe(&name) {
+                tracing::warn!(source, "tool skipped: name is not function-safe");
+                return None;
+            }
+            Some(ToolSpec {
+                name,
+                source: source.to_string(),
+                tool: tool.name,
+                description: tool.description,
+                input_schema: tool.input_schema,
+            })
+        })
+        .collect()
+}
+
+/// The tools a team's run may call: per shared source, the tools that the platform ceiling, the
+/// team layer and read-only mode all allow, and that the source lists right now. Sorted by name
+/// so the prompt prefix is stable.
+///
+/// A source that cannot be reached is left out; the run then simply has fewer tools.
+pub async fn snapshot_toolset(state: &AppState, team_id: Uuid) -> anyhow::Result<Vec<ToolSpec>> {
+    let mut specs = Vec::new();
+    for server in state.mcp.iter() {
+        let allowed = {
+            let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+            let Some(team) = tool_policy::layer(&mut conn, Some(team_id), &server.id).await? else {
+                continue;
+            };
+            let ceiling = tool_policy::layer(&mut conn, None, &server.id)
+                .await?
+                .unwrap_or_else(closed);
+            let catalog = tool_policy::catalog(&mut conn, &server.id).await?;
+            effective_set(
+                &catalog,
+                &ceiling,
+                Some(&team),
+                None,
+                state.config.read_only_mode,
+            )
+        };
+        if allowed.is_empty() {
+            continue;
+        }
+        match server.list_tools().await {
+            Ok(listed) => specs.extend(build_specs(&server.id, listed, &allowed)),
+            Err(_) => {
+                tracing::warn!(source = %server.id, "source unreachable, left out of the toolset")
+            }
+        }
+    }
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(specs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str) -> McpTool {
+        McpTool {
+            name: name.into(),
+            description: String::new(),
+            read_only_hint: Some(true),
+            destructive_hint: None,
+            input_schema: serde_json::json!({ "type": "object" }),
+        }
+    }
+
+    #[test]
+    fn snapshot_skips_names_that_are_not_function_safe() {
+        let listed = vec![
+            tool("ok_tool"),
+            tool("bad name"),
+            tool("naïve"),
+            tool(&"x".repeat(80)),
+        ];
+        let allowed: Vec<String> = listed.iter().map(|t| t.name.clone()).collect();
+        let specs = build_specs("src", listed, &allowed);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "src__ok_tool");
+        assert_eq!(specs[0].tool, "ok_tool");
+    }
+
+    #[test]
+    fn snapshot_keeps_only_allowed_tools() {
+        let specs = build_specs("src", vec![tool("a"), tool("b")], &["b".to_string()]);
+        assert_eq!(
+            specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["src__b"]
+        );
+    }
+}

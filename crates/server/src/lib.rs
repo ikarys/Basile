@@ -6,6 +6,7 @@ mod audit_api;
 pub mod auth;
 pub mod config;
 mod connections;
+pub mod detective;
 pub mod error;
 pub mod local_auth;
 pub mod oidc;
