@@ -3364,3 +3364,198 @@ async fn lead_carries_confidence_with_reasons() {
     let raise = lead["confidence"]["raise"].as_array().expect("raise");
     assert_eq!(reasons.len(), raise.len());
 }
+
+/// Discovery learns app→namespace→cluster→index from content; an investigation through the learned
+/// selector then gets a confidence capped at 60 for "map entry unverified". Three strong links put
+/// the base above 60, since a cap at or above the base is not listed.
+#[tokio::test]
+async fn discovery_learns_relations_then_investigation_shows_capped_confidence() {
+    let m = Uuid::new_v4().simple().to_string();
+    let app = format!("payments-api-{m}");
+    let ns = format!("payments-{m}");
+    let cluster = format!("apis-front-{m}");
+    let index = format!("logs-apis-{m}-2026.11.12");
+    let selector = format!("kubernetes.namespace:{ns}");
+    let hit = json!({
+        "_index": index.clone(),
+        "_source": {
+            "kubernetes": {
+                "cluster": { "name": cluster.clone() },
+                "namespace": ns.clone(),
+                "labels": { "app": app.clone() }
+            }
+        }
+    });
+    let result = json!({ "hits": { "hits": [hit.clone(), hit] } }).to_string();
+    let names = (app.clone(), ns.clone(), cluster.clone(), index, selector);
+    let fx = fx(&result, move |src| {
+        let (app, ns, cluster, index, selector) = names;
+        let link = |id: &str| {
+            let args = json!({
+                "lead_id": "{L}",
+                "evidence_id": "{E}",
+                "stance": "for",
+                "strength": "strong"
+            });
+            json!({
+                "id": id,
+                "name": "lead_link",
+                "arguments": args
+                    .to_string()
+                    .replace("\"{E}\"", "{E}")
+                    .replace("\"{L}\"", "{L}")
+            })
+        };
+        vec![
+            calls(vec![call(
+                "d1",
+                &format!("{src}__search"),
+                json!({ "q": selector.clone() }),
+            )]),
+            calls(vec![
+                call_e(
+                    "r1",
+                    "memory_relate",
+                    &json!({
+                        "from": { "entity": app.clone(), "kind": "app" },
+                        "relation": "runs_in",
+                        "to": { "entity": ns.clone(), "kind": "namespace" },
+                        "signal": "content",
+                        "evidence_id": "{E}"
+                    }),
+                ),
+                call_e(
+                    "r2",
+                    "memory_relate",
+                    &json!({
+                        "from": { "entity": ns.clone(), "kind": "namespace" },
+                        "relation": "runs_in",
+                        "to": { "entity": cluster.clone(), "kind": "cluster" },
+                        "signal": "content",
+                        "evidence_id": "{E}"
+                    }),
+                ),
+                call_e(
+                    "r3",
+                    "memory_relate",
+                    &json!({
+                        "from": { "entity": cluster.clone(), "kind": "cluster" },
+                        "relation": "ships_to",
+                        "to": { "entity": index.clone(), "kind": "index" },
+                        "signal": "content",
+                        "evidence_id": "{E}"
+                    }),
+                ),
+                call_e(
+                    "p1",
+                    "memory_propose",
+                    &json!({
+                        "entries": [{
+                            "entity": ns.clone(),
+                            "kind": "namespace",
+                            "source": src,
+                            "selector": selector.clone(),
+                            "evidence_id": "{E}"
+                        }]
+                    }),
+                ),
+            ]),
+            say("mapped"),
+            calls(vec![call(
+                "i1",
+                &format!("{src}__search"),
+                json!({ "q": format!("{selector} latency p99") }),
+            )]),
+            calls(vec![call(
+                "l1",
+                "lead_open",
+                json!({ "title": "Payments pods throttled" }),
+            )]),
+            calls(vec![link("l2")]),
+            calls(vec![call(
+                "i2",
+                &format!("{src}__search"),
+                json!({ "q": format!("{selector} errors") }),
+            )]),
+            calls(vec![link("l3")]),
+            calls(vec![call(
+                "i3",
+                &format!("{src}__search"),
+                json!({ "q": format!("{selector} restarts") }),
+            )]),
+            calls(vec![link("l4")]),
+            say("done"),
+        ]
+    })
+    .await;
+    let (toolset, _) = basile_precinct::toolset::discovery_toolset(
+        &fx.state.precinct(),
+        std::slice::from_ref(&fx.source),
+    )
+    .await
+    .expect("toolset");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let (_, run) = cases::create_discovery(
+        &mut conn,
+        "map the estate",
+        std::slice::from_ref(&fx.source),
+        fx.user,
+        serde_json::to_value(&toolset).expect("json"),
+        serde_json::to_value(Budget::DEFAULT).expect("json"),
+    )
+    .await
+    .expect("create");
+    let discovery_run = run.id.0;
+    drop(conn);
+    run::execute(&fx.state.precinct(), discovery_run)
+        .await
+        .expect("discovery");
+
+    let answers = memory_texts(&steps(&fx, discovery_run).await);
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|t| t.contains("recorded (unverified)"))
+            .count(),
+        3,
+        "{answers:?}"
+    );
+    let proposed = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM entity_relation r JOIN entity f ON f.id = r.from_entity_id \
+         WHERE r.status = 'proposed' AND f.name = ANY($1)",
+    )
+    .bind(vec![app.clone(), ns.clone(), cluster.clone()])
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("proposed relations");
+    assert_eq!(proposed, 3);
+
+    let opened = post_as_operator(
+        &fx,
+        "/api/cases",
+        json!({
+            "team_id": fx.team,
+            "question": "payments latency",
+            "connectors": [fx.source.clone()]
+        }),
+    )
+    .await;
+    let case = opened["id"].as_str().expect("case id").to_string();
+    let run_id = run_of_case(&fx, &case).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("investigation");
+
+    let evidence = evidence(&fx, run_id).await;
+    assert_eq!(evidence.len(), 3);
+    for item in &evidence {
+        assert!(item.via_unverified.0, "evidence {:?} unverified", item.id);
+    }
+
+    let body = get_as_operator(&fx, &format!("/api/cases/{case}")).await;
+    let confidence = &body["leads"][0]["confidence"];
+    let value = confidence["value"].as_i64().expect("confidence value");
+    assert!(value <= 60, "{value}");
+    let reasons = confidence["reasons"].as_array().expect("reasons");
+    assert!(reasons.contains(&json!("map entry unverified")));
+}
