@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use basile_domain::run::RunStatus;
-use basile_store::{cases, jobs};
+use basile_store::{cases, jobs, source_cache};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -23,8 +23,24 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Claims allowed per job; the next one marks the run failed instead of running it again.
 const MAX_ATTEMPTS: i32 = 3;
 
-/// Start `agent_workers` background workers (none when it is 0, for an HTTP-only process).
+/// How often expired source-cache entries are deleted.
+const PURGE_EVERY: Duration = Duration::from_secs(600);
+
+/// Start `agent_workers` background workers (none when it is 0, for an HTTP-only process),
+/// plus one task that purges the source cache.
 pub fn spawn(p: &Precinct, workers: usize) {
+    if workers > 0 {
+        let p = p.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(PURGE_EVERY);
+            loop {
+                tick.tick().await;
+                if let Err(error) = purge_cache(&p).await {
+                    tracing::warn!(%error, "source cache purge failed");
+                }
+            }
+        });
+    }
     for _ in 0..workers {
         let p = p.clone();
         let worker_id = format!("worker-{}", Uuid::new_v4());
@@ -48,6 +64,12 @@ pub fn spawn(p: &Precinct, workers: usize) {
             }
         });
     }
+}
+
+async fn purge_cache(p: &Precinct) -> anyhow::Result<()> {
+    let mut conn = basile_store::acquire(&p.pool).await?;
+    source_cache::purge(&mut conn).await?;
+    Ok(())
 }
 
 async fn requeue(p: &Precinct) -> anyhow::Result<()> {

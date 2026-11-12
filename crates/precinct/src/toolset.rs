@@ -70,6 +70,10 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema of the arguments, as the (untrusted) server declared it.
     pub input_schema: serde_json::Value,
+    /// A read tool, whose answers the source cache may serve. Snapshots stored before the
+    /// cache existed lack it and are never cached.
+    #[serde(default)]
+    pub read: bool,
 }
 
 /// A listed tool is untrusted input that is sent to the model on every turn, so its size is capped.
@@ -95,11 +99,11 @@ fn capped_schema(schema: serde_json::Value) -> serde_json::Value {
 
 /// Turn the tools a source lists into specs, keeping only the allowed ones whose combined name
 /// the model API accepts.
-fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[String]) -> Vec<ToolSpec> {
+fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[(String, bool)]) -> Vec<ToolSpec> {
     listed
         .into_iter()
-        .filter(|tool| allowed.contains(&tool.name))
         .filter_map(|tool| {
+            let read = allowed.iter().find(|(name, _)| *name == tool.name)?.1;
             let name = format!("{source}{SEPARATOR}{}", tool.name);
             if !function_safe(&name) {
                 tracing::warn!(source, "tool skipped: name is not function-safe");
@@ -115,7 +119,21 @@ fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[String]) -> Vec<To
                     .take(DESCRIPTION_MAX_CHARS)
                     .collect(),
                 input_schema: capped_schema(tool.input_schema),
+                read,
             })
+        })
+        .collect()
+}
+
+/// Pair each allowed tool name with whether its category is read.
+fn with_read(catalog: &[ToolRow], allowed: Vec<String>) -> Vec<(String, bool)> {
+    allowed
+        .into_iter()
+        .map(|name| {
+            let read = catalog
+                .iter()
+                .any(|row| row.name == name && row.category() == ToolCategory::Read);
+            (name, read)
         })
         .collect()
 }
@@ -126,7 +144,7 @@ async fn effective_tools(
     p: &Precinct,
     team_id: Uuid,
     server_id: &str,
-) -> anyhow::Result<Option<Vec<String>>> {
+) -> anyhow::Result<Option<Vec<(String, bool)>>> {
     let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(team) = tool_policy::layer(&mut conn, Some(team_id), server_id).await? else {
         return Ok(None);
@@ -136,6 +154,7 @@ async fn effective_tools(
         .unwrap_or_else(closed);
     let catalog = tool_policy::catalog(&mut conn, server_id).await?;
     let allowed = effective_set(&catalog, &ceiling, Some(&team), None, p.read_only_mode);
+    let allowed = with_read(&catalog, allowed);
     Ok((!allowed.is_empty()).then_some(allowed))
 }
 
@@ -199,7 +218,8 @@ pub async fn discovery_toolset(
                 .unwrap_or_else(closed);
             let catalog = tool_policy::catalog(&mut conn, &server.id).await?;
             // `effective` returns false without a team layer; the ceiling stands in for it.
-            effective_set(&catalog, &ceiling, Some(&ceiling), None, true)
+            let allowed = effective_set(&catalog, &ceiling, Some(&ceiling), None, true);
+            with_read(&catalog, allowed)
         };
         if allowed.is_empty() {
             continue;
@@ -233,6 +253,7 @@ fn memory_spec(name: &str, description: &str, input_schema: serde_json::Value) -
         tool: name.into(),
         description: description.into(),
         input_schema,
+        read: false,
     }
 }
 
@@ -432,16 +453,21 @@ mod tests {
             tool("naïve"),
             tool(&"x".repeat(80)),
         ];
-        let allowed: Vec<String> = listed.iter().map(|t| t.name.clone()).collect();
+        let allowed: Vec<(String, bool)> = listed.iter().map(|t| (t.name.clone(), true)).collect();
         let specs = build_specs("src", listed, &allowed);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name, "src__ok_tool");
         assert_eq!(specs[0].tool, "ok_tool");
+        assert!(specs[0].read);
     }
 
     #[test]
     fn snapshot_keeps_only_allowed_tools() {
-        let specs = build_specs("src", vec![tool("a"), tool("b")], &["b".to_string()]);
+        let specs = build_specs(
+            "src",
+            vec![tool("a"), tool("b")],
+            &[("b".to_string(), true)],
+        );
         assert_eq!(
             specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             ["src__b"]
@@ -456,7 +482,7 @@ mod tests {
             serde_json::json!({ "type": "object", "x": "s".repeat(SCHEMA_MAX_CHARS) });
         let mut small = tool("b");
         small.input_schema = serde_json::json!({ "type": "object", "properties": {} });
-        let allowed = vec!["a".to_string(), "b".to_string()];
+        let allowed = vec![("a".to_string(), true), ("b".to_string(), true)];
         let specs = build_specs("src", vec![big, small.clone()], &allowed);
         assert_eq!(specs[0].description.chars().count(), DESCRIPTION_MAX_CHARS);
         assert_eq!(

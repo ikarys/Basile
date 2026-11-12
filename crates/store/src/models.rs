@@ -318,3 +318,20 @@ pub struct PlatformSetting {
     #[field(default = "now()")]
     pub updated_at: FieldDateTime,
 }
+
+/// Shared cache of read-tool answers. The migration makes it UNLOGGED: losing it on a crash
+/// only costs a refetch.
+#[derive(Model, Clone, Debug)]
+#[model(table = "source_cache")]
+pub struct SourceCache {
+    #[field(primary_key)]
+    pub key: FieldVarchar<64, 64>,
+    pub source: FieldVarchar<1, 64>,
+    pub tool: FieldVarchar<1, 255>,
+    pub raw: FieldText,
+    pub raw_chars: FieldBigInt,
+    pub truncated: FieldBool,
+    pub fetched_at: FieldDateTime,
+    #[field(index)]
+    pub expires_at: FieldDateTime,
+}

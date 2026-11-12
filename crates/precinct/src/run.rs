@@ -20,12 +20,15 @@ use basile_domain::settings::Settings;
 use basile_forensics::{cap, digest, redact};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::map::{self, Forgot};
+use basile_store::source_cache::{self, Cached};
 use basile_store::{PgConnection, settings, usage, users};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::Precinct;
+use crate::cache;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
 use crate::toolset::ToolSpec;
@@ -537,6 +540,18 @@ impl Ctx<'_> {
                 .await;
         }
 
+        // After the toolset check above: a cached answer is only ever served to a run that is
+        // allowed to call the tool.
+        let cache_key = spec
+            .read
+            .then(|| cache::key(&spec.source, &spec.tool, &arguments, Utc::now()));
+        if self
+            .serve_cached(&call, &spec, &arguments, cache_key.as_ref())
+            .await?
+        {
+            return Ok(());
+        }
+
         self.used.tool_calls += 1;
         let args = arguments.as_object().cloned().unwrap_or_default();
         let outcome = match self.p.mcp.iter().find(|s| s.id == spec.source) {
@@ -569,6 +584,85 @@ impl Ctx<'_> {
         self.count_answer(&spec.source, &arguments, &stored).await;
         let raw_chars = i64::try_from(stored.chars().count()).unwrap_or(i64::MAX);
         let (raw, truncated) = cap(&stored, RAW_MAX_CHARS);
+        let fetched = Cached {
+            raw,
+            raw_chars,
+            truncated,
+            fetched_at: Utc::now(),
+        };
+        self.cache_put(cache_key.as_ref(), &spec, &fetched).await;
+        self.add_result(&call, &spec, arguments, fetched, None)
+            .await
+    }
+
+    /// Answer from the cache when it holds the key; false on a miss, without a key (not a read
+    /// tool) or when the cache fails.
+    /// No source call is made, so no tool-call budget is used and no map counters are touched.
+    async fn serve_cached(
+        &mut self,
+        call: &Call,
+        spec: &ToolSpec,
+        arguments: &Value,
+        cache_key: Option<&(String, cache::Window)>,
+    ) -> anyhow::Result<bool> {
+        let Some((key, _)) = cache_key else {
+            return Ok(false);
+        };
+        let found = async {
+            let mut conn = self.conn().await?;
+            anyhow::Ok(source_cache::get(&mut conn, key).await?)
+        };
+        let hit = match found.await {
+            Ok(Some(hit)) => hit,
+            Ok(None) => return Ok(false),
+            Err(_) => {
+                tracing::warn!(run = %self.run_id, source = %spec.source, "source cache unavailable");
+                return Ok(false);
+            }
+        };
+        let at = hit.fetched_at;
+        self.add_result(call, spec, arguments.clone(), hit, Some(at))
+            .await?;
+        Ok(true)
+    }
+
+    /// A failure is logged without the arguments or the answer and never fails the call.
+    async fn cache_put(
+        &self,
+        cache_key: Option<&(String, cache::Window)>,
+        spec: &ToolSpec,
+        answer: &Cached,
+    ) {
+        let Some((key, window)) = cache_key else {
+            return;
+        };
+        let ttl = cache::ttl(*window, &self.settings);
+        let stored = async {
+            let mut conn = self.conn().await?;
+            anyhow::Ok(
+                source_cache::put(&mut conn, key, &spec.source, &spec.tool, answer, ttl).await?,
+            )
+        };
+        if stored.await.is_err() {
+            tracing::warn!(run = %self.run_id, source = %spec.source, "source cache unavailable");
+        }
+    }
+
+    /// Store an answer as evidence of this case and record the `tool_result` step.
+    async fn add_result(
+        &mut self,
+        call: &Call,
+        spec: &ToolSpec,
+        arguments: Value,
+        answer: Cached,
+        cached_at: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<()> {
+        let Cached {
+            raw,
+            raw_chars,
+            truncated,
+            ..
+        } = answer;
         let mut conn = self.conn().await?;
         let evidence_id = cases::add_evidence(
             &mut conn,
@@ -588,17 +682,17 @@ impl Ctx<'_> {
         )
         .await?;
         drop(conn);
-        self.step(
-            "tool_result",
-            json!({
-                "call_id": call.id,
-                "name": call.name,
-                "evidence_id": evidence_id,
-                "raw_chars": raw_chars,
-                "truncated": truncated,
-            }),
-        )
-        .await
+        let mut payload = json!({
+            "call_id": call.id,
+            "name": call.name,
+            "evidence_id": evidence_id,
+            "raw_chars": raw_chars,
+            "truncated": truncated,
+        });
+        if let Some(at) = cached_at {
+            payload["cached_at"] = json!(at.to_rfc3339());
+        }
+        self.step("tool_result", payload).await
     }
 }
 
