@@ -2955,3 +2955,259 @@ async fn forget_needs_exactly_one_target() {
     let text = remember_answer(&fx, run_id).await;
     assert!(text.contains("either alias_id"), "{text}");
 }
+
+#[tokio::test]
+async fn discovery_result_has_cooccurrence_block() {
+    let m = Uuid::new_v4().simple().to_string();
+    let result = format!(
+        "[{{\"namespace\": \"ns-{m}\", \"app\": \"app-{m}\"}}, {{\"namespace\": \"ns-{m}\", \"app\": \"app-{m}\"}}]"
+    );
+    let fx = fx(&result, move |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": "estate" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let (toolset, _) = basile_precinct::toolset::discovery_toolset(
+        &fx.state.precinct(),
+        std::slice::from_ref(&fx.source),
+    )
+    .await
+    .expect("toolset");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let (_, run) = cases::create_discovery(
+        &mut conn,
+        "map the estate",
+        std::slice::from_ref(&fx.source),
+        fx.user,
+        serde_json::to_value(&toolset).expect("json"),
+        serde_json::to_value(Budget::DEFAULT).expect("json"),
+    )
+    .await
+    .expect("create");
+    let run_id = run.id.0;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let steps = steps(&fx, run_id).await;
+    let tool_results = of_kind(&steps, "tool_result");
+    assert!(!tool_results.is_empty());
+    let block = tool_results[0]["cooccur"].as_str().expect("cooccur block");
+    assert!(block.starts_with("[co-occurrences]"), "{block}");
+    assert!(block.contains(&format!("ns-{m}")), "{block}");
+
+    let requests = requests(&fx);
+    let last = requests.last().expect("request");
+    let seen = last["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("[co-occurrences]"))
+        });
+    assert!(seen, "last LLM request should include the cooccur block");
+}
+
+#[tokio::test]
+async fn ask_result_has_no_cooccurrence_block() {
+    let m = Uuid::new_v4().simple().to_string();
+    let result = format!(
+        "[{{\"namespace\": \"ns-{m}\", \"app\": \"app-{m}\"}}, {{\"namespace\": \"ns-{m}\", \"app\": \"app-{m}\"}}]"
+    );
+    let fx = fx(&result, move |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": "estate" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let steps = steps(&fx, run_id).await;
+    let tool_results = of_kind(&steps, "tool_result");
+    assert!(!tool_results.is_empty());
+    assert!(tool_results[0].get("cooccur").is_none());
+
+    for request in requests(&fx) {
+        for message in request["messages"].as_array().expect("messages") {
+            if message["role"] == "tool" {
+                assert!(
+                    !message["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("[co-occurrences]"),
+                    "ask tool message should not include cooccur"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn evidence_marked_via_unverified_alias() {
+    let m = Uuid::new_v4().simple().to_string();
+    let q = format!("service:sel-{m} errors");
+    let fx = fx("rows", move |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": q }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("app-{m}"),
+        "app",
+        &fx.source,
+        &format!("sel-{m}"),
+        "learned",
+        "proposed",
+        None,
+    )
+    .await
+    .expect("alias");
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    let evidence = evidence(&fx, run_id).await;
+    assert!(
+        evidence[0].via_unverified.0,
+        "evidence should be via_unverified"
+    );
+}
+
+#[tokio::test]
+async fn evidence_not_marked_for_substring() {
+    let m = Uuid::new_v4().simple().to_string();
+    let q = format!("sel-{m} ok-{m}");
+    let fx = fx("rows", move |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": q }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("app-{m}"),
+        "app",
+        &fx.source,
+        &format!("sel-{m}-long"),
+        "learned",
+        "proposed",
+        None,
+    )
+    .await
+    .expect("alias");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("app-{m}"),
+        "app",
+        &fx.source,
+        &format!("ok-{m}"),
+        "learned",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("alias");
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    let evidence = evidence(&fx, run_id).await;
+    assert!(
+        !evidence[0].via_unverified.0,
+        "evidence should not be via_unverified"
+    );
+}
+
+#[tokio::test]
+async fn evidence_marked_via_proposed_relation_endpoint() {
+    let m = Uuid::new_v4().simple().to_string();
+    let q = format!("nsel-{m}");
+    let fx = fx("rows", move |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": q }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    seeded_relation(&fx, &format!("app-{m}"), &format!("ns-{m}")).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("ns-{m}"),
+        "namespace",
+        &fx.source,
+        &format!("nsel-{m}"),
+        "learned",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("alias");
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    let evidence = evidence(&fx, run_id).await;
+    assert!(
+        evidence[0].via_unverified.0,
+        "evidence should be via_unverified"
+    );
+}
+
+#[tokio::test]
+async fn tool_error_step_records_source() {
+    let fx = fx("ERROR: boom", |src| {
+        vec![
+            calls(vec![call(
+                "s1",
+                &format!("{src}__search"),
+                json!({ "q": "boom" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    let steps = steps(&fx, run_id).await;
+    let tool_errors = of_kind(&steps, "tool_error");
+    assert!(!tool_errors.is_empty());
+    assert_eq!(tool_errors[0]["source"], json!(fx.source));
+}
