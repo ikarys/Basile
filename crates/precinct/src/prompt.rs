@@ -137,6 +137,10 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
                     Some(at) => format!("Served from the source cache, fetched at {at}.\n{body}"),
                     None => body,
                 };
+                let body = match payload["cooccur"].as_str() {
+                    Some(block) => format!("{body}\n\n{block}"),
+                    None => body,
+                };
                 Some(tool_message(payload, body))
             }
             "memory" => Some(tool_message(payload, text(payload, "text"))),

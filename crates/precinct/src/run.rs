@@ -7,18 +7,18 @@
 //! `GET /api/evidence/{id}`; `evidence_search` pages (redacted, at most `search_max_chars`)
 //! are stored in the run's `memory` steps and are visible to the same case audience.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use basile_domain::citations;
 use basile_domain::memory::{
     ENTITY_MAX_CHARS, EntityKind, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence,
     QUERY_MAX_CHARS, Refusal, RelationKind, SELECTOR_MAX_CHARS, Signal, check_entry, check_name,
-    check_note, check_proof, has_data,
+    check_note, check_proof, has_data, selector_used,
 };
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
-use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, similar};
+use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, render_cooccur, similar};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::map::{self, Forgot};
 use basile_store::relations::{self, NewRelation, Recorded};
@@ -33,7 +33,7 @@ use crate::Precinct;
 use crate::cache;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
-use crate::toolset::ToolSpec;
+use crate::toolset::{ToolKit, ToolSpec};
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;
@@ -73,7 +73,10 @@ struct Ctx<'a> {
     actor: String,
     /// The system prompt of the case kind.
     system: &'static str,
+    tool_kit: ToolKit,
     toolset: Vec<ToolSpec>,
+    /// Selectors of unverified map entries, read once when the run starts.
+    unverified: Vec<String>,
     /// Messages of the case's earlier runs, replayed as the model saw them.
     history: Vec<Value>,
     /// Read once when the run starts, so an edit in the settings page never changes a run in flight.
@@ -115,6 +118,15 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         history.extend(prompt::earlier_turn(&steps, &compact));
     }
     let settings = settings::load(&mut conn).await?;
+    let declaration = p
+        .declaration(&case.kind)
+        .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?;
+    let toolset: Vec<ToolSpec> = serde_json::from_value(run.toolset.0.clone())?;
+    let sources = sources_of(&toolset);
+    let unverified = unverified_selectors(
+        &map::usable(&mut conn, &sources).await?,
+        &relations::usable(&mut conn).await?,
+    );
     drop(conn);
 
     let used: Used = serde_json::from_value(run.used.0.clone())?;
@@ -123,11 +135,10 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         run_id,
         case_id,
         actor,
-        system: p
-            .declaration(&case.kind)
-            .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?
-            .system_prompt,
-        toolset: serde_json::from_value(run.toolset.0.clone())?,
+        system: declaration.system_prompt,
+        tool_kit: declaration.tool_kit,
+        toolset,
+        unverified,
         history,
         settings,
         budget: serde_json::from_value(run.budget.0.clone())?,
@@ -570,14 +581,16 @@ impl Ctx<'_> {
                     "source unavailable"
                 };
                 self.count_use(&spec.source, &arguments, false).await;
-                let (kind, payload) = answer("tool_error", "message", message);
+                let (kind, mut payload) = answer("tool_error", "message", message);
+                payload["source"] = json!(spec.source);
                 return self.step(kind, payload).await;
             }
         };
         if result["isError"].as_bool().unwrap_or(false) {
             self.count_use(&spec.source, &arguments, false).await;
             let message = tool_error_message(&result);
-            let (kind, payload) = answer("tool_error", "message", &message);
+            let (kind, mut payload) = answer("tool_error", "message", &message);
+            payload["source"] = json!(spec.source);
             return self.step(kind, payload).await;
         }
 
@@ -664,6 +677,12 @@ impl Ctx<'_> {
             truncated,
             ..
         } = answer;
+        let via_unverified = self.unverified.iter().any(|s| selector_used(s, &arguments));
+        let hints = if self.tool_kit == ToolKit::Discovery {
+            render_cooccur(&cooccur(&raw))
+        } else {
+            String::new()
+        };
         let mut conn = self.conn().await?;
         let evidence_id = cases::add_evidence(
             &mut conn,
@@ -679,7 +698,7 @@ impl Ctx<'_> {
                 raw_chars,
                 truncated,
                 admission: "admitted".to_string(),
-                via_unverified: false,
+                via_unverified,
             },
         )
         .await?;
@@ -693,6 +712,9 @@ impl Ctx<'_> {
         });
         if let Some(at) = cached_at {
             payload["cached_at"] = json!(at.to_rfc3339());
+        }
+        if !hints.is_empty() {
+            payload["cooccur"] = json!(hints);
         }
         self.step("tool_result", payload).await
     }
@@ -720,15 +742,7 @@ impl Ctx<'_> {
 
     /// The sources this run may read the map of and write to.
     fn run_sources(&self) -> Vec<String> {
-        let mut sources: Vec<String> = self
-            .toolset
-            .iter()
-            .filter(|s| !s.source.is_empty())
-            .map(|s| s.source.clone())
-            .collect();
-        sources.sort();
-        sources.dedup();
-        sources
+        sources_of(&self.toolset)
     }
 
     /// Run one internal memory tool and return the JSON text the model reads. Arguments are
@@ -1307,6 +1321,44 @@ fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn sources_of(toolset: &[ToolSpec]) -> Vec<String> {
+    let mut sources: Vec<String> = toolset
+        .iter()
+        .filter(|s| !s.source.is_empty())
+        .map(|s| s.source.clone())
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+/// Selectors whose evidence is flagged `via_unverified`: aliases still `proposed`, and every alias
+/// of an entity at either end of a `proposed` relation.
+// ponytail: both endpoints over-mark slightly (the cap is 60, not a refusal). Narrow it to the
+// "reached" side if real cases show noise.
+fn unverified_selectors(aliases: &[map::Alias], relations: &[relations::Relation]) -> Vec<String> {
+    let endpoints: HashSet<(&str, &str)> = relations
+        .iter()
+        .filter(|r| r.status == "proposed")
+        .flat_map(|r| {
+            [
+                (r.from_name.as_str(), r.from_kind.as_str()),
+                (r.to_name.as_str(), r.to_kind.as_str()),
+            ]
+        })
+        .collect();
+    let mut selectors: Vec<String> = aliases
+        .iter()
+        .filter(|a| {
+            a.status == "proposed" || endpoints.contains(&(a.entity.as_str(), a.kind.as_str()))
+        })
+        .map(|a| a.selector.clone())
+        .collect();
+    selectors.sort();
+    selectors.dedup();
+    selectors
 }
 
 #[cfg(test)]
