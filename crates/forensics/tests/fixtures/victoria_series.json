@@ -1,0 +1,4 @@
+{"status":"success","data":{"resultType":"vector","result":[
+{"metric":{"__name__":"up","job":"node-exporter","instance":"10.0.0.1:9100"},"value":[1700000000,"1"]},
+{"metric":{"__name__":"up","job":"node-exporter","instance":"10.0.0.2:9100"},"value":[1700000000,"1"]}
+]}}

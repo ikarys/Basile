@@ -1,0 +1,305 @@
+use crate::{cap, embedded_json, redact};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Input beyond this many characters is cut before parsing.
+const RAW_MAX_CHARS: usize = 2_000_000;
+/// Deepest JSON level read; deeper keys are ignored.
+const MAX_DEPTH: usize = 32;
+/// Most pairs returned.
+const MAX_PAIRS: usize = 30;
+/// Most distinct (role, value) identifiers read from one unit, bounding its pair count.
+const MAX_IDS_PER_UNIT: usize = 16;
+/// Same limit as `basile_domain::memory::SELECTOR_MAX_CHARS`; forensics does not depend on domain.
+const VALUE_MAX_CHARS: usize = 512;
+
+/// What an identifier found in a tool result designates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Cluster,
+    Namespace,
+    App,
+    Job,
+    Container,
+    Instance,
+    Index,
+}
+
+impl Role {
+    /// Lowercase name used in rendered output and in memory selectors.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Role::Cluster => "cluster",
+            Role::Namespace => "namespace",
+            Role::App => "app",
+            Role::Job => "job",
+            Role::Container => "container",
+            Role::Instance => "instance",
+            Role::Index => "index",
+        }
+    }
+}
+
+/// Dotted-key suffixes that carry each role.
+const ROLE_KEYS: [(Role, &[&str]); 7] = [
+    (
+        Role::Cluster,
+        &[
+            "cluster",
+            "kubernetes.cluster.name",
+            "orchestrator.cluster.name",
+        ],
+    ),
+    (Role::Namespace, &["namespace", "kubernetes.namespace"]),
+    (
+        Role::App,
+        &[
+            "app",
+            "service.name",
+            "app.kubernetes.io/name",
+            "kubernetes.labels.app",
+        ],
+    ),
+    (Role::Job, &["job", "kubernetes.job.name", "cronjob"]),
+    (
+        Role::Container,
+        &["container.name", "kubernetes.container.name"],
+    ),
+    (Role::Instance, &["instance", "host.name"]),
+    (Role::Index, &["_index", "data_stream.dataset"]),
+];
+
+/// Two identifiers of different roles seen together in `count` result units; `a` sorts before `b`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub a: (Role, String),
+    pub b: (Role, String),
+    pub count: u32,
+}
+
+type Id = (Role, String);
+
+fn role_of(path: &str) -> Option<Role> {
+    ROLE_KEYS.iter().find_map(|(role, keys)| {
+        keys.iter()
+            .any(|k| path == *k || path.strip_suffix(k).is_some_and(|p| p.ends_with('.')))
+            .then_some(*role)
+    })
+}
+
+/// The records of a result: the elements of the first array found breadth-first, or the whole
+/// value when it holds none.
+fn units(root: &Value) -> Vec<&Value> {
+    let mut queue = VecDeque::from([(root, 0)]);
+    while let Some((v, depth)) = queue.pop_front() {
+        match v {
+            Value::Array(items) => return items.iter().collect(),
+            Value::Object(map) if depth < MAX_DEPTH => {
+                queue.extend(map.values().map(|c| (c, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    vec![root]
+}
+
+/// Collect the identifiers of one unit. Array indices are not part of the path.
+fn collect(v: &Value, path: &str, depth: usize, ids: &mut BTreeSet<Id>) {
+    if depth > MAX_DEPTH || ids.len() >= MAX_IDS_PER_UNIT {
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            for (k, child) in map {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                collect(child, &p, depth + 1, ids);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|c| collect(c, path, depth + 1, ids)),
+        Value::String(s) if !s.is_empty() => {
+            if let Some(role) = role_of(path) {
+                ids.insert((role, cap(&redact(s), VALUE_MAX_CHARS).0));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The JSON carried by the first text block of an MCP tool result (`content[0].text`).
+fn mcp_payload(root: &Value) -> Option<Value> {
+    embedded_json(root.get("content")?.get(0)?.get("text")?.as_str()?)
+}
+
+/// Identifier pairs that co-occur in the records of a tool result, most frequent first (at most
+/// 30). Reads JSON, also inside a text field; plain text yields nothing. Values are redacted and
+/// truncated; the input is capped and the nesting read is bounded.
+pub fn cooccur(raw: &str) -> Vec<Pair> {
+    let Some(root) = embedded_json(&cap(raw, RAW_MAX_CHARS).0) else {
+        return Vec::new();
+    };
+    let root = mcp_payload(&root).unwrap_or(root);
+    let mut counts: BTreeMap<(Id, Id), u32> = BTreeMap::new();
+    for unit in units(&root) {
+        let mut ids = BTreeSet::new();
+        collect(unit, "", 0, &mut ids);
+        let ids: Vec<_> = ids.into_iter().collect();
+        for (i, a) in ids.iter().enumerate() {
+            for b in &ids[i + 1..] {
+                // ids are ordered by role first, so `a.0 <= b.0`
+                if a.0 != b.0 {
+                    *counts.entry((a.clone(), b.clone())).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut pairs: Vec<Pair> = counts
+        .into_iter()
+        .map(|((a, b), count)| Pair { a, b, count })
+        .collect();
+    pairs.sort_by(|x, y| {
+        y.count
+            .cmp(&x.count)
+            .then_with(|| (&x.a, &x.b).cmp(&(&y.a, &y.b)))
+    });
+    pairs.truncate(MAX_PAIRS);
+    pairs
+}
+
+/// The pairs as a `[co-occurrences]` block, one `role=value <-> role=value (count)` line each;
+/// empty when there are none.
+pub fn render_cooccur(pairs: &[Pair]) -> String {
+    if pairs.is_empty() {
+        return String::new();
+    }
+    let lines = pairs.iter().map(|p| {
+        format!(
+            "{}={} <-> {}={} ({})",
+            p.a.0.as_str(),
+            p.a.1,
+            p.b.0.as_str(),
+            p.b.1,
+            p.count
+        )
+    });
+    format!("[co-occurrences]\n{}", lines.collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture")
+    }
+
+    fn pair(a: (Role, &str), b: (Role, &str), count: u32) -> Pair {
+        Pair {
+            a: (a.0, a.1.into()),
+            b: (b.0, b.1.into()),
+            count,
+        }
+    }
+
+    #[test]
+    fn elk_hits_yield_cluster_namespace_with_hit_count() {
+        let pairs = cooccur(&fixture("elk_hits.json"));
+        assert!(pairs.contains(&pair(
+            (Role::Cluster, "apis-front"),
+            (Role::Namespace, "payments"),
+            2
+        )));
+        assert_eq!(pairs[0].count, 2);
+        let text = render_cooccur(&pairs);
+        assert!(text.starts_with("[co-occurrences]\n"));
+        assert!(text.contains("cluster=apis-front <-> namespace=payments (2)"));
+    }
+
+    #[test]
+    fn victoria_series_yield_job_instance() {
+        let pairs = cooccur(&fixture("victoria_series.json"));
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs.contains(&pair(
+            (Role::Job, "node-exporter"),
+            (Role::Instance, "10.0.0.1:9100"),
+            1
+        )));
+    }
+
+    #[test]
+    fn alert_rule_labels_yield_job_pairs() {
+        let pairs = cooccur(&fixture("alert_rules.json"));
+        assert_eq!(
+            pairs,
+            vec![pair(
+                (Role::Namespace, "payments"),
+                (Role::Job, "checkout"),
+                1
+            )]
+        );
+    }
+
+    #[test]
+    fn mcp_embedded_json_matches_unwrapped() {
+        let wrapped = cooccur(&fixture("mcp_embedded.json"));
+        assert!(!wrapped.is_empty());
+        assert_eq!(wrapped, cooccur(&fixture("elk_hits.json")));
+    }
+
+    #[test]
+    fn plain_text_yields_nothing() {
+        assert_eq!(cooccur("cluster=a namespace=b"), vec![]);
+        assert_eq!(render_cooccur(&[]), "");
+    }
+
+    fn nested(depth: usize, leaf: &str) -> String {
+        format!("{}{leaf}{}", r#"{"a":"#.repeat(depth), "}".repeat(depth))
+    }
+
+    #[test]
+    fn deep_nesting_is_ignored() {
+        let leaf = r#"{"cluster":"x","namespace":"y"}"#;
+        assert_eq!(cooccur(&nested(200, leaf)), vec![]); // beyond the parser's own limit
+        assert_eq!(cooccur(&nested(100, leaf)), vec![]); // parses, but beyond MAX_DEPTH
+        assert_eq!(cooccur(&nested(5, leaf)).len(), 1);
+    }
+
+    #[test]
+    fn oversized_input_is_cut_before_parsing() {
+        // Valid only if read to the end: the closing bracket lies past the 2 MB cap.
+        let raw = format!(
+            r#"[{{"cluster":"x","namespace":"y","pad":"{}"}}]"#,
+            "p".repeat(3_000_000)
+        );
+        assert_eq!(cooccur(&raw), vec![]);
+    }
+
+    #[test]
+    fn long_values_are_truncated() {
+        let raw = format!(r#"{{"cluster":"{}","namespace":"y"}}"#, "c".repeat(10_000));
+        assert_eq!(cooccur(&raw)[0].a.1.chars().count(), VALUE_MAX_CHARS);
+    }
+
+    #[test]
+    fn secrets_in_values_are_redacted() {
+        let raw = r#"{"cluster":"password=hunter2","namespace":"y"}"#;
+        let pairs = cooccur(raw);
+        assert!(!pairs.is_empty());
+        assert!(!render_cooccur(&pairs).contains("hunter2"));
+    }
+
+    #[test]
+    fn never_more_than_thirty_pairs() {
+        let units: Vec<String> = (0..100)
+            .map(|i| format!(r#"{{"cluster":"c{i}","namespace":"n{i}","app":"a{i}"}}"#))
+            .collect();
+        assert_eq!(cooccur(&format!("[{}]", units.join(","))).len(), MAX_PAIRS);
+    }
+}

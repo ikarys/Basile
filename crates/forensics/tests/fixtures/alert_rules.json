@@ -1,0 +1,3 @@
+{"status":"success","data":{"groups":[
+{"name":"g1","rules":[{"name":"HighErrors","labels":{"job":"checkout","namespace":"payments","severity":"page"}}]}
+]}}
