@@ -18,8 +18,13 @@
 | `crates/store` | Postgres persistence, sessions, audit, AI usage ledger, and job queue; the only crate that runs SQL | none |
 | `crates/forensics` | Pure functions over tool output: secret redaction, character caps and compaction | none |
 | `crates/connectors` | Outbound LLM and MCP clients | none |
-| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, the detective agent loop, and serving the built web UI | `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
+| `crates/precinct` | The agent engine: toolset building, prompt assembly, run loop, job worker and lead tools | `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
+| `crates/investigator` | Component: the `ask` case kind (system prompt and `Declaration`) | `crates/precinct` |
+| `crates/discovery` | Component: the `discovery` case kind (system prompt and `Declaration`) | `crates/precinct` |
+| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, the component wiring, and serving the built web UI | `crates/precinct`, `crates/investigator`, `crates/discovery`, `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
 | `web/` | React 19 + Vite + TypeScript + Tailwind SPA | the API |
+
+A component crate depends only on `domain`, `forensics` and `precinct`, so it cannot reach the database or a connector; `just deps-check`, part of `just lint`, fails otherwise.
 
 ## Request flow
 
@@ -39,7 +44,7 @@ Access and toolset rules live in `domain`, with no IO: the handlers only load da
 
 ## The detective
 
-`crates/server/src/detective/` runs the agent that answers a case question from the MCP sources. `mod` snapshots the toolset when the case opens and never recomputes it during a run. `prompt` builds the system prompt. `run` is the loop: call the model, execute the tools it asks for, redact then cap each result with `forensics`, store it as evidence, and check that the conclusion cites only evidence of the case. `worker` runs the job workers (`AGENT_WORKERS` per process) with a heartbeat lease. `api` serves the HTTP routes and the SSE step stream.
+`crates/precinct` runs the agent that answers a case question from the MCP sources. `toolset` snapshots the toolset when the case opens and never recomputes it during a run. `prompt` builds the conversation; each component crate owns its system prompt. `run` is the loop: call the model, execute the tools it asks for, redact then cap each result with `forensics`, store it as evidence, and check that the conclusion cites only evidence of the case. `worker` runs the job workers (`AGENT_WORKERS` per process) with a heartbeat lease. `crates/server/src/detective/api.rs` serves the HTTP routes and the SSE step stream, and `leads.rs` there holds the human lead actions.
 
 Steps are append-only and the source of truth: the stream, the case page and resume all read them. A resumed run replays its steps and does not re-call a tool whose result is already stored; a trailing conclusion counts as terminal.
 
