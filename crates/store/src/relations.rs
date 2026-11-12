@@ -161,8 +161,8 @@ pub async fn record(conn: &mut PgConnection, r: NewRelation<'_>) -> Result<Recor
 /// Relations that are still usable, in a stable order.
 pub async fn usable(conn: &mut PgConnection) -> Result<Vec<Relation>> {
     let sql = sqlx::AssertSqlSafe(format!(
-        "{SELECT_RELATION} WHERE status <> 'rejected' AND misses_in_a_row < $1 \
-         ORDER BY from_name, kind, to_name"
+        "{SELECT_RELATION} WHERE r.status <> 'rejected' AND r.misses_in_a_row < $1 \
+         ORDER BY f.name, r.kind, t.name"
     ));
 
     sqlx::query_as::<_, Relation>(sql)
@@ -174,9 +174,7 @@ pub async fn usable(conn: &mut PgConnection) -> Result<Vec<Relation>> {
 
 /// All relations, in the same stable order as `usable`.
 pub async fn list(conn: &mut PgConnection) -> Result<Vec<Relation>> {
-    let sql = sqlx::AssertSqlSafe(format!(
-        "{SELECT_RELATION} ORDER BY from_name, kind, to_name"
-    ));
+    let sql = sqlx::AssertSqlSafe(format!("{SELECT_RELATION} ORDER BY f.name, r.kind, t.name"));
 
     sqlx::query_as::<_, Relation>(sql)
         .fetch_all(&mut *conn)

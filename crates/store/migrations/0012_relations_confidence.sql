@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS "entity_relation" (
     "signal" VARCHAR(16) NOT NULL CONSTRAINT "entity_relation_signal_check"
         CHECK ("signal" IN ('content', 'name', 'human')),
     "support" BIGINT NOT NULL DEFAULT 1,
-    "evidence_id" BIGINT CONSTRAINT "entity_relation_evidence_id_fkey" REFERENCES "evidence" ("id") ON DELETE SET NULL,
+    "evidence_id" BIGINT CONSTRAINT "entity_relation_evidence_id_fkey" REFERENCES "evidence" ("id") ON DELETE CASCADE,
     "origin" VARCHAR(16) NOT NULL CONSTRAINT "entity_relation_origin_check"
         CHECK ("origin" IN ('discovered', 'learned', 'manual')),
     "status" VARCHAR(16) NOT NULL DEFAULT 'proposed' CONSTRAINT "entity_relation_status_check"
