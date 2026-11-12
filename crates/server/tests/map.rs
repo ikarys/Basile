@@ -9,10 +9,9 @@ use basile_connectors::llm::LlmConfig;
 use basile_domain::memory::Refusal;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_domain::{Access, Membership, TeamRole};
+use basile_precinct::run;
 use basile_precinct::toolset::discovery_toolset;
 use basile_server::AppState;
-use basile_server::detective::prompt::DISCOVERY_SYSTEM;
-use basile_server::detective::run;
 use basile_store::cases::{self, NewEvidence};
 use basile_store::{map, teams, tool_policy};
 use common::*;
@@ -255,7 +254,9 @@ async fn discovery_proposes_entries_one_refused() {
     })
     .await;
     let (_, run_id) = start(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("run");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
 
     let answer = memory_answer(&steps(&fx, run_id).await);
     assert_eq!(answer["stored"], 2, "{answer}");
@@ -336,7 +337,9 @@ async fn discovery_stops_proposing_past_the_per_run_cap() {
         .expect("pre-stored alias");
     }
     drop(conn);
-    run::execute(&fx.state, run_id).await.expect("run");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
 
     let answer = memory_answer(&steps(&fx, run_id).await);
     assert_eq!(answer["stored"], 0, "{answer}");
@@ -347,7 +350,9 @@ async fn discovery_stops_proposing_past_the_per_run_cap() {
 async fn discovery_names_an_unreachable_source() {
     let (fx, down) = fx(|_| vec![json!({ "content": "done" })]).await;
     let (_, run_id) = start(&fx, &[&fx.source, &down]).await;
-    run::execute(&fx.state, run_id).await.expect("run");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
 
     let all = steps(&fx, run_id).await;
     let question = all[0].1["text"].as_str().expect("question text");
@@ -383,9 +388,11 @@ async fn discovery_toolset_is_read_only() {
 async fn discovery_uses_its_own_system_prompt() {
     let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
     let (_, run_id) = start(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("run");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
     let sent = fx.llm.lock().expect("lock").clone();
-    assert_eq!(sent[0]["messages"][0]["content"], DISCOVERY_SYSTEM);
+    assert_eq!(sent[0]["messages"][0]["content"], basile_discovery::SYSTEM);
 }
 
 #[tokio::test]

@@ -11,8 +11,8 @@ use basile_domain::run::Budget;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_precinct::Precinct;
 use basile_precinct::toolset::snapshot_toolset;
+use basile_precinct::{run, worker};
 use basile_server::AppState;
-use basile_server::detective::{run, worker};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::leads;
 use basile_store::{jobs, teams, tool_policy, users};
@@ -240,7 +240,9 @@ async fn answers_with_cited_evidence() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
@@ -301,7 +303,9 @@ async fn tool_outside_toolset_is_rejected_and_not_called() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
     let all = steps(&fx, run_id).await;
@@ -328,7 +332,9 @@ async fn injected_instruction_cannot_add_a_tool() {
     let run_id = open(&fx).await;
     let before = get_run(&fx, run_id).await.toolset.0;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1, "only search ran");
     let all = steps(&fx, run_id).await;
@@ -357,7 +363,9 @@ async fn secrets_in_tool_results_never_reach_the_model_or_the_store() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let ev = evidence(&fx, run_id).await;
     let raw = ev[0].raw.0.clone();
@@ -384,7 +392,9 @@ async fn invalid_citation_is_corrected_once_then_flagged() {
     let fx = fx("unused", |_| vec![say("It is the cache [E-999999]")]).await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     assert_eq!(of_kind(&all, "notice").len(), 1);
@@ -430,7 +440,9 @@ async fn citation_of_another_cases_evidence_is_invalid() {
     let fx = fx("unused", |_| vec![say(&format!("see [E-{foreign}]"))]).await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(unsupported(&run), json!([foreign]));
@@ -457,7 +469,9 @@ async fn budget_stops_with_partial_conclusion() {
     };
     set_budget(&fx, run_id, &budget).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "budget_exhausted");
@@ -495,7 +509,9 @@ async fn cancel_between_steps() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(&*get_run(&fx, run_id).await.status, "cancelled");
     assert_eq!(
@@ -534,7 +550,9 @@ async fn wall_time_budget_is_enforced_inside_a_batch() {
     };
     set_budget(&fx, run_id, &budget).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
     let all = steps(&fx, run_id).await;
@@ -550,7 +568,9 @@ async fn blank_conclusion_is_corrected_once_then_wrapped_up() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "budget_exhausted");
@@ -581,7 +601,9 @@ async fn resumes_after_conclusion_step() {
         .expect("running");
     drop(conn);
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert!(requests(&fx).is_empty(), "no model call after a conclusion");
     let all = steps(&fx, run_id).await;
@@ -609,7 +631,9 @@ async fn nul_bytes_are_replaced_before_storing() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
@@ -644,7 +668,9 @@ async fn final_call_model_error_fails_the_run() {
         timeout: std::time::Duration::from_secs(5),
     })));
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "failed");
@@ -683,7 +709,9 @@ async fn budget_notice_is_not_confused_with_a_citation_notice() {
     )
     .await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     assert_eq!(
@@ -709,7 +737,9 @@ async fn huge_tool_result_is_capped() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let ev = evidence(&fx, run_id).await;
     assert_eq!(ev[0].raw.0.clone().chars().count(), 200_000);
@@ -742,7 +772,9 @@ async fn malformed_arguments_are_reported_to_model() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
     let all = steps(&fx, run_id).await;
@@ -782,7 +814,9 @@ async fn failing_source_is_a_step() {
         .expect("servers"),
     );
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     let errors = of_kind(&all, "tool_error");
@@ -813,7 +847,9 @@ async fn tool_error_text_reaches_the_model() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     let errors = of_kind(&all, "tool_error");
@@ -851,8 +887,10 @@ async fn resumes_after_lost_lease() {
     .expect("assistant step");
     drop(conn);
 
-    run::execute(&fx.state, run_id).await.expect("execute");
-    run::execute(&fx.state, run_id)
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
         .await
         .expect("a finished run is left alone");
 
@@ -880,7 +918,9 @@ async fn repeated_call_not_reexecuted() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
     let all = steps(&fx, run_id).await;
@@ -919,7 +959,7 @@ async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
     drop(conn);
 
     for _ in 0..10 {
-        if !worker::run_one(&fx.state, "test-worker")
+        if !worker::run_one(&fx.state.precinct(), "test-worker")
             .await
             .expect("run one")
         {
@@ -981,9 +1021,13 @@ async fn follow_up_replays_the_previous_turn() {
     })
     .await;
     let first = open(&fx).await;
-    run::execute(&fx.state, first).await.expect("turn one");
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("turn one");
     let second = follow_up(&fx, first).await;
-    run::execute(&fx.state, second).await.expect("turn two");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
 
     let sent = requests(&fx);
     assert_eq!(sent.len(), 3);
@@ -1032,10 +1076,14 @@ async fn follow_up_after_a_cancelled_turn_is_a_valid_request() {
     )
     .await;
     let first = open(&fx).await;
-    run::execute(&fx.state, first).await.expect("turn one");
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("turn one");
     assert_eq!(&*get_run(&fx, first).await.status, "cancelled");
     let second = follow_up(&fx, first).await;
-    run::execute(&fx.state, second).await.expect("turn two");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
 
     let sent = requests(&fx);
     let messages = sent.last().expect("request")["messages"]
@@ -1073,7 +1121,9 @@ async fn cached_tokens_do_not_count_against_the_budget() {
     })
     .await;
     let run_id = open(&fx).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let used: basile_domain::run::Used =
         serde_json::from_value(get_run(&fx, run_id).await.used.0).expect("used");
@@ -1159,7 +1209,9 @@ async fn turn_message_carries_the_map_of_enabled_sources_only() {
     let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
     let opened = post_as_operator(&fx, "/api/cases", body).await;
     let run_id = run_of_case(&fx, opened["id"].as_str().expect("case id")).await;
-    run::execute(&fx.state, run_id).await.expect("run");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
 
     let sent = requests(&fx);
     let user = sent[0]["messages"][1]["content"]
@@ -1186,7 +1238,7 @@ async fn follow_up_keeps_the_first_turns_map() {
     let body = json!({ "team_id": fx.team, "question": "why?", "connectors": [fx.source] });
     let opened = post_as_operator(&fx, "/api/cases", body).await;
     let case = opened["id"].as_str().expect("case id").to_string();
-    run::execute(&fx.state, run_of_case(&fx, &case).await)
+    run::execute(&fx.state.precinct(), run_of_case(&fx, &case).await)
         .await
         .expect("turn one");
 
@@ -1200,7 +1252,9 @@ async fn follow_up_keeps_the_first_turns_map() {
     let body = json!({ "question": "and then?", "connectors": [fx.source] });
     post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
     let second = run_of_case(&fx, &case).await;
-    run::execute(&fx.state, second).await.expect("turn two");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
 
     let sent = requests(&fx);
     assert_eq!(sent[1]["messages"][1], sent[0]["messages"][1]);
@@ -1282,7 +1336,9 @@ async fn remembered_alias_reaches_the_next_conversation() {
     })
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     assert!(memory_texts(&all)[0].contains("\"stored\""), "{all:?}");
@@ -1292,7 +1348,9 @@ async fn remembered_alias_reaches_the_next_conversation() {
     );
 
     let second = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, second).await.expect("second run");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("second run");
     let sent = requests(&fx);
     let first_of_second = sent[3]["messages"][1]["content"].as_str().expect("text");
     assert!(first_of_second.contains("Learned, not yet confirmed by a human:"));
@@ -1336,7 +1394,9 @@ async fn evidence_with_id(fx: &Fx, run_id: Uuid, id: i64, source: &str, argument
 
 /// Run a turn whose only memory call is `memory_remember` with `entry`; returns its answer.
 async fn remember_answer(fx: &Fx, run_id: Uuid) -> String {
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     memory_texts(&steps(fx, run_id).await).remove(0)
 }
 
@@ -1414,7 +1474,9 @@ async fn remember_refuses_an_empty_result() {
     })
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.contains(Refusal::NoData.message()), "{text}");
     assert_eq!(alias_count(&fx, &fx.source).await, 0);
@@ -1458,7 +1520,9 @@ async fn remember_refuses_an_unknown_source_and_a_bad_kind() {
     })
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let all = steps(&fx, run_id).await;
     let texts = memory_texts(&all);
     assert!(texts[0].contains(Refusal::UnknownSource.message()));
@@ -1481,7 +1545,9 @@ async fn remember_stores_a_secret_redacted() {
     })
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let stored: String = sqlx::query_scalar("SELECT selector FROM entity_alias WHERE source = $1")
         .bind(&fx.source)
         .fetch_one(&fx.state.pool)
@@ -1539,7 +1605,9 @@ async fn forget_rejects_a_learned_alias() {
     let fx = fx("rows", move |_| forget_script(id)).await;
     alias_with_id(&fx, id, &fx.source, "app=gone", "proposed").await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.contains("rejected"), "{text}");
     assert_eq!(alias_status(&fx, id).await, "rejected");
@@ -1551,7 +1619,9 @@ async fn forget_of_another_sources_alias_is_refused() {
     let fx = fx("rows", move |_| forget_script(id)).await;
     alias_with_id(&fx, id, "elsewhere", "app=theirs", "proposed").await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.contains("refused"), "{text}");
     assert_eq!(alias_status(&fx, id).await, "proposed");
@@ -1586,7 +1656,9 @@ async fn search_is_limited_to_the_runs_sources() {
     )
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.contains(&format!("mine-{query}")), "{text}");
     assert!(!text.contains("theirs-"), "{text}");
@@ -1611,7 +1683,9 @@ async fn counters_after(result: &str) -> (i64, i64) {
     .await;
     alias_with_id(&fx, fixed_id(), &fx.source, &selector, "confirmed").await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     sqlx::query_as("SELECT hits, misses_in_a_row FROM entity_alias WHERE source = $1")
         .bind(&fx.source)
         .fetch_one(&fx.state.pool)
@@ -1678,7 +1752,9 @@ async fn large_result_reaches_the_model_as_a_digest() {
     .await;
     let run_id = open(&fx).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let request = requests(&fx)[1].clone();
     let tool = request["messages"]
@@ -1714,7 +1790,9 @@ async fn evidence_search_reads_raw_lines() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let id = evidence(&fx, run_id).await[0].id.0.expect("id");
     let all = steps(&fx, run_id).await;
@@ -1747,9 +1825,13 @@ async fn follow_up_replays_digests_byte_identical() {
     })
     .await;
     let first = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, first).await.expect("turn one");
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("turn one");
     let second = follow_up(&fx, first).await;
-    run::execute(&fx.state, second).await.expect("turn two");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
 
     let sent = requests(&fx);
     assert_eq!(sent.len(), 4);
@@ -1782,7 +1864,9 @@ async fn evidence_search_refuses_another_cases_evidence() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.starts_with(r#"{"refused""#), "{text}");
@@ -1814,7 +1898,9 @@ async fn evidence_search_is_not_a_tool_call() {
     )
     .await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let all = steps(&fx, run_id).await;
     assert_eq!(memory_texts(&all).len(), 1);
@@ -1846,7 +1932,9 @@ async fn evidence_search_rejects_bad_queries() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let texts = memory_texts(&steps(&fx, run_id).await);
     assert_eq!(texts.len(), count);
@@ -1875,7 +1963,9 @@ async fn secret_absent_from_digest_and_search() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let text = memory_texts(&steps(&fx, run_id).await).remove(0);
     assert!(text.contains("[redacted:"), "{text}");
@@ -1942,7 +2032,7 @@ async fn lead_with(fx: &Fx, case_id: Uuid, title: &str, status: LeadStatus) -> i
 
 async fn lead_tool(fx: &Fx, case_id: Uuid, tool: &str, args: Value) -> String {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    basile_server::detective::leads::tool(&mut conn, case_id, tool, &args)
+    basile_precinct::leads::tool(&mut conn, case_id, tool, &args)
         .await
         .expect("lead tool")
 }
@@ -1977,7 +2067,9 @@ async fn agent_builds_leads() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
     evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
-    run::execute(&fx.state, run_id).await.expect("turn one");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("turn one");
 
     let texts = memory_texts(&steps(&fx, run_id).await);
     assert_eq!(texts.len(), 3);
@@ -1995,7 +2087,7 @@ async fn agent_builds_leads() {
     let case = case_of(&fx, run_id).await.to_string();
     let body = json!({ "question": "and then?", "connectors": [fx.source] });
     post_as_operator(&fx, &format!("/api/cases/{case}/runs"), body).await;
-    run::execute(&fx.state, run_of_case(&fx, &case).await)
+    run::execute(&fx.state.precinct(), run_of_case(&fx, &case).await)
         .await
         .expect("turn two");
     let sent = requests(&fx);
@@ -2193,7 +2285,9 @@ async fn rejected_evidence_cited_is_corrected() {
         .await
         .expect("reject");
     drop(conn);
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
     assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
     assert_eq!(requests(&fx).len(), 2);
 }
@@ -2202,7 +2296,9 @@ async fn rejected_evidence_cited_is_corrected() {
 async fn follow_up_on_closed_case_is_409() {
     let fx = fx("ok", |_| vec![say("done")]).await;
     let run_id = open_http(&fx, &[&fx.source]).await;
-    run::execute(&fx.state, run_id).await.expect("turn one");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("turn one");
     let case = case_of(&fx, run_id).await;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     cases::set_status(&mut conn, case, CaseStatus::Cold, None, Some(fx.user))

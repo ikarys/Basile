@@ -22,6 +22,7 @@ use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Json;
 use axum::routing::{any, get, post, put};
 use basile_domain::policy::{Action, Scope};
+use basile_precinct::Declaration;
 use basile_store::{PgPool, users};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -49,6 +50,12 @@ pub struct AppState {
     pub mcp: Arc<Vec<basile_connectors::mcp::McpServer>>,
 }
 
+/// The components this server runs; each case kind needs exactly one.
+pub const COMPONENTS: &[Declaration] = &[
+    basile_investigator::DECLARATION,
+    basile_discovery::DECLARATION,
+];
+
 impl AppState {
     /// The engine's view of this state.
     pub fn precinct(&self) -> basile_precinct::Precinct {
@@ -57,6 +64,7 @@ impl AppState {
             llm: self.llm.clone(),
             mcp: self.mcp.clone(),
             read_only_mode: self.config.read_only_mode,
+            components: COMPONENTS,
         }
     }
 }
@@ -252,6 +260,21 @@ mod tests {
 
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn every_case_kind_has_a_component() {
+        for kind in ["ask", "discovery"] {
+            assert_eq!(COMPONENTS.iter().filter(|d| d.kind == kind).count(), 1);
+        }
+    }
+
+    #[test]
+    fn system_prompts_mention_evidence_search() {
+        for declaration in COMPONENTS {
+            let prompt = declaration.system_prompt;
+            assert!(prompt.contains("evidence_search") && prompt.contains("[digest]"));
         }
     }
 

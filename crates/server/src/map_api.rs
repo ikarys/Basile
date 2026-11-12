@@ -23,9 +23,9 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::CurrentUser;
-use crate::detective::worker;
 use crate::error::{ApiError, ApiResult};
 use basile_precinct::toolset::discovery_toolset;
+use basile_precinct::worker;
 
 /// Map routes.
 pub fn routes() -> Router<AppState> {

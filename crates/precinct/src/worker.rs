@@ -10,8 +10,8 @@ use basile_store::{cases, jobs};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::run;
-use crate::AppState;
+use crate::Precinct;
+use crate::run;
 
 /// Job kind of an agent run; the payload is `{"run_id": <uuid>}`.
 pub const KIND: &str = "detective.run";
@@ -24,19 +24,19 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_ATTEMPTS: i32 = 3;
 
 /// Start `agent_workers` background workers (none when it is 0, for an HTTP-only process).
-pub fn spawn(state: &AppState) {
-    for _ in 0..state.config.agent_workers {
-        let state = state.clone();
+pub fn spawn(p: &Precinct, workers: usize) {
+    for _ in 0..workers {
+        let p = p.clone();
         let worker_id = format!("worker-{}", Uuid::new_v4());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(TICK);
             loop {
                 tick.tick().await;
-                if let Err(error) = requeue(&state).await {
+                if let Err(error) = requeue(&p).await {
                     tracing::warn!(%error, "requeue of stale jobs failed");
                 }
                 loop {
-                    match run_one(&state, &worker_id).await {
+                    match run_one(&p, &worker_id).await {
                         Ok(true) => {}
                         Ok(false) => break,
                         Err(error) => {
@@ -50,15 +50,15 @@ pub fn spawn(state: &AppState) {
     }
 }
 
-async fn requeue(state: &AppState) -> anyhow::Result<()> {
-    let mut conn = basile_store::acquire(&state.pool).await?;
+async fn requeue(p: &Precinct) -> anyhow::Result<()> {
+    let mut conn = basile_store::acquire(&p.pool).await?;
     jobs::requeue_stale(&mut conn, chrono::Duration::from_std(LEASE)?).await?;
     Ok(())
 }
 
 /// Claim and process one queued job; false when there was none.
-pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> {
-    let mut conn = basile_store::acquire(&state.pool).await?;
+pub async fn run_one(p: &Precinct, worker_id: &str) -> anyhow::Result<bool> {
+    let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(job) = jobs::claim(&mut conn, worker_id, KIND).await? else {
         return Ok(false);
     };
@@ -69,28 +69,23 @@ pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> 
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
-        let mut conn = basile_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&p.pool).await?;
         jobs::fail(&mut conn, job_id, worker_id, "invalid payload", None).await?;
         return Ok(true);
     };
 
     if job.attempts.0 > MAX_ATTEMPTS {
-        give_up(state, worker_id, job_id, run_id).await?;
+        give_up(p, worker_id, job_id, run_id).await?;
         return Ok(true);
     }
 
-    supervise(state, worker_id, job_id, run_id).await?;
+    supervise(p, worker_id, job_id, run_id).await?;
     Ok(true)
 }
 
 /// Fail the run and its job for good: a run that keeps killing its workers must not loop.
-async fn give_up(
-    state: &AppState,
-    worker_id: &str,
-    job_id: Uuid,
-    run_id: Uuid,
-) -> anyhow::Result<()> {
-    let mut conn = basile_store::acquire(&state.pool).await?;
+async fn give_up(p: &Precinct, worker_id: &str, job_id: Uuid, run_id: Uuid) -> anyhow::Result<()> {
+    let mut conn = basile_store::acquire(&p.pool).await?;
     if let Some(run) = cases::get_run(&mut conn, run_id).await? {
         cases::set_run_state(
             &mut conn,
@@ -109,13 +104,13 @@ async fn give_up(
 
 /// Run the job while heartbeating its lease, then record the outcome.
 async fn supervise(
-    state: &AppState,
+    p: &Precinct,
     worker_id: &str,
     job_id: Uuid,
     run_id: Uuid,
 ) -> anyhow::Result<()> {
-    let outcome = run_with_lease(state, worker_id, job_id, run_id).await;
-    let mut conn = basile_store::acquire(&state.pool).await?;
+    let outcome = run_with_lease(p, worker_id, job_id, run_id).await;
+    let mut conn = basile_store::acquire(&p.pool).await?;
     match outcome {
         // The lease is gone: another worker owns the job, so leave it alone.
         None => tracing::warn!(run = %run_id, "lease lost, run abandoned"),
@@ -131,7 +126,7 @@ async fn supervise(
 /// The run's result, or `None` when the lease was lost first. The run is a separate task so a
 /// panic in it costs one attempt, not the worker.
 async fn run_with_lease(
-    state: &AppState,
+    p: &Precinct,
     worker_id: &str,
     job_id: Uuid,
     run_id: Uuid,
@@ -144,7 +139,7 @@ async fn run_with_lease(
             tick.tick().await;
             // A transient DB error is retried on the next tick; only a lost lease or a whole
             // lease without a renewal (another worker may have requeued the job) stops the run.
-            let renewed = match basile_store::acquire(&state.pool).await {
+            let renewed = match basile_store::acquire(&p.pool).await {
                 Ok(mut conn) => jobs::heartbeat(&mut conn, job_id, worker_id).await,
                 Err(error) => Err(error),
             };
@@ -161,8 +156,8 @@ async fn run_with_lease(
         }
     };
     let mut task = tokio::spawn({
-        let state = state.clone();
-        async move { run::execute(&state, run_id).await }
+        let p = p.clone();
+        async move { run::execute(&p, run_id).await }
     });
     tokio::select! {
         // The panic payload is dropped: it may hold tool output.
@@ -188,4 +183,14 @@ async fn retry_later(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_are_stable() {
+        assert_eq!(KIND, "detective.run");
+    }
 }
