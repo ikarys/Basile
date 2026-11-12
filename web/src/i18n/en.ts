@@ -283,6 +283,9 @@ export const en = {
       run_max_tokens: { label: "Tokens per run", help: "Maximum tokens one investigation run may use before it stops." },
       run_max_seconds: { label: "Seconds per run", help: "Maximum duration of one investigation run, in seconds." },
       discovery_max_tool_calls: { label: "Tool calls per discovery", help: "Maximum tool calls per discovery run." },
+      source_cache_closed_seconds: { label: "Cache lifetime, closed time window", help: "How long a tool result for a time window that ended is reused, in seconds." },
+      source_cache_open_seconds: { label: "Cache lifetime, open time window", help: "How long a tool result for a window that reaches now is reused, in seconds." },
+      source_cache_listing_seconds: { label: "Cache lifetime, listings", help: "How long the result of a list tool without a time range is reused, in seconds." },
     },
   },
   map: {

@@ -21,7 +21,7 @@ const fn d(key: &'static str, default: i64, min: i64, max: i64) -> SettingDef {
 }
 
 /// Every setting an admin may change.
-pub const DEFS: [SettingDef; 7] = [
+pub const DEFS: [SettingDef; 10] = [
     d("digest_max_chars", 1500, 500, 4000),
     d("search_page_lines", 30, 10, 100),
     d("search_max_chars", 3000, 1000, 6000),
@@ -29,6 +29,9 @@ pub const DEFS: [SettingDef; 7] = [
     d("run_max_tokens", 200_000, 20_000, 2_000_000),
     d("run_max_seconds", 600, 60, 3600),
     d("discovery_max_tool_calls", 60, 1, 200),
+    d("source_cache_closed_seconds", 10_800, 600, 86_400),
+    d("source_cache_open_seconds", 120, 60, 300),
+    d("source_cache_listing_seconds", 3_600, 300, 21_600),
 ];
 
 /// The definition of `key`, if it is a known setting.
@@ -52,6 +55,9 @@ pub struct Settings {
     pub run_max_tokens: u64,
     pub run_max_seconds: u64,
     pub discovery_max_tool_calls: u32,
+    pub source_cache_closed_seconds: u64,
+    pub source_cache_open_seconds: u64,
+    pub source_cache_listing_seconds: u64,
 }
 
 impl Default for Settings {
@@ -80,6 +86,9 @@ impl Settings {
             run_max_tokens: get("run_max_tokens") as u64,
             run_max_seconds: get("run_max_seconds") as u64,
             discovery_max_tool_calls: get("discovery_max_tool_calls") as u32,
+            source_cache_closed_seconds: get("source_cache_closed_seconds") as u64,
+            source_cache_open_seconds: get("source_cache_open_seconds") as u64,
+            source_cache_listing_seconds: get("source_cache_listing_seconds") as u64,
         }
     }
 
