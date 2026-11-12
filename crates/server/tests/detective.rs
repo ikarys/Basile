@@ -824,6 +824,37 @@ async fn failing_source_is_a_step() {
 }
 
 #[tokio::test]
+async fn tool_error_text_reaches_the_model() {
+    let fx = fx("ERROR: query must start with a stream filter", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "a" }),
+            )]),
+            say("Fixed the query."),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+
+    run::execute(&fx.state, run_id).await.expect("execute");
+
+    let all = steps(&fx, run_id).await;
+    let errors = of_kind(&all, "tool_error");
+    assert_eq!(
+        errors[0]["message"],
+        "tool failed: query must start with a stream filter"
+    );
+    assert!(
+        requests(&fx)[1]
+            .to_string()
+            .contains("Error: tool failed: query must start with a stream filter")
+    );
+    assert!(of_kind(&all, "tool_result").is_empty());
+}
+
+#[tokio::test]
 async fn resumes_after_lost_lease() {
     let fx = fx("p99 is 4.2 s", |_| vec![say("Latency is high [E-{E}]")]).await;
     let run_id = open(&fx).await;
