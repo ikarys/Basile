@@ -277,8 +277,10 @@ fn token_in(haystack: &str, selector: &str) -> bool {
     let bounded = |edge: Option<char>, beside: Option<char>| {
         !edge.is_some_and(is_word) || !beside.is_some_and(is_word)
     };
-    haystack.match_indices(selector).any(|(i, _)| {
-        bounded(selector.chars().next(), haystack[..i].chars().next_back())
+    // Every start, not match_indices: a rejected occurrence can overlap a valid one.
+    haystack.char_indices().any(|(i, _)| {
+        haystack[i..].starts_with(selector)
+            && bounded(selector.chars().next(), haystack[..i].chars().next_back())
             && bounded(
                 selector.chars().next_back(),
                 haystack[i + selector.len()..].chars().next(),
@@ -551,6 +553,7 @@ mod tests {
         assert!(selector_used("api", &json!({"q": "payments-api-prd api"})));
         assert!(selector_used("checkout", &json!({"q": "service:checkout"})));
         assert!(!selector_used("checkout", &json!({"q": "checkout2"})));
+        assert!(selector_used("a:a", &json!({"q": "ba:a:a"})));
         assert!(selector_used(
             r#"{app="checkout"}"#,
             &json!({"q": "x{app=\"checkout\"}"})
