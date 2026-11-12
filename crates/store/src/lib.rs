@@ -1,4 +1,4 @@
-//! Postgres persistence for alert-sleuth: users, teams, cases, sessions, audit, usage, jobs.
+//! Postgres persistence for basile: users, teams, cases, sessions, audit, usage, jobs.
 
 pub mod audit;
 pub mod cases;

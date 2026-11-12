@@ -18,7 +18,7 @@ Requirements given by the user:
 | Language | **Rust** (Axum, Tokio) | Integration-heavy core. The user's own crates exist. Single binary, small image. |
 | LLM | **llm-providers-connector** | Generic OpenAI-compatible client. Base URL, key and model aliases per task come from config, so changing gateway is a config change. |
 | MCP | `rmcp` (official Rust SDK), streamable HTTP | A list of MCP servers in config, not LiteLLM-specific. |
-| DB | **Postgres + rango-orm**, **pgvector** for similarity | Dev: shared `devpg`, base `alert_sleuth`. Prod: any managed Postgres. pgvector support in rango-orm to be checked; raw SQL as fallback, stated in an ADR. |
+| DB | **Postgres + rango-orm**, **pgvector** for similarity | Dev: shared `devpg`, base `basile`. Prod: any managed Postgres. pgvector support in rango-orm to be checked; raw SQL as fallback, stated in an ADR. |
 | UI | **React + Vite + Tailwind** SPA in `web/` | Modern UI, chosen by the user. Talks to a JSON API under `/api`. In prod the Axum binary serves the built assets (same origin, so the session cookie and CSRF token work unchanged); in dev Vite proxies `/api` to Axum. |
 | ML | Explainable statistics + `linfa` (logistic regression / trees) once labels exist; embeddings through the gateway | Modest needs. A Python worker only if one turns out necessary, plugged in as an external tool over HTTP. |
 
@@ -76,7 +76,7 @@ crates/
 
 ## Execution
 
-- Repo: a **new repo** (name to choose). `alert-sleuth` is archived; its `skills/*.md` prompts serve as reference for P1.
+- Repo: a **new repo** (name to choose). `basile` is archived; its `skills/*.md` prompts serve as reference for P1.
 - The Rust code is written by the local LLM (qwen) from precise briefs, falling back to a Sonnet subagent. Claude frames and reviews with `cargo test` / clippy. One commit per P0 step.
 
 ## Verification (P0)

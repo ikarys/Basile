@@ -1,4 +1,4 @@
-use alert_sleuth_domain::Access;
+use basile_domain::Access;
 use chrono::Utc;
 use rand::RngCore;
 use rango::prelude::*;

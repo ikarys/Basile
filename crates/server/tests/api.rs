@@ -1,11 +1,11 @@
 mod common;
 
-use alert_sleuth_domain::TeamRole;
-use alert_sleuth_server::tools::{ExternalTool, Registry};
-use alert_sleuth_store::audit;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::HeaderValue;
+use basile_domain::TeamRole;
+use basile_server::tools::{ExternalTool, Registry};
+use basile_store::audit;
 use common::*;
 use std::time::Duration;
 

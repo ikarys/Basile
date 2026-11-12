@@ -9,12 +9,12 @@ pub mod prompt;
 pub mod run;
 pub mod worker;
 
-use alert_sleuth_connectors::mcp::McpTool;
-use alert_sleuth_domain::memory::{
+use basile_connectors::mcp::McpTool;
+use basile_domain::memory::{
     ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES,
     QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
 };
-use alert_sleuth_store::{map, tool_policy};
+use basile_store::{map, tool_policy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -93,7 +93,7 @@ async fn effective_tools(
     team_id: Uuid,
     server_id: &str,
 ) -> anyhow::Result<Option<Vec<String>>> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let Some(team) = tool_policy::layer(&mut conn, Some(team_id), server_id).await? else {
         return Ok(None);
     };
@@ -165,7 +165,7 @@ pub async fn discovery_toolset(
     let mut unreachable = Vec::new();
     for server in state.mcp.iter().filter(|s| connectors.contains(&s.id)) {
         let allowed = {
-            let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+            let mut conn = basile_store::acquire(&state.pool).await?;
             let ceiling = tool_policy::layer(&mut conn, None, &server.id)
                 .await?
                 .unwrap_or_else(closed);
@@ -352,7 +352,7 @@ pub fn with_memory_tools(
 /// plus source notes. Empty when there is nothing to show. The store already drops rejected and
 /// evicted entries.
 pub async fn map_for(state: &AppState, connectors: &[String]) -> anyhow::Result<String> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let aliases = map::usable(&mut conn, connectors).await?;
     let notes = map::notes(&mut conn, connectors).await?;
     let mut entities: BTreeMap<String, MapEntity> = BTreeMap::new();

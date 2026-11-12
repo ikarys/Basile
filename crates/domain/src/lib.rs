@@ -1,4 +1,4 @@
-//! Pure domain types and rules for alert-sleuth (no IO).
+//! Pure domain types and rules for basile (no IO).
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

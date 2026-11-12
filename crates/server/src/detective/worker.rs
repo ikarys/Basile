@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
-use alert_sleuth_domain::run::RunStatus;
-use alert_sleuth_store::{cases, jobs};
+use basile_domain::run::RunStatus;
+use basile_store::{cases, jobs};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -51,14 +51,14 @@ pub fn spawn(state: &AppState) {
 }
 
 async fn requeue(state: &AppState) -> anyhow::Result<()> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     jobs::requeue_stale(&mut conn, chrono::Duration::from_std(LEASE)?).await?;
     Ok(())
 }
 
 /// Claim and process one queued job; false when there was none.
 pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let Some(job) = jobs::claim(&mut conn, worker_id, KIND).await? else {
         return Ok(false);
     };
@@ -69,7 +69,7 @@ pub async fn run_one(state: &AppState, worker_id: &str) -> anyhow::Result<bool> 
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&state.pool).await?;
         jobs::fail(&mut conn, job_id, worker_id, "invalid payload", None).await?;
         return Ok(true);
     };
@@ -90,7 +90,7 @@ async fn give_up(
     job_id: Uuid,
     run_id: Uuid,
 ) -> anyhow::Result<()> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     if let Some(run) = cases::get_run(&mut conn, run_id).await? {
         cases::set_run_state(
             &mut conn,
@@ -115,7 +115,7 @@ async fn supervise(
     run_id: Uuid,
 ) -> anyhow::Result<()> {
     let outcome = run_with_lease(state, worker_id, job_id, run_id).await;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     match outcome {
         // The lease is gone: another worker owns the job, so leave it alone.
         None => tracing::warn!(run = %run_id, "lease lost, run abandoned"),
@@ -144,7 +144,7 @@ async fn run_with_lease(
             tick.tick().await;
             // A transient DB error is retried on the next tick; only a lost lease or a whole
             // lease without a renewal (another worker may have requeued the job) stops the run.
-            let renewed = match alert_sleuth_store::acquire(&state.pool).await {
+            let renewed = match basile_store::acquire(&state.pool).await {
                 Ok(mut conn) => jobs::heartbeat(&mut conn, job_id, worker_id).await,
                 Err(error) => Err(error),
             };
@@ -175,7 +175,7 @@ async fn run_with_lease(
 }
 
 async fn retry_later(
-    conn: &mut alert_sleuth_store::PgConnection,
+    conn: &mut basile_store::PgConnection,
     job_id: Uuid,
     worker_id: &str,
 ) -> anyhow::Result<()> {

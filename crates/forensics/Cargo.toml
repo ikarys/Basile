@@ -1,5 +1,5 @@
 [package]
-name = "alert-sleuth-forensics"
+name = "basile-forensics"
 edition.workspace = true
 license.workspace = true
 

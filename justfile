@@ -1,10 +1,10 @@
-# alert-sleuth dev workflow. Needs the shared dev Postgres (~/workspace/dev-postgres)
+# basile dev workflow. Needs the shared dev Postgres (~/workspace/dev-postgres)
 # and the rango CLI (cargo install --git https://github.com/ikarys/rango-orm --tag v0.1.1 rango-orm-cli).
 
 set dotenv-load
 
-db_url := env_var_or_default("DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/alert_sleuth")
-test_db_url := env_var_or_default("TEST_DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test")
+db_url := env_var_or_default("DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/basile")
+test_db_url := env_var_or_default("TEST_DATABASE_URL", "postgres://dev:dev@127.0.0.1:5432/basile_test")
 
 # show available recipes
 default:
@@ -31,7 +31,7 @@ dev: migrate web-install
   export MCP_FILE="${MCP_FILE:-config/mcp.example.yaml}"
   export RUST_LOG="${RUST_LOG:-info}"
   trap 'kill 0' EXIT
-  cargo run -p alert-sleuth-server --features dev-auth &
+  cargo run -p basile-server --features dev-auth &
   (cd web && BACKEND_URL="http://$BIND_ADDR" npm run dev) &
   wait -n
 
@@ -68,7 +68,7 @@ makemigrations:
 lint:
   cargo fmt --all --check
   cargo clippy --workspace --all-targets -- -D warnings
-  cargo clippy --workspace --all-targets --features alert-sleuth-server/dev-auth -- -D warnings
+  cargo clippy --workspace --all-targets --features basile-server/dev-auth -- -D warnings
   cd crates/store && rango makemigrations --check
   cd web && npm run typecheck
 

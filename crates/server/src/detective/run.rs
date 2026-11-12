@@ -10,17 +10,17 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use alert_sleuth_domain::citations;
-use alert_sleuth_domain::memory::{
+use basile_domain::citations;
+use basile_domain::memory::{
     ENTITY_MAX_CHARS, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence, QUERY_MAX_CHARS, Refusal,
     SELECTOR_MAX_CHARS, check_entry, check_note, check_proof, has_data,
 };
-use alert_sleuth_domain::run::{Budget, RunStatus, Used};
-use alert_sleuth_domain::settings::Settings;
-use alert_sleuth_forensics::{cap, digest, redact};
-use alert_sleuth_store::cases::{self, NewEvidence};
-use alert_sleuth_store::map::{self, Forgot};
-use alert_sleuth_store::{PgConnection, settings, usage, users};
+use basile_domain::run::{Budget, RunStatus, Used};
+use basile_domain::settings::Settings;
+use basile_forensics::{cap, digest, redact};
+use basile_store::cases::{self, NewEvidence};
+use basile_store::map::{self, Forgot};
+use basile_store::{PgConnection, settings, usage, users};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -82,7 +82,7 @@ struct Ctx<'a> {
 /// Drive a run to a terminal state. Returns `Ok` when the run ended or was already ended; an
 /// `Err` is an infrastructure failure after which the job may be retried (the log resumes it).
 pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let Some(run) = cases::get_run(&mut conn, run_id).await? else {
         anyhow::bail!("run not found");
     };
@@ -139,7 +139,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
 
 impl Ctx<'_> {
     async fn conn(&self) -> anyhow::Result<impl std::ops::DerefMut<Target = PgConnection>> {
-        Ok(alert_sleuth_store::acquire(&self.state.pool).await?)
+        Ok(basile_store::acquire(&self.state.pool).await?)
     }
 
     /// Persist status and usage; false when the run is already terminal.
@@ -330,7 +330,7 @@ impl Ctx<'_> {
 
     async fn record(
         &mut self,
-        completion: &alert_sleuth_connectors::llm::Completion,
+        completion: &basile_connectors::llm::Completion,
         model: &str,
     ) -> anyhow::Result<()> {
         // Cached input is billed at a fraction; counting it would let history exhaust every turn.
@@ -656,9 +656,9 @@ impl Ctx<'_> {
 
     /// A lead tool in its own transaction, so it holds the case lock until the write is committed.
     async fn lead_tool(&self, tool: &str, args: &Value) -> anyhow::Result<String> {
-        let mut tx = alert_sleuth_store::begin(&self.state.pool).await?;
+        let mut tx = basile_store::begin(&self.state.pool).await?;
         let answer = leads::tool(&mut tx, self.case_id, tool, args).await?;
-        alert_sleuth_store::commit(tx).await?;
+        basile_store::commit(tx).await?;
         Ok(answer)
     }
 
@@ -886,8 +886,8 @@ fn search_page(
     lines: usize,
     max: usize,
 ) -> String {
-    let pretty = alert_sleuth_forensics::embedded_json(raw)
-        .and_then(|v| serde_json::to_string_pretty(&v).ok());
+    let pretty =
+        basile_forensics::embedded_json(raw).and_then(|v| serde_json::to_string_pretty(&v).ok());
     let text = pretty.as_deref().unwrap_or(raw);
     let needle = query.map(str::to_lowercase);
     let total = text.lines().count();

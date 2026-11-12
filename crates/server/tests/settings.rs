@@ -3,14 +3,14 @@ mod common;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use alert_sleuth_connectors::llm::LlmConfig;
-use alert_sleuth_domain::settings::DEFS;
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::AppState;
-use alert_sleuth_store::teams;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use basile_connectors::llm::LlmConfig;
+use basile_domain::settings::DEFS;
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::AppState;
+use basile_store::teams;
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ struct Who {
     csrf: String,
 }
 
-async fn state(mcp: Vec<alert_sleuth_connectors::mcp::McpServer>) -> AppState {
+async fn state(mcp: Vec<basile_connectors::mcp::McpServer>) -> AppState {
     state_with_llm_mcp(
         Some(LlmConfig {
             base_url: "http://127.0.0.1:9/v1".into(),
@@ -287,7 +287,7 @@ async fn discovery_uses_its_setting() {
     let _guard = LOCK.lock().await;
     let source = format!("s{}", Uuid::new_v4().simple());
     let (url, _) = start_fake_mcp(json!([]), HashMap::new()).await;
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {source}\n    name: Up\n    url: {url}\n"),
         |_| None,
     )
@@ -333,7 +333,7 @@ async fn digest_setting_applies_to_the_next_run() {
         json!({ "content": "done" }),
     ])
     .await;
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {source}\n    name: Up\n    url: {url}\n"),
         |_| None,
     )
@@ -352,7 +352,7 @@ async fn digest_setting_applies_to_the_next_run() {
     let admin = admin(&state).await;
     let team_id = team(&state).await;
     let mut conn = state.pool.acquire().await.expect("connection");
-    alert_sleuth_store::tool_policy::sync_catalog(
+    basile_store::tool_policy::sync_catalog(
         &mut conn,
         &source,
         &[("search".into(), ToolCategory::Read)],
@@ -368,7 +368,7 @@ async fn digest_setting_applies_to_the_next_run() {
         overrides: BTreeMap::new(),
     };
     for scope in [None, Some(team_id)] {
-        alert_sleuth_store::tool_policy::set_layer(&mut conn, scope, &source, &layer)
+        basile_store::tool_policy::set_layer(&mut conn, scope, &source, &layer)
             .await
             .expect("layer");
     }
@@ -391,7 +391,7 @@ async fn digest_setting_applies_to_the_next_run() {
         .fetch_one(&state.pool)
         .await
         .expect("run");
-    let ran = alert_sleuth_server::detective::run::execute(&state, run_id).await;
+    let ran = basile_server::detective::run::execute(&state, run_id).await;
     reset(&state, &admin, "digest_max_chars").await;
     ran.expect("execute");
     let compact: String = sqlx::query_scalar("SELECT compact FROM evidence WHERE case_id = $1")

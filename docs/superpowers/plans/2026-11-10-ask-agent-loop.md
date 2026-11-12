@@ -154,7 +154,7 @@ this plan. 2b brings:
 - Commits end with:
   - `Assisted-by: Claude Code:<model>` for the model that wrote it;
   - `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Gates before each commit, with `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test`:
+- Gates before each commit, with `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test`:
   - `just test`;
   - `just lint`;
   - `cargo fmt --all --check`;
@@ -371,7 +371,7 @@ Index: `(case_id)`.
 - Modify:
   - `crates/server/src/config.rs`: `agent_workers: usize` from `AGENT_WORKERS`;
   - `crates/server/src/main.rs`: spawn the workers;
-  - `crates/server/Cargo.toml`: `sha2` and `alert-sleuth-forensics`.
+  - `crates/server/Cargo.toml`: `sha2` and `basile-forensics`.
 - Test:
   - `crates/server/tests/detective.rs`;
   - `crates/server/tests/common/mod.rs`, which gains:

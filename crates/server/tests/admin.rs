@@ -1,10 +1,10 @@
 mod common;
 
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::AppState;
-use alert_sleuth_store::{local_accounts, teams};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::AppState;
+use basile_store::{local_accounts, teams};
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -603,10 +603,9 @@ async fn account(state: &AppState, admin: &Session) -> (String, Uuid, String) {
 /// Session for an existing account's user, as a login would create it.
 async fn session_for(state: &AppState, user_id: Uuid) -> String {
     let mut conn = state.pool.acquire().await.expect("conn");
-    let (token, _) =
-        alert_sleuth_store::sessions::create(&mut conn, user_id, &Access::default(), HOUR)
-            .await
-            .expect("session");
+    let (token, _) = basile_store::sessions::create(&mut conn, user_id, &Access::default(), HOUR)
+        .await
+        .expect("session");
     format!("as_session={token}")
 }
 
@@ -934,7 +933,7 @@ async fn an_admin_cannot_delete_their_own_account() {
         platform_admin: true,
         memberships: vec![],
     };
-    let (token, row) = alert_sleuth_store::sessions::create(&mut conn, user.id.0, &access, HOUR)
+    let (token, row) = basile_store::sessions::create(&mut conn, user.id.0, &access, HOUR)
         .await
         .expect("session");
     let me = Session {
@@ -979,7 +978,7 @@ async fn an_account_with_cases_is_kept_for_the_history() {
     let (_, id, _) = account(&state, &admin).await;
     let team = new_team(&state, &admin).await;
     let mut conn = state.pool.acquire().await.expect("conn");
-    alert_sleuth_store::cases::create(
+    basile_store::cases::create(
         &mut conn,
         team,
         "why?",

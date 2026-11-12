@@ -3,17 +3,17 @@ mod common;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use alert_sleuth_connectors::llm::LlmConfig;
-use alert_sleuth_domain::memory::Refusal;
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::AppState;
-use alert_sleuth_server::detective::prompt::DISCOVERY_SYSTEM;
-use alert_sleuth_server::detective::{discovery_toolset, run};
-use alert_sleuth_store::cases::{self, NewEvidence};
-use alert_sleuth_store::{map, teams, tool_policy};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use basile_connectors::llm::LlmConfig;
+use basile_domain::memory::Refusal;
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::AppState;
+use basile_server::detective::prompt::DISCOVERY_SYSTEM;
+use basile_server::detective::{discovery_toolset, run};
+use basile_store::cases::{self, NewEvidence};
+use basile_store::{map, teams, tool_policy};
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -68,7 +68,7 @@ async fn fx(script: impl FnOnce(&str) -> Vec<Value>) -> (Fx, String) {
     let results = HashMap::from([("query".to_string(), json!("rows"))]);
     let (url, _) = start_fake_mcp(tools, results).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!(
             "servers:\n  - id: {source}\n    name: Up\n    url: {url}\n  - id: {down}\n    name: Down\n    url: http://127.0.0.1:1/mcp\n"
         ),

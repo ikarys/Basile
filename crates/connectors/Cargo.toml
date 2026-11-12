@@ -1,5 +1,5 @@
 [package]
-name = "alert-sleuth-connectors"
+name = "basile-connectors"
 edition.workspace = true
 license.workspace = true
 

@@ -480,11 +480,11 @@ function Shell({
           <button
             onClick={() => onNavigate("/")}
             className="flex items-center gap-2"
-            aria-label={`alert-sleuth ${t.nav.homeAriaLabel}`}
+            aria-label={`Basile ${t.nav.homeAriaLabel}`}
           >
             <BrandMark size={24} />
             <span className="hidden whitespace-nowrap font-display text-[15px] tracking-tight sm:inline">
-              alert-sleuth
+              basile
             </span>
           </button>
 
@@ -508,7 +508,7 @@ function Shell({
         <div className="flex items-center gap-2 px-4 py-5">
           <BrandMark />
           <span className="font-display text-[15px] tracking-tight">
-            alert-sleuth
+            basile
           </span>
         </div>
 

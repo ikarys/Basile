@@ -38,7 +38,7 @@ captured. Settings are a closed list in `domain::settings`, persisted in `platfo
   other action; the spec's `platform_setting_updated` names the same event). Details:
   `{ "key", "old", "new" }`, numbers or null.
 - Existing evidence rows keep their `compact`; no backfill.
-- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test just test && just lint && cargo fmt --all --check && just secrets && (cd crates/store && rango makemigrations --check) && (cd web && npm run typecheck && npm run build)`.
+- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test just test && just lint && cargo fmt --all --check && just secrets && (cd crates/store && rango makemigrations --check) && (cd web && npm run typecheck && npm run build)`.
 - Commit trailers: `Assisted-by: Claude Code:<model>` and
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -90,7 +90,7 @@ logs, `Instant` < 1 s in a debug build), `scalar_array_is_text` (Review Focus 2)
 line is the generated header), `numbers_ids_and_timestamps_are_masked` (two lines differing only
 in a UUID, an IPv4:port, an ISO timestamp and a number give one template with `<*>`).
 
-- [ ] **Step 2: Run them, expect FAIL** (`cargo test -p alert-sleuth-forensics digest`:
+- [ ] **Step 2: Run them, expect FAIL** (`cargo test -p basile-forensics digest`:
   unresolved `digest`).
 
 - [ ] **Step 3: Implement** shape detection in spec order (3.1), logs (3.2), series (3.3),

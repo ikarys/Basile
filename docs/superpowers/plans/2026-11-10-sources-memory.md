@@ -37,7 +37,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
   `"map.note_updated"`, `DiscoveryStarted` => `"discovery.started"`. Audit details carry ids
   only, never selector, note or question text.
 - Selectors and notes go through `forensics::redact` before storage, whoever wrote them.
-- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test just test && just lint && cargo fmt --all --check && just secrets && (cd web && npm run typecheck && npm run build)`.
+- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test just test && just lint && cargo fmt --all --check && just secrets && (cd web && npm run typecheck && npm run build)`.
 - Commit trailers: `Assisted-by: Claude Code:<model>` and
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -116,7 +116,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
     entities and no notes → `""`; only notes → only the notes section; 201 entities (one with a
     confirmed alias named `zz`) → `zz` is kept, the last line is `1 more entities: use memory_search.`
 
-- [ ] **Step 2: Run** `cargo test -p alert-sleuth-domain memory` — Expected: FAIL (module missing).
+- [ ] **Step 2: Run** `cargo test -p basile-domain memory` — Expected: FAIL (module missing).
 
 - [ ] **Step 3: Implement `memory.rs`.** Rendering: an entity's confirmed aliases go on its line
   in the first section, its proposed ones on its line in the "Learned" section; the 200 kept are
@@ -200,7 +200,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
   - `forget_rejects_proposed_and_misses_confirmed`, and `Unknown` for another source.
   - `correct_and_confirm_reset_misses`.
 
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test just test` —
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test just test` —
   Expected: FAIL (compile errors on the new functions).
 
 - [ ] **Step 3: Write `0008_sources_memory.sql`, update `models.rs` and `snapshot.json`,
@@ -251,7 +251,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
   - server `follow_up_keeps_the_first_turns_map`: open, add an alias, follow up → turn one's user
     message in the second request is byte-identical to the first request's.
 
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p alert-sleuth-server prompt map` —
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p basile-server prompt map` —
   Expected: FAIL.
 
 - [ ] **Step 3: Implement** the items above.
@@ -314,7 +314,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
     whose fake result is `""` → misses 1.
   - `internal_tools_are_not_offered_without_connectors`.
 
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p alert-sleuth-server memory` — Expected: FAIL.
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p basile-server memory` — Expected: FAIL.
 
 - [ ] **Step 3: Implement** the items above.
 
@@ -370,7 +370,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
   - `discovery_endpoints_need_manage_platform`: operator and viewer → 403 on both routes, denial
     audited.
 
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p alert-sleuth-server --test map` — Expected: FAIL.
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p basile-server --test map` — Expected: FAIL.
 
 - [ ] **Step 3: Implement** the items above.
 
@@ -412,7 +412,7 @@ with its own system prompt. The web gains a Map page and renders the new `memory
   - `hostile_map_input_is_a_400`: 129-char entity, unknown kind, unknown source, 2001-char note,
     129-char `q` → 400, never 500.
 
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p alert-sleuth-server --test map` — Expected: FAIL.
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=... cargo test -p basile-server --test map` — Expected: FAIL.
 
 - [ ] **Step 3: Implement** the routes; add the spec section 12 rows to `SECURITY.md`, each
   pointing to its test by name (Tasks 1, 2, 3, 4, 6), and the known limit sentence.

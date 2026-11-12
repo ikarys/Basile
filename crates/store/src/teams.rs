@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alert_sleuth_domain::{Access, Membership, TeamRole};
+use basile_domain::{Access, Membership, TeamRole};
 use rango::prelude::*;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;

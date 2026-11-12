@@ -56,12 +56,12 @@ The web UI gets typed dictionaries (`en.ts`, with `fr.ts` typed against it), nat
 - Test: `crates/store/tests/store.rs`
 
 **Interfaces:**
-- Produces: `alert_sleuth_store::{ping, begin, acquire, commit}` (signatures in Step 3), and `alert_sleuth_store::Error` (already re-exported) as the only database error the server sees.
+- Produces: `basile_store::{ping, begin, acquire, commit}` (signatures in Step 3), and `basile_store::Error` (already re-exported) as the only database error the server sees.
 
-- [ ] **Step 1:** Write the test `ping_succeeds_on_live_pool` in `crates/store/tests/store.rs`. It connects to `TEST_DATABASE_URL` and asserts `alert_sleuth_store::ping(&pool).await.is_ok()`.
-- [ ] **Step 2:** Run `cargo test -p alert-sleuth-store ping_succeeds`. Expected: FAIL, `ping` not found.
+- [ ] **Step 1:** Write the test `ping_succeeds_on_live_pool` in `crates/store/tests/store.rs`. It connects to `TEST_DATABASE_URL` and asserts `basile_store::ping(&pool).await.is_ok()`.
+- [ ] **Step 2:** Run `cargo test -p basile-store ping_succeeds`. Expected: FAIL, `ping` not found.
 - [ ] **Step 3:** Implement `pub async fn ping(pool: &PgPool) -> Result<()>` in `crates/store/src/lib.rs` (`SELECT 1`). Make readyz call it. Delete `impl From<sqlx::Error> for ApiError`. Add `store::begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>>` and `store::acquire(pool: &PgPool) -> Result<PoolConnection<Postgres>>` (sqlx errors mapped into the store `Error`, types re-exported from store), and `store::commit(tx) -> Result<()>`; server calls these instead of the pool methods. Remove `sqlx` from `crates/server/Cargo.toml`.
-- [ ] **Step 4:** Run `cargo test --workspace && cargo tree -p alert-sleuth-server -e normal --depth 1 | grep -c sqlx`. Expected: tests pass, the count is `0`.
+- [ ] **Step 4:** Run `cargo test --workspace && cargo tree -p basile-server -e normal --depth 1 | grep -c sqlx`. Expected: tests pass, the count is `0`.
 - [ ] **Step 5:** Commit: `Move the remaining SQL behind store; drop sqlx from server`.
 
 ### Task 2: Typed audit actions; audit endpoint out of lib.rs
@@ -86,7 +86,7 @@ The web UI gets typed dictionaries (`en.ts`, with `fr.ts` typed against it), nat
   - `audit::MAX_LIMIT: i64 = 500`, the only clamp.
 
 - [ ] **Step 1:** Write the unit test `audit_action_strings_are_stable`, asserting the four strings above. Write `action_strings_are_stable` in `policy.rs`. Write `audit_round_trips_cjk` in `crates/store/tests/store.rs`: record an event with `actor_name` `山田太郎` and details `{"note":"監視 🔥"}` → `list` returns both unchanged.
-- [ ] **Step 2:** Run `cargo test -p alert-sleuth-store audit_action && cargo test -p alert-sleuth-domain action_strings`. Expected: FAIL, the types are missing.
+- [ ] **Step 2:** Run `cargo test -p basile-store audit_action && cargo test -p basile-domain action_strings`. Expected: FAIL, the types are missing.
 - [ ] **Step 3:** Add the enum and `as_str`. Replace the string literals at every `audit::record` call. Move `audit_handler`, `AuditQuery`, `AuditEventResponse` and `AuditListResponse` to `audit_api.rs` unchanged, except:
   - the handler no longer clamps (`store::audit::list` does);
   - `next_before_id` uses `usize::try_from(limit)` instead of `limit as usize`.
@@ -113,7 +113,7 @@ The web UI gets typed dictionaries (`en.ts`, with `fr.ts` typed against it), nat
   It also emits `tracing::warn!(target: "authz", subject, action)`, then returns `ApiError::Forbidden`.
 
 - [ ] **Step 1:** Write `viewer_denied_audit_is_recorded`: a viewer GETs `/api/audit` → 403, then exactly one `access.denied` row exists for that subject with target `view_audit`.
-- [ ] **Step 2:** Run `cargo test -p alert-sleuth-server viewer_denied_audit`. Expected: FAIL, 0 rows.
+- [ ] **Step 2:** Run `cargo test -p basile-server viewer_denied_audit`. Expected: FAIL, 0 rows.
 - [ ] **Step 3:** Implement. If the audit write fails, still return `Forbidden` and log the error. A failed audit write must never turn a denial into an allow or a 500.
 - [ ] **Step 4:** Run `cargo test --workspace`. Expected: PASS.
 - [ ] **Step 5:** Commit: `Audit every authorization denial`.
@@ -292,11 +292,11 @@ The web UI gets typed dictionaries (`en.ts`, with `fr.ts` typed against it), nat
 - [ ] **Step 1:** Create `en.ts`, `fr.ts` and `index.tsx`. Move every user-visible string from the six components into `en`, and translate it in `fr`. Replace the date and number formatting with `Intl.DateTimeFormat`/`Intl.NumberFormat` through `formatDate`/`formatNumber`. Build the avatar initials (`App.tsx:125`) from `Array.from(name)`, which splits by code point and not by UTF-16 unit.
 - [ ] **Step 2:** In `index.css`, append the CJK fallbacks to `--font-sans` and `--font-display`: `"Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Malgun Gothic", sans-serif`.
 - [ ] **Step 3:** Run `cd web && npm run typecheck`. Expected: PASS. Then delete one key from `fr.ts`, rerun and expect FAIL, and restore the key.
-- [ ] **Step 4:** Check that no string literal is left in JSX: `grep -nE '>[^<{]*[A-Za-z]{3,}[^<{]*<' web/src/*.tsx`. Expected: no user-visible English left, only brand names such as "alert-sleuth".
+- [ ] **Step 4:** Check that no string literal is left in JSX: `grep -nE '>[^<{]*[A-Za-z]{3,}[^<{]*<' web/src/*.tsx`. Expected: no user-visible English left, only brand names such as "basile".
 - [ ] **Step 5:** Browser check (`just dev`):
   - switch to Français → the page is French and `<html lang="fr">`;
   - reload → it stays French (the server preference);
-  - set the dev user's name to `山田太郎` through `docker exec -i devpg psql -U dev -d alert_sleuth` → the initials show `山田` and the CJK glyphs render;
+  - set the dev user's name to `山田太郎` through `docker exec -i devpg psql -U dev -d basile` → the initials show `山田` and the CJK glyphs render;
   - in the browser console, `resolveLocale(null, ["fr-CA"])` gives `"fr"` and `resolveLocale(null, [])` gives `"en"`, through a temporary `window` export that is removed afterwards.
 
   Take a screenshot of the French home page.

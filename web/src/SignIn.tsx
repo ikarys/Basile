@@ -162,7 +162,7 @@ export default function SignIn({ noAccess, signedOut }: SignInProps) {
         <div className="flex items-center gap-2">
           <BrandMark />
           <span className="font-display text-[15px] tracking-tight text-fog">
-            alert-sleuth
+            basile
           </span>
         </div>
 

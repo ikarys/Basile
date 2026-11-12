@@ -1,10 +1,10 @@
 mod common;
 
-use alert_sleuth_server::AppState;
-use alert_sleuth_server::local_auth::{hash_password, verify_password};
-use alert_sleuth_store::local_accounts;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use basile_server::AppState;
+use basile_server::local_auth::{hash_password, verify_password};
+use basile_store::local_accounts;
 use common::*;
 use sqlx::postgres::PgPool;
 

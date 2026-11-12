@@ -3,17 +3,15 @@
 //! Every route needs `ManagePlatform` except the team list. Reading and writing a team's members
 //! or groups is deliberately platform-only: a team admin of A has no route to B, nor to A's roster.
 
-use alert_sleuth_domain::TeamRole;
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::{
-    Error as StoreError, PgConnection, local_accounts, sessions, teams, users,
-};
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post};
+use basile_domain::TeamRole;
+use basile_domain::policy::{Action, Scope};
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::{Error as StoreError, PgConnection, local_accounts, sessions, teams, users};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -113,7 +111,7 @@ async fn list_teams(
     user.require(&state, Action::ViewPortal, Scope::Platform)
         .await?;
     let access = &user.principal.access;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let views = teams::list(&mut conn)
         .await?
         .into_iter()
@@ -140,7 +138,7 @@ async fn create_team(
 ) -> ApiResult<(StatusCode, Json<TeamView>)> {
     require_platform(&state, &user).await?;
     let name = clean(&body.name, MAX_TEAM_NAME_CHARS)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let team = match teams::create(&mut tx, &name).await {
         Ok(team) => team,
         Err(StoreError::UniqueViolation { .. }) => {
@@ -156,7 +154,7 @@ async fn create_team(
         json!({ "name": name }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok((
         StatusCode::CREATED,
         Json(TeamView {
@@ -174,7 +172,7 @@ async fn delete_team(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     require_platform(&state, &user).await?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     require_team(&mut tx, id).await?;
     sessions::delete_for_team(&mut tx, id).await?;
     teams::delete(&mut tx, id).await?;
@@ -186,7 +184,7 @@ async fn delete_team(
         json!({}),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -202,7 +200,7 @@ async fn get_groups(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<GroupEntry>>> {
     require_platform(&state, &user).await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     require_team(&mut conn, id).await?;
     let entries = teams::groups(&mut conn, id)
         .await?
@@ -236,7 +234,7 @@ async fn put_groups(
             ))
         })
         .collect::<ApiResult<Vec<_>>>()?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     require_team(&mut tx, id).await?;
     let before = teams::groups(&mut tx, id).await?;
     teams::set_groups(&mut tx, id, &groups).await?;
@@ -254,7 +252,7 @@ async fn put_groups(
         json!({ "count": groups.len() }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -270,7 +268,7 @@ async fn get_members(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<MemberEntry>>> {
     require_platform(&state, &user).await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     require_team(&mut conn, id).await?;
     let entries = teams::members(&mut conn, id)
         .await?
@@ -299,7 +297,7 @@ async fn put_members(
         .iter()
         .map(|entry| Ok((entry.user_id, parse_role(&entry.role)?)))
         .collect::<ApiResult<Vec<_>>>()?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     require_team(&mut tx, id).await?;
     for (user_id, _) in &members {
         users::get(&mut tx, *user_id).await?.ok_or_else(invalid)?;
@@ -322,7 +320,7 @@ async fn put_members(
         json!({ "count": members.len(), "removed": removed.len() }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -341,7 +339,7 @@ async fn list_accounts(
     user: CurrentUser,
 ) -> ApiResult<Json<Vec<AccountView>>> {
     require_platform(&state, &user).await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let views = local_accounts::list(&mut conn)
         .await?
         .into_iter()
@@ -401,7 +399,7 @@ async fn create_account(
         .as_deref()
         .map(|email| clean(email, MAX_EMAIL_CHARS))
         .transpose()?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let (created, token) =
         match local_accounts::create(&mut tx, &body.username, &name, email.as_deref(), false).await
         {
@@ -419,7 +417,7 @@ async fn create_account(
         json!({}),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok((
         StatusCode::CREATED,
         Json(CreatedAccount {
@@ -444,7 +442,7 @@ async fn reset_link(
 ) -> ApiResult<Json<ResetLink>> {
     require_platform(&state, &user).await?;
     require_local_sign_in(&state)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let username = local_accounts::username(&mut tx, id)
         .await?
         .ok_or(ApiError::NotFound)?;
@@ -459,7 +457,7 @@ async fn reset_link(
         json!({}),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(Json(ResetLink {
         set_password_url: set_password_url(&state, &token),
     }))
@@ -477,7 +475,7 @@ async fn delete_account(
     if user.user_id == id {
         return Err(ApiError::Conflict("cannot_delete_self"));
     }
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let username = local_accounts::username(&mut tx, id)
         .await?
         .ok_or(ApiError::NotFound)?;
@@ -496,6 +494,6 @@ async fn delete_account(
         json!({}),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

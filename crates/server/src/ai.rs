@@ -1,7 +1,7 @@
 //! LLM calls made on behalf of a user, and the usage ledger entry they owe.
 
-use alert_sleuth_connectors::llm::Completion;
-use alert_sleuth_store::PgConnection;
+use basile_connectors::llm::Completion;
+use basile_store::PgConnection;
 use serde_json::json;
 
 use crate::AppState;
@@ -28,7 +28,7 @@ pub async fn record_usage(
     model: &str,
     completion: &Completion,
 ) -> ApiResult<()> {
-    alert_sleuth_store::usage::record(
+    basile_store::usage::record(
         conn,
         actor,
         tool,

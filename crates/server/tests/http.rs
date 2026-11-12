@@ -1,8 +1,8 @@
 mod common;
 
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_store::{audit, sessions, teams, users};
 use axum::http::StatusCode;
+use basile_domain::{Access, Membership, TeamRole};
+use basile_store::{audit, sessions, teams, users};
 use common::*;
 
 #[tokio::test]

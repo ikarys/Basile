@@ -1,9 +1,5 @@
 //! Authentication routes, session extraction, and CSRF enforcement.
 
-use alert_sleuth_domain::policy::{self, Action, Scope};
-use alert_sleuth_domain::{Access, Principal};
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::{sessions, teams, users};
 use axum::Router;
 use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
@@ -11,6 +7,10 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use basile_domain::policy::{self, Action, Scope};
+use basile_domain::{Access, Principal};
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::{sessions, teams, users};
 use serde::Deserialize;
 use serde_json::json;
 use time::Duration as CookieDuration;
@@ -47,12 +47,8 @@ impl CurrentUser {
         Err(ApiError::Forbidden)
     }
 
-    async fn record_denial(
-        &self,
-        state: &AppState,
-        action: Action,
-    ) -> alert_sleuth_store::Result<()> {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    async fn record_denial(&self, state: &AppState, action: Action) -> basile_store::Result<()> {
+        let mut conn = basile_store::acquire(&state.pool).await?;
         audit::record(
             &mut conn,
             NewAuditEvent {
@@ -80,7 +76,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         let session_cookie = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthenticated)?;
         let token = session_cookie.value().to_string();
 
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&state.pool).await?;
         let session = sessions::find_valid(&mut conn, &token)
             .await?
             .ok_or(ApiError::Unauthenticated)?;
@@ -247,7 +243,7 @@ async fn logout(
     State(state): State<AppState>,
     jar: CookieJar,
 ) -> ApiResult<Response> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
 
     sessions::delete(&mut tx, &user.token).await?;
     audit::record(
@@ -263,7 +259,7 @@ async fn logout(
     )
     .await?;
 
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
 
     let jar = jar.remove(Cookie::build((SESSION_COOKIE, "")).path("/"));
     Ok((jar, StatusCode::NO_CONTENT).into_response())
@@ -310,7 +306,7 @@ async fn record_login_denied(
     name: &str,
     reason: &str,
 ) -> ApiResult<()> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     audit::record(
         &mut conn,
         NewAuditEvent {
@@ -332,7 +328,7 @@ pub(crate) async fn start_session(
     jar: CookieJar,
     login: Login<'_>,
 ) -> ApiResult<Option<CookieJar>> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
 
     let user = users::upsert_on_login(&mut tx, login.subject, login.email, login.name).await?;
     let access = teams::access_for(&mut tx, user.id.0, login.groups, login.platform_admin).await?;
@@ -349,7 +345,7 @@ pub(crate) async fn start_session(
             },
         )
         .await?;
-        alert_sleuth_store::commit(tx).await?;
+        basile_store::commit(tx).await?;
         return Ok(None);
     }
 
@@ -368,7 +364,7 @@ pub(crate) async fn start_session(
     )
     .await?;
 
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
 
     let ttl_seconds = state.config.session_ttl.num_seconds().max(0);
     let max_age = CookieDuration::seconds(ttl_seconds);

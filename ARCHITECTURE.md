@@ -49,7 +49,7 @@ Deployment and resource config (MCP servers, external tools, OIDC, gateway) live
 
 ## Deployment
 
-The `Dockerfile` builds a distroless nonroot image that ships the `rango` CLI and the migrations. The Helm chart in `deploy/helm/alert-sleuth` uses an existing Secret only, a hardened pod, a NetworkPolicy, and a pre-install/pre-upgrade migration Job. See [Migrations run by a Job](docs/adr/0001-migrations-run-by-a-job.md).
+The `Dockerfile` builds a distroless nonroot image that ships the `rango` CLI and the migrations. The Helm chart in `deploy/helm/basile` uses an existing Secret only, a hardened pod, a NetworkPolicy, and a pre-install/pre-upgrade migration Job. See [Migrations run by a Job](docs/adr/0001-migrations-run-by-a-job.md).
 
 ## Decisions
 

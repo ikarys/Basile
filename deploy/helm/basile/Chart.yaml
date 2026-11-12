@@ -1,5 +1,5 @@
 apiVersion: v2
-name: alert-sleuth
+name: basile
 description: Internal SRE/Ops portal for alert investigation
 type: application
 version: 0.1.0

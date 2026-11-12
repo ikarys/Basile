@@ -1,12 +1,12 @@
 mod common;
 
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::AppState;
-use alert_sleuth_server::tool_toggles::effective_set;
-use alert_sleuth_store::tool_policy::ToolRow;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::AppState;
+use basile_server::tool_toggles::effective_set;
+use basile_store::tool_policy::ToolRow;
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -86,7 +86,7 @@ async fn setup(read_only_mode: bool, extra: Vec<Value>) -> (AppState, String) {
     tools.extend(extra);
     let (url, _) = start_fake_mcp(Value::Array(tools), std::collections::HashMap::new()).await;
     let id = format!("s{}", Uuid::new_v4().simple());
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {id}\n    name: Fake\n    url: {url}\n"),
         |_| None,
     )

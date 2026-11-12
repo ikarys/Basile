@@ -4,20 +4,20 @@
 //! and the case may have changed (closed, lead dismissed, evidence rejected) since the last turn.
 //! Titles, reasons and question text are never logged.
 
-use alert_sleuth_domain::investigation::{
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Json;
+use basile_domain::investigation::{
     Assessment, CaseStatus, EvidenceFact, LeadFact, LeadLine, LeadStatus, LinkFact, MAX_LEADS,
     MAX_LINKS, Origin, Stance, Strength, assess, can_transition, check_reason, check_title,
     render_lead, render_leads,
 };
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_forensics::redact;
-use alert_sleuth_store::PgConnection;
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::cases::{self, Case};
-use alert_sleuth_store::leads::{self, Lead, LeadLink};
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::Json;
+use basile_domain::policy::{Action, Scope};
+use basile_forensics::redact;
+use basile_store::PgConnection;
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::cases::{self, Case};
+use basile_store::leads::{self, Lead, LeadLink};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -288,7 +288,7 @@ async fn acting_case(
     close: bool,
 ) -> ApiResult<Uuid> {
     let case = {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&state.pool).await?;
         cases::get(&mut conn, id).await?.ok_or(ApiError::NotFound)?
     };
     let Some(team) = case.team_id.as_ref().map(|t| t.0) else {
@@ -364,7 +364,7 @@ pub(super) async fn add(
 ) -> ApiResult<Json<Value>> {
     acting_case(&state, &user, id, false).await?;
     let title = field(&body.title, check_title)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     lock_case(&mut tx, id, true).await?;
     if leads::for_case(&mut tx, id).await?.len() >= MAX_LEADS {
         return Err(ApiError::Conflict("lead_limit"));
@@ -378,7 +378,7 @@ pub(super) async fn add(
         json!({ "lead_id": lead }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(Json(json!({ "id": lead })))
 }
 
@@ -391,7 +391,7 @@ pub(super) async fn dismiss(
 ) -> ApiResult<StatusCode> {
     acting_case(&state, &user, id, false).await?;
     let reason = field(&body.reason, check_reason)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     lock_case(&mut tx, id, true).await?;
     let lead = leads::get(&mut tx, lead_id)
         .await?
@@ -409,7 +409,7 @@ pub(super) async fn dismiss(
         json!({ "lead_id": lead_id }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -421,7 +421,7 @@ async fn admit(
     evidence_id: i64,
     reason: Option<String>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     lock_case(&mut tx, id, true).await?;
     cases::get_evidence(&mut tx, evidence_id)
         .await?
@@ -449,7 +449,7 @@ async fn admit(
         json!({ "evidence_id": evidence_id }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -484,7 +484,7 @@ pub(super) async fn status(
 ) -> ApiResult<StatusCode> {
     acting_case(&state, &user, id, true).await?;
     let to = CaseStatus::parse(&body.status).ok_or(INVALID)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let case = lock_case(&mut tx, id, false).await?;
     let from = CaseStatus::parse(&case.status).unwrap_or(CaseStatus::Open);
     if !can_transition(from, to) {
@@ -523,6 +523,6 @@ pub(super) async fn status(
         json!({ "status": to.as_str(), "retained_lead": retained }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

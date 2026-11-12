@@ -40,7 +40,7 @@ so earlier turns replay byte-identical.
   "evidence.restored", `CaseStatusChanged` "case.status_changed".
 - Prompt cache: a case without leads and without rejected evidence produces the same turn message
   as today, byte for byte; earlier turns are never re-rendered.
-- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test just test && just lint && cargo fmt --all --check && just secrets && (cd crates/store && rango makemigrations --check) && (cd web && npm run typecheck && npm run build)`.
+- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test just test && just lint && cargo fmt --all --check && just secrets && (cd crates/store && rango makemigrations --check) && (cd web && npm run typecheck && npm run build)`.
 - Commit trailers: `Assisted-by: Claude Code:<model>` and
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -111,7 +111,7 @@ so earlier turns replay byte-identical.
   `render_empty_is_empty`. `policy.rs`: add `CloseCase` to `ACTIONS`; `close_case_rules`
   (author Operator true, author Viewer false, non-author Operator false, non-author TeamAdmin
   true, other team's TeamAdmin false, platform admin true).
-- [ ] **Step 2: Run** `cargo test -p alert-sleuth-domain`, expect FAIL (unresolved module).
+- [ ] **Step 2: Run** `cargo test -p basile-domain`, expect FAIL (unresolved module).
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the domain tests, expect PASS, then the gates.
 - [ ] **Step 5: Commit** `domain: investigation rules and CloseCase`.

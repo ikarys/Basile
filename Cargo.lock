@@ -22,90 +22,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "alert-sleuth-connectors"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "llm-providers-connector",
- "rmcp",
- "serde",
- "serde_json",
- "serde_norway",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "alert-sleuth-domain"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "alert-sleuth-forensics"
-version = "0.0.0"
-dependencies = [
- "regex",
- "serde_json",
-]
-
-[[package]]
-name = "alert-sleuth-server"
-version = "0.0.0"
-dependencies = [
- "alert-sleuth-connectors",
- "alert-sleuth-domain",
- "alert-sleuth-forensics",
- "alert-sleuth-store",
- "anyhow",
- "argon2",
- "axum",
- "axum-extra",
- "base64 0.22.1",
- "chrono",
- "futures-util",
- "http-body-util",
- "openidconnect",
- "reqwest 0.12.28",
- "rpassword",
- "rsa",
- "serde",
- "serde_json",
- "serde_norway",
- "serde_urlencoded",
- "sha2 0.10.9",
- "sqlx",
- "time",
- "tokio",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "alert-sleuth-store"
-version = "0.1.0"
-dependencies = [
- "alert-sleuth-domain",
- "chrono",
- "hex",
- "rand 0.9.5",
- "rango-orm",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -285,6 +201,90 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "basile-connectors"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "llm-providers-connector",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "basile-domain"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "basile-forensics"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "basile-server"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "axum-extra",
+ "base64 0.22.1",
+ "basile-connectors",
+ "basile-domain",
+ "basile-forensics",
+ "basile-store",
+ "chrono",
+ "futures-util",
+ "http-body-util",
+ "openidconnect",
+ "reqwest 0.12.28",
+ "rpassword",
+ "rsa",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "serde_urlencoded",
+ "sha2 0.10.9",
+ "sqlx",
+ "time",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "basile-store"
+version = "0.1.0"
+dependencies = [
+ "basile-domain",
+ "chrono",
+ "hex",
+ "rand 0.9.5",
+ "rango-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "bitflags"

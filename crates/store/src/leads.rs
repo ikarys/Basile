@@ -1,7 +1,7 @@
 //! Leads (hypotheses of a case) and the evidence weighed for or against them.
 //! The store does not validate; callers pass checked values.
 
-use alert_sleuth_domain::investigation::{EvidenceFact, LeadStatus, Origin, Stance, Strength};
+use basile_domain::investigation::{EvidenceFact, LeadStatus, Origin, Stance, Strength};
 use rango::prelude::*;
 use sqlx::PgConnection;
 use uuid::Uuid;

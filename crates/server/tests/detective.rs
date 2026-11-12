@@ -4,16 +4,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use alert_sleuth_connectors::llm::LlmConfig;
-use alert_sleuth_domain::investigation::{CaseStatus, LeadStatus, Stance, Strength};
-use alert_sleuth_domain::memory::Refusal;
-use alert_sleuth_domain::run::Budget;
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_server::AppState;
-use alert_sleuth_server::detective::{self, run, worker};
-use alert_sleuth_store::cases::{self, NewEvidence};
-use alert_sleuth_store::leads;
-use alert_sleuth_store::{jobs, teams, tool_policy, users};
+use basile_connectors::llm::LlmConfig;
+use basile_domain::investigation::{CaseStatus, LeadStatus, Stance, Strength};
+use basile_domain::memory::Refusal;
+use basile_domain::run::Budget;
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_server::AppState;
+use basile_server::detective::{self, run, worker};
+use basile_store::cases::{self, NewEvidence};
+use basile_store::leads;
+use basile_store::{jobs, teams, tool_policy, users};
 use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -75,7 +75,7 @@ async fn fx_inner(
             let pattern = pattern.clone();
             Box::pin(async move {
                 let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
-                let pool = alert_sleuth_store::connect(&url).await.expect("connect");
+                let pool = basile_store::connect(&url).await.expect("connect");
                 sqlx::query(
                     "UPDATE run SET cancel_requested = true \
                      WHERE status = 'running' AND toolset::text LIKE $1",
@@ -90,7 +90,7 @@ async fn fx_inner(
     }));
     let (url, mcp_calls) = start_fake_mcp_with(tools, results, hook).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n"),
         |_| None,
     )
@@ -177,7 +177,7 @@ async fn set_budget(fx: &Fx, run_id: Uuid, budget: &Budget) {
         .expect("set budget");
 }
 
-async fn get_run(fx: &Fx, run_id: Uuid) -> alert_sleuth_store::cases::Run {
+async fn get_run(fx: &Fx, run_id: Uuid) -> basile_store::cases::Run {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     cases::get_run(&mut conn, run_id)
         .await
@@ -203,7 +203,7 @@ fn of_kind<'a>(steps: &'a [(i32, String, Value)], kind: &str) -> Vec<&'a Value> 
         .collect()
 }
 
-async fn evidence(fx: &Fx, run_id: Uuid) -> Vec<alert_sleuth_store::cases::Evidence> {
+async fn evidence(fx: &Fx, run_id: Uuid) -> Vec<basile_store::cases::Evidence> {
     let case_id = get_run(fx, run_id).await.case_id.0;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     cases::evidence_for_case(&mut conn, case_id)
@@ -215,7 +215,7 @@ fn requests(fx: &Fx) -> Vec<Value> {
     fx.llm.lock().expect("requests lock").clone()
 }
 
-fn unsupported(run: &alert_sleuth_store::cases::Run) -> Value {
+fn unsupported(run: &basile_store::cases::Run) -> Value {
     run.unsupported_citations.as_ref().expect("set").0.clone()
 }
 
@@ -630,15 +630,13 @@ async fn final_call_model_error_fails_the_run() {
         },
     )
     .await;
-    fx.state.llm = Some(Arc::new(alert_sleuth_connectors::llm::Llm::new(
-        LlmConfig {
-            base_url: "http://127.0.0.1:9/v1".into(),
-            api_key: None,
-            model: "fake-model".into(),
-            max_tokens: 1000,
-            timeout: std::time::Duration::from_secs(5),
-        },
-    )));
+    fx.state.llm = Some(Arc::new(basile_connectors::llm::Llm::new(LlmConfig {
+        base_url: "http://127.0.0.1:9/v1".into(),
+        api_key: None,
+        model: "fake-model".into(),
+        max_tokens: 1000,
+        timeout: std::time::Duration::from_secs(5),
+    })));
 
     run::execute(&fx.state, run_id).await.expect("execute");
 
@@ -768,7 +766,7 @@ async fn failing_source_is_a_step() {
     .await;
     let run_id = open(&fx).await;
     fx.state.mcp = Arc::new(
-        alert_sleuth_connectors::mcp::from_yaml(
+        basile_connectors::mcp::from_yaml(
             &format!(
                 "servers:\n  - id: {}\n    name: Down\n    url: http://127.0.0.1:9/mcp\n",
                 fx.source
@@ -1071,14 +1069,14 @@ async fn cached_tokens_do_not_count_against_the_budget() {
     let run_id = open(&fx).await;
     run::execute(&fx.state, run_id).await.expect("execute");
 
-    let used: alert_sleuth_domain::run::Used =
+    let used: basile_domain::run::Used =
         serde_json::from_value(get_run(&fx, run_id).await.used.0).expect("used");
     assert_eq!(used.tokens, 110);
 }
 
 async fn alias(fx: &Fx, entity: &str, source: &str, selector: &str) {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    alert_sleuth_store::map::store_alias(
+    basile_store::map::store_alias(
         &mut conn,
         entity,
         "service",
@@ -1094,11 +1092,11 @@ async fn alias(fx: &Fx, entity: &str, source: &str, selector: &str) {
 
 /// POST `body` to `path` as an operator of the fixture's team; returns the JSON answer.
 async fn post_as_operator(fx: &Fx, path: &str, body: Value) -> Value {
-    let access = alert_sleuth_domain::Access {
+    let access = basile_domain::Access {
         platform_admin: false,
-        memberships: vec![alert_sleuth_domain::Membership {
+        memberships: vec![basile_domain::Membership {
             team_id: fx.team,
-            role: alert_sleuth_domain::TeamRole::Operator,
+            role: basile_domain::TeamRole::Operator,
         }],
     };
     let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
@@ -1490,7 +1488,7 @@ async fn remember_stores_a_secret_redacted() {
 /// Seed an alias of `source` under a chosen id.
 async fn alias_with_id(fx: &Fx, id: i64, source: &str, selector: &str, status: &str) {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    let stored = alert_sleuth_store::map::store_alias(
+    let stored = basile_store::map::store_alias(
         &mut conn,
         &format!("e-{}", Uuid::new_v4().simple()),
         "app",
@@ -1923,7 +1921,7 @@ async fn case_evidence(fx: &Fx, case_id: Uuid, run_id: Uuid, admitted: bool) -> 
 }
 
 async fn lead_with(fx: &Fx, case_id: Uuid, title: &str, status: LeadStatus) -> i64 {
-    use alert_sleuth_domain::investigation::Origin;
+    use basile_domain::investigation::Origin;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     let id = leads::create(&mut conn, case_id, title, Origin::Human, Some(fx.user))
         .await
@@ -2205,11 +2203,11 @@ async fn follow_up_on_closed_case_is_409() {
         .await
         .expect("close");
     drop(conn);
-    let access = alert_sleuth_domain::Access {
+    let access = basile_domain::Access {
         platform_admin: false,
-        memberships: vec![alert_sleuth_domain::Membership {
+        memberships: vec![basile_domain::Membership {
             team_id: fx.team,
-            role: alert_sleuth_domain::TeamRole::Operator,
+            role: basile_domain::TeamRole::Operator,
         }],
     };
     let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;

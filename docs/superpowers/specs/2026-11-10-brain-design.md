@@ -5,7 +5,7 @@ Date: 2026-11-10. Status: draft, awaiting maintainer review. Supersedes nothing;
 
 ## 1. Purpose
 
-alert-sleuth's value is the agent that searches messy, incomplete sources through MCP, extracts
+basile's value is the agent that searches messy, incomplete sources through MCP, extracts
 what matters, and tells an engineer what probably happened, with evidence. P0 delivered the
 platform (OIDC, roles, audit, LLM and MCP connectors, portal). P1 delivers that agent.
 
@@ -40,7 +40,7 @@ Out of scope, by decision:
 - A workflow engine, DAGs, or inbound orchestration API and service accounts.
 - Alert-driven triggers (they will reuse the scheduled-run path later).
 - Outbound notifications (Slack, e-mail): results land in the app.
-- An alert-sleuth MCP server exposing case tools (after P1).
+- An basile MCP server exposing case tools (after P1).
 - Embeddings and vector search (deterministic fingerprints first).
 - Self-modifying prompts.
 
@@ -70,7 +70,7 @@ Our own loop, built on `llm-providers-connector` (tool calls, streaming) and `rm
 a Python sidecar: the loop is small, and owning it is what lets us enforce the tool allowlist,
 chain of custody and budgets in code.
 
-A piece becomes its own crate when it has a real boundary: no dependency on alert-sleuth's types,
+A piece becomes its own crate when it has a real boundary: no dependency on basile's types,
 its own tests, and a use outside this repository. Two pieces qualify in P1.
 
 | Crate | P1 additions |
@@ -315,7 +315,7 @@ for a company without an IdP.
 
 - OIDC is unchanged from P0.
 - Local accounts are created in the app by a platform admin. The first platform admin is created
-  with a CLI command (`alert-sleuth create-admin`) that reads the password from the terminal,
+  with a CLI command (`basile create-admin`) that reads the password from the terminal,
   never from an argument, environment variable or file.
 - Passwords are hashed with argon2id. Minimum length 12; no composition rules.
 - A new account gets a one-time link to set its password; nobody types another person's password.
@@ -518,7 +518,7 @@ Each gets its own plan and its own commits.
 - `domain` and `forensics`: unit tests for every pure function (policy table, effective toolset,
   confidence, citations, lab algorithms on fixed data, redaction, fingerprints, budgets, cache keys
   and TTLs, prompt-prefix stability), including CJK input.
-- `store`: tests against the shared test database (`alert_sleuth_test`).
+- `store`: tests against the shared test database (`basile_test`).
 - `server`: HTTP tests as in P0, with an LLM stub returning scripted tool calls and an MCP stub,
   so the loop, the toolset recheck, pausing, resuming after a lost lease and budget exhaustion are
   tested without a real model.
