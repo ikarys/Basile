@@ -104,10 +104,11 @@ pub async fn set_status(
         .map_err(db)
 }
 
-/// Admission and source of every evidence row of a case, without the raw output.
+/// Admission, source and unverified-map flag of every evidence row of a case, without the raw
+/// output.
 pub async fn evidence_facts(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<EvidenceFact>> {
-    let rows = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT id, admission, source FROM evidence WHERE case_id = $1 ORDER BY id",
+    let rows = sqlx::query_as::<_, (i64, String, String, bool)>(
+        "SELECT id, admission, source, via_unverified FROM evidence WHERE case_id = $1 ORDER BY id",
     )
     .bind(case_id)
     .fetch_all(&mut *conn)
@@ -115,11 +116,11 @@ pub async fn evidence_facts(conn: &mut PgConnection, case_id: Uuid) -> Result<Ve
     .map_err(db)?;
     Ok(rows
         .into_iter()
-        .map(|(id, admission, source)| EvidenceFact {
+        .map(|(id, admission, source, via_unverified)| EvidenceFact {
             id,
             admitted: admission == "admitted",
             source,
-            via_unverified: false,
+            via_unverified,
         })
         .collect())
 }
