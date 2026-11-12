@@ -96,7 +96,7 @@ fn gather<'a>(
     ids: &mut BTreeSet<Id>,
     children: &mut Vec<&'a Value>,
 ) {
-    if depth > MAX_DEPTH || ids.len() >= MAX_IDS_PER_UNIT {
+    if depth > MAX_DEPTH {
         return;
     }
     match v {
@@ -117,7 +117,8 @@ fn gather<'a>(
             .iter()
             .for_each(|c| gather(c, path, depth + 1, ids, children)),
         Value::String(s) if !s.is_empty() => {
-            if let Some(role) = role_of(path) {
+            // The cap bounds the record's own identifiers only: children are still found.
+            if let (Some(role), true) = (role_of(path), ids.len() < MAX_IDS_PER_UNIT) {
                 ids.insert((role, cap(&redact(s), VALUE_MAX_CHARS).0));
             }
         }
@@ -136,15 +137,17 @@ fn walk(v: &Value, depth: usize, inherited: &BTreeSet<Id>, units: &mut Vec<BTree
             .iter()
             .for_each(|c| walk(c, depth + 1, inherited, units)),
         Value::Object(_) => {
-            let mut ids = inherited.clone();
+            let mut own = BTreeSet::new();
             let mut children = Vec::new();
-            gather(v, "", depth, &mut ids, &mut children);
+            gather(v, "", depth, &mut own, &mut children);
+            own.extend(inherited.iter().cloned());
             if children.is_empty() {
-                units.push(ids);
+                units.push(own);
             } else {
+                let down: BTreeSet<Id> = own.into_iter().take(MAX_IDS_PER_UNIT).collect();
                 children
                     .into_iter()
-                    .for_each(|c| walk(c, depth + 1, &ids, units));
+                    .for_each(|c| walk(c, depth + 1, &down, units));
             }
         }
         _ => {}
@@ -282,7 +285,26 @@ mod tests {
     #[test]
     fn enclosing_identifiers_are_inherited_by_records() {
         let raw = r#"{"cluster":"c","items":[{"app":"a"},{"app":"b"}]}"#;
-        assert_eq!(cooccur(raw).len(), 2);
+        assert_eq!(
+            cooccur(raw),
+            vec![
+                pair((Role::Cluster, "c"), (Role::App, "a"), 1),
+                pair((Role::Cluster, "c"), (Role::App, "b"), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_parent_does_not_hide_child_records() {
+        let apps: Vec<String> = (0..20).map(|i| format!("a{i:02}")).collect();
+        let raw = format!(
+            r#"{{"app":{apps:?},"items":[
+                {{"cluster":"k1","namespace":"n1"}},{{"cluster":"k2","namespace":"n2"}}]}}"#
+        );
+        let pairs = cooccur(&raw);
+        assert!(pairs.contains(&pair((Role::Cluster, "k1"), (Role::Namespace, "n1"), 1)));
+        assert!(pairs.contains(&pair((Role::Cluster, "k2"), (Role::Namespace, "n2"), 1)));
+        assert!(pairs.iter().all(|p| p.count == 1));
     }
 
     #[test]
