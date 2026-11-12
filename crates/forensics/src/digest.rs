@@ -151,7 +151,7 @@ fn parse(raw: &str) -> Option<Parsed> {
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Value>(line) {
             Ok(v @ Value::Object(_)) => items.push(v),
-            _ => return None,
+            _ => return crate::embedded_json(raw).map(Parsed::One),
         }
     }
     (!items.is_empty()).then_some(Parsed::Lines(items))
