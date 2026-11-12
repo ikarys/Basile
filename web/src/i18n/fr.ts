@@ -292,7 +292,7 @@ export const fr: Messages = {
       discovery_max_tool_calls: { label: "Appels d'outils par découverte", help: "Nombre maximal d'appels d'outils par exécution de découverte." },
       source_cache_closed_seconds: { label: "Durée du cache, fenêtre close", help: "Durée de réutilisation, en secondes, d'un résultat d'outil pour une fenêtre de temps terminée." },
       source_cache_open_seconds: { label: "Durée du cache, fenêtre ouverte", help: "Durée de réutilisation, en secondes, d'un résultat d'outil pour une fenêtre qui va jusqu'à maintenant." },
-      source_cache_listing_seconds: { label: "Durée du cache, listes", help: "Durée de réutilisation, en secondes, du résultat d'un outil de liste sans plage de temps." },
+      source_cache_listing_seconds: { label: "Durée du cache, listes", help: "Durée de réutilisation, en secondes, du résultat d'un outil de liste sans plage de temps. Une liste peut montrer un état courant, d'où une valeur par défaut courte." },
     },
   },
   map: {

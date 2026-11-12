@@ -69,7 +69,7 @@ pub async fn purge(conn: &mut PgConnection) -> Result<u64> {
         .map_err(db)
 }
 
-/// Entries of one source, expired or not.
+/// Entries of one source, expired or not. For tests and diagnostics.
 pub async fn count_for_source(conn: &mut PgConnection, source: &str) -> Result<i64> {
     sqlx::query_scalar("SELECT count(*) FROM source_cache WHERE source = $1")
         .bind(source)

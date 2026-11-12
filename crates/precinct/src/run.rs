@@ -596,8 +596,7 @@ impl Ctx<'_> {
     }
 
     /// Answer from the cache when it holds the key; false on a miss, without a key (not a read
-    /// tool) or when the cache fails.
-    /// No source call is made, so no tool-call budget is used and no map counters are touched.
+    /// tool) or when the cache fails. No source call is made, so no tool-call budget is used and no map counters are touched.
     async fn serve_cached(
         &mut self,
         call: &Call,

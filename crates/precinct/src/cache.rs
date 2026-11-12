@@ -5,8 +5,8 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Instants are floored to this many seconds so that "the last 15 minutes" asked a few seconds
-/// apart shares one entry.
+/// Relative instants are floored to this many seconds so that "the last 15 minutes" asked a few
+/// seconds apart shares one entry. Absolute instants are keyed exactly.
 const BUCKET: i64 = 60;
 /// A window ending less than this long ago may still receive data, so it is not closed.
 const SETTLE: i64 = 300;
@@ -25,8 +25,9 @@ pub enum Window {
 }
 
 /// The cache key of a call (lowercase hex SHA-256 of the canonical call) and its window class.
-/// Argument order does not matter; time arguments are resolved against `now` and bucketed, so an
-/// argument that cannot be parsed stays raw in the key and makes the call `Open`.
+/// Argument order does not matter; time arguments are resolved against `now` (relative ones are
+/// bucketed, absolute ones kept exact), so an argument that cannot be parsed stays raw in the key
+/// and makes the call `Open`.
 pub fn key(source: &str, tool: &str, args: &Value, now: DateTime<Utc>) -> (String, Window) {
     let mut norm = args.clone();
     let mut any_time = false;
@@ -42,7 +43,7 @@ pub fn key(source: &str, tool: &str, args: &Value, now: DateTime<Utc>) -> (Strin
             any_time = true;
             match parse_time(v, now) {
                 Some((t, absolute)) => {
-                    let t = floor(t);
+                    let t = if absolute { t } else { floor(t) };
                     all_absolute &= absolute;
                     latest = latest.max(Some(t));
                     if END_ARGS.contains(&lk.as_str()) {
@@ -112,9 +113,10 @@ fn parse_time(v: &Value, now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
     }
 }
 
-/// Unix seconds below 10^11 (year 5138), milliseconds above.
+/// Unix seconds below 10^11 (year 5138), milliseconds above. Numbers before 2001 are not times:
+/// `from`/`to` are also pagination names, so `0` or `10` must stay raw in the key.
 fn epoch(n: i64) -> Option<DateTime<Utc>> {
-    if n < 0 {
+    if n < 1_000_000_000 {
         None
     } else if n < 100_000_000_000 {
         DateTime::from_timestamp(n, 0)
@@ -234,6 +236,22 @@ mod tests {
             k("t", json!({"end":1_700_000_000})).0,
             k("t", json!({"end":"1700000000000"})).0
         );
+    }
+
+    #[test]
+    fn small_numbers_are_not_times() {
+        // `from` is also a pagination offset: 0 and 10 must not collapse to one instant.
+        let (a, wa) = k("t", json!({"from":0}));
+        let (b, wb) = k("t", json!({"from":10}));
+        assert_ne!(a, b);
+        assert_eq!((wa, wb), (Window::Open, Window::Open));
+    }
+
+    #[test]
+    fn absolute_instants_are_not_bucketed() {
+        let a = json!({"start":"2026-11-12T08:00:05Z","end":"2026-11-12T09:00:05Z"});
+        let b = json!({"start":"2026-11-12T08:00:05Z","end":"2026-11-12T09:00:35Z"});
+        assert_ne!(k("t", a).0, k("t", b).0);
     }
 
     #[test]
