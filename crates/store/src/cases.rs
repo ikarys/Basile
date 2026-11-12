@@ -58,6 +58,8 @@ pub struct NewEvidence {
     pub truncated: bool,
     pub compact: String,
     pub admission: String,
+    /// See `Evidence::via_unverified`.
+    pub via_unverified: bool,
 }
 
 /// Open a case and queue its run in one transaction. Step 0 is the `question` step.
@@ -459,8 +461,8 @@ pub async fn request_cancel(conn: &mut PgConnection, run_id: Uuid) -> Result<boo
 pub async fn add_evidence(conn: &mut PgConnection, e: NewEvidence) -> Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "INSERT INTO evidence (case_id, run_id, source, tool, arguments, collected_at, collector, \
-         raw, raw_sha256, raw_chars, truncated, compact, admission) \
-         VALUES ($1, $2, $3, $4, $5, now(), 'agent', $6, $7, $8, $9, $10, $11) RETURNING id",
+         raw, raw_sha256, raw_chars, truncated, compact, admission, via_unverified) \
+         VALUES ($1, $2, $3, $4, $5, now(), 'agent', $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind(e.case_id)
     .bind(e.run_id)
@@ -473,6 +475,7 @@ pub async fn add_evidence(conn: &mut PgConnection, e: NewEvidence) -> Result<i64
     .bind(e.truncated)
     .bind(scrub(&e.compact))
     .bind(e.admission)
+    .bind(e.via_unverified)
     .fetch_one(&mut *conn)
     .await
     .map_err(db)
@@ -503,6 +506,20 @@ pub async fn get_evidence(conn: &mut PgConnection, id: i64) -> Result<Option<Evi
 pub async fn admitted_ids(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<i64>> {
     sqlx::query_scalar::<_, i64>(
         "SELECT id FROM evidence WHERE case_id = $1 AND admission = 'admitted' ORDER BY id",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Distinct sources whose tool calls failed in any run of the case, so a confidence estimate
+/// can say a source was down instead of silent.
+pub async fn failed_sources(conn: &mut PgConnection, case_id: Uuid) -> Result<Vec<String>> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT s.payload->>'source' FROM run_step s JOIN run r ON r.id = s.run_id \
+         WHERE r.case_id = $1 AND s.kind = 'tool_error' AND s.payload->>'source' IS NOT NULL \
+         ORDER BY 1",
     )
     .bind(case_id)
     .fetch_all(&mut *conn)

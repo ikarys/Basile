@@ -317,6 +317,7 @@ async fn discovery_stops_proposing_past_the_per_run_cap() {
             truncated: false,
             compact: "rows".into(),
             admission: "admitted".into(),
+            via_unverified: false,
         },
     )
     .await

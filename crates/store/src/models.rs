@@ -231,6 +231,9 @@ pub struct Evidence {
     pub admission_reason: Option<FieldVarchar<1, 500>>,
     #[field(on_delete = "set_null")]
     pub admission_by: Option<ForeignKey<AppUser>>,
+    /// The call's arguments used a selector from an unverified map entry.
+    #[field(default = "false")]
+    pub via_unverified: FieldBool,
 }
 
 /// A hypothesis of a case.
@@ -292,6 +295,30 @@ pub struct EntityAlias {
     #[field(default = "0")]
     pub misses_in_a_row: FieldBigInt,
     pub last_used_at: Option<FieldDateTime>,
+    pub created_at: FieldDateTime,
+    pub updated_at: FieldDateTime,
+}
+
+/// A learned link between two entities. The entity ids and `evidence_id` are BIGINT foreign keys
+/// that rango's `ForeignKey` (UUID only) cannot express, and (from_entity_id, kind,
+/// to_entity_id) is unique; the migration carries all of that, plus the evidence rule.
+#[derive(Model, Clone, Debug)]
+#[model(table = "entity_relation")]
+pub struct EntityRelation {
+    pub id: FieldAutoBigInt,
+    pub from_entity_id: FieldBigInt,
+    pub kind: FieldVarchar<1, 16>,
+    pub to_entity_id: FieldBigInt,
+    pub signal: FieldVarchar<1, 16>,
+    #[field(default = "1")]
+    pub support: FieldBigInt,
+    pub evidence_id: Option<FieldBigInt>,
+    pub origin: FieldVarchar<1, 16>,
+    #[field(default = "'proposed'")]
+    pub status: FieldVarchar<1, 16>,
+    #[field(default = "0")]
+    pub misses_in_a_row: FieldBigInt,
+    pub last_seen_at: FieldDateTime,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
 }

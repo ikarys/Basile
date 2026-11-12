@@ -451,6 +451,7 @@ async fn foreign_evidence() -> i64 {
             truncated: false,
             compact: "r".into(),
             admission: "admitted".into(),
+            via_unverified: false,
         },
     )
     .await
@@ -1486,6 +1487,7 @@ async fn evidence_with_id(fx: &Fx, run_id: Uuid, id: i64, source: &str, argument
             truncated: false,
             compact: "rows".into(),
             admission: "admitted".into(),
+            via_unverified: false,
         },
     )
     .await
@@ -2110,6 +2112,7 @@ async fn case_evidence(fx: &Fx, case_id: Uuid, run_id: Uuid, admitted: bool) -> 
             truncated: false,
             compact: "rows".into(),
             admission: "admitted".into(),
+            via_unverified: false,
         },
     )
     .await

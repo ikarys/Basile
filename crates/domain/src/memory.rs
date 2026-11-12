@@ -23,6 +23,10 @@ pub enum EntityKind {
     Team,
     Host,
     Database,
+    Cluster,
+    Job,
+    Index,
+    AlertRule,
     Other,
 }
 
@@ -36,6 +40,10 @@ impl EntityKind {
             Self::Team => "team",
             Self::Host => "host",
             Self::Database => "database",
+            Self::Cluster => "cluster",
+            Self::Job => "job",
+            Self::Index => "index",
+            Self::AlertRule => "alert_rule",
             Self::Other => "other",
         }
     }
@@ -49,7 +57,72 @@ impl EntityKind {
             "team" => Some(Self::Team),
             "host" => Some(Self::Host),
             "database" => Some(Self::Database),
+            "cluster" => Some(Self::Cluster),
+            "job" => Some(Self::Job),
+            "index" => Some(Self::Index),
+            "alert_rule" => Some(Self::AlertRule),
             "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// How two entities are linked, read as "from <kind> to".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationKind {
+    RunsIn,
+    NamedBy,
+    ShipsTo,
+    Targets,
+}
+
+impl RelationKind {
+    /// Stable string form used in storage and JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RunsIn => "runs_in",
+            Self::NamedBy => "named_by",
+            Self::ShipsTo => "ships_to",
+            Self::Targets => "targets",
+        }
+    }
+
+    /// Parse a kind from its stable string form.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "runs_in" => Some(Self::RunsIn),
+            "named_by" => Some(Self::NamedBy),
+            "ships_to" => Some(Self::ShipsTo),
+            "targets" => Some(Self::Targets),
+            _ => None,
+        }
+    }
+}
+
+/// What backs a relation: identifiers seen together in tool output, a similar name, or a human.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Content,
+    Name,
+    Human,
+}
+
+impl Signal {
+    /// Stable string form used in storage and JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::Name => "name",
+            Self::Human => "human",
+        }
+    }
+
+    /// Parse a signal from its stable string form.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "content" => Some(Self::Content),
+            "name" => Some(Self::Name),
+            "human" => Some(Self::Human),
             _ => None,
         }
     }
@@ -335,7 +408,7 @@ mod tests {
             ok("a", "service", "loki", &"a".repeat(513)),
             Err(Refusal::SelectorLength)
         );
-        assert_eq!(ok("a", "cluster", "loki", "xyz"), Err(Refusal::UnknownKind));
+        assert_eq!(ok("a", "galaxy", "loki", "xyz"), Err(Refusal::UnknownKind));
         assert_eq!(
             ok("a", "service", "tempo", "xyz"),
             Err(Refusal::UnknownSource)

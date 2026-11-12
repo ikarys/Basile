@@ -7,6 +7,7 @@ pub mod leads;
 pub mod local_accounts;
 pub mod map;
 pub mod models;
+pub mod relations;
 pub mod sessions;
 pub mod settings;
 pub mod source_cache;

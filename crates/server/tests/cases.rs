@@ -101,6 +101,7 @@ async fn seed(state: &AppState, team: Uuid, owner: &Session) -> (Uuid, Uuid, i64
             truncated: false,
             compact: "log line".into(),
             admission: "admitted".into(),
+            via_unverified: false,
         },
     )
     .await
