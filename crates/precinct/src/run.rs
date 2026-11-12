@@ -419,7 +419,8 @@ impl Ctx<'_> {
         Ok(citations::invalid(&citations::parse(text), &admitted))
     }
 
-    /// Out of budget: one last model call without tools for a partial answer.
+    /// Out of budget: one last model call for a partial answer. It keeps the tool definitions so the
+    /// request prefix stays byte-identical for the prompt cache; any tool call in the reply is ignored.
     async fn wrap_up(&mut self, steps: &[(String, Value)]) -> anyhow::Result<()> {
         let noticed = steps
             .last()
@@ -432,7 +433,10 @@ impl Ctx<'_> {
         let answer = match self.p.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
-                match llm.chat(self.system, messages, json!([])).await {
+                match llm
+                    .chat(self.system, messages, prompt::tools_json(&self.toolset))
+                    .await
+                {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
                         Some(completion.content)
