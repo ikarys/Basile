@@ -33,7 +33,7 @@ Success:
 | Mission | one execution of a component on a case or on the platform, equal to one run row, with its own context, budget, and mandate |
 | Mandate | the capability object precinct builds for one mission; the only handle a component gets |
 | Learned entry | knowledge a component learned (map alias, casebook entry, correlation link): usable at once, flagged as not checked by a human until confirmed, dropped after repeated misses |
-| Proposal | a change outside learned knowledge, pending human approval: label/annotation suggestion, Superintendent proposal |
+| Proposal | a change outside learned knowledge, pending human approval: label/annotation suggestion, alert-rule suggestion, Superintendent proposal |
 
 ## 3. Crates and dependency rule
 
@@ -84,9 +84,9 @@ Budget: tool calls (source calls only), tokens, wall time. No step limit.
 | component | allowed writes |
 |---|---|
 | Investigator | evidence, leads, conclusion, mission request for Limier, question to human |
-| Analyst | evidence, hypotheses, conclusion, follow-up Investigator request |
+| Analyst | evidence, hypotheses, conclusion, follow-up Investigator request, proposals (alert-rule suggestion) |
 | Limier | evidence, proposals, question to human |
-| Discovery | proposals |
+| Discovery | learned entries (entity, alias, relation), proposals (label/annotation suggestion) |
 | Superintendent | proposals |
 
 ## 5. Case and archives
@@ -203,9 +203,9 @@ Tests:
 | component | trigger | reads | writes | model output |
 |---|---|---|---|---|
 | Investigator | Ask desk question or follow-up on a case | case, evidence, leads, environment map, confirmed casebook | evidence, leads (add/update/link/admit), conclusion, mission request for Limier, question to human | conclusion with citations |
-| Analyst | alert webhook (Alertmanager-compatible) or schedule | alerts, collector reads, environment map, confirmed casebook, archived cases of the team via `memory_search` | evidence, hypotheses, conclusion, follow-up Investigator request | report with citations |
+| Analyst | alert webhook (Alertmanager-compatible) or schedule | alerts, collector reads, environment map, confirmed casebook, archived cases of the team via `memory_search` | evidence, hypotheses, conclusion, follow-up Investigator request, proposals (alert-rule suggestion) | report with citations |
 | Limier | mission requested by Investigator when loop finds nothing or lacks data, or by a human | case evidence, widened source reads, environment map, casebook (all statuses) | evidence, learned entries (correlation link, casebook alias), proposals (label/annotation suggestion), question to human | typed result: evidence ids + proposed links with confidence |
-| Discovery | admin action or schedule | source read tools | proposals (environment map update) | map summary |
+| Discovery | admin action or schedule | source read tools, sampled source content, environment map | learned entries (entity, alias, relation), proposals (label/annotation suggestion) | map summary |
 | Superintendent | schedule | platform statistics, read-only, aggregates only at platform level | proposals | proposals with justification |
 
 Each component crate owns its system prompt, role-specific internal tools, declaration, and typed output.
@@ -292,7 +292,7 @@ platform changes.
 | field | meaning |
 |---|---|
 | id | proposal identifier |
-| kind | `label_suggestion`, `superintendent` |
+| kind | `label_suggestion`, `rule_suggestion`, `superintendent` |
 | team | team scope |
 | case_id | nullable case reference |
 | run_id | producing run |
@@ -302,7 +302,9 @@ platform changes.
 | decided_by | approver identity |
 | decided_at | decision timestamp |
 
-- Approving applies the change through the normal audited path.
+- Approving a `superintendent` proposal applies the platform change through the normal audited path.
+- Approving a `label_suggestion` or `rule_suggestion` records the decision only: infrastructure credentials are read-only,
+  so a human applies the label, tag or alert-rule change outside Basile.
 - Rejecting is remembered so the same proposal is not made again.
 - Fingerprint per kind.
 - Team admin decides team-scoped proposals.
@@ -323,12 +325,16 @@ Each step ships alone and tests stay green.
    `server` keeps HTTP (`detective/api.rs`) and wiring.
    Dependency check joins `just lint`.
 2. Caches in the gateways: prompt assembly order and prefix test, source-data cache.
-3. Mandate refusals: record-kind scoping and per-component tool kits, with tests.
-4. Archived status and Archives search, proposal table, approval API, and UI.
-5. Analysis desk and analyst crate (pipeline from `skills/`).
-6. Limier crate and `request_limier`; separate spec for prompts and search strategy.
-7. Tool gateway additions: `jq` parameter on `evidence_search`, run in an isolated worker process.
-8. Superintendent crate.
+3. Relations in Discovery: entities and relations built from sampled source content, fuzzy name
+   matching as a secondary signal, written as learned entries; separate spec.
+4. Mandate refusals: record-kind scoping and per-component tool kits, with tests.
+5. Archived status and Archives search, proposal table, approval API, and UI; Discovery label and
+   tag suggestions.
+6. Analysis desk and analyst crate (pipeline from `skills/`), including recurring-alert analysis
+   and alert-rule fix suggestions.
+7. Limier crate and `request_limier`; separate spec for prompts and search strategy.
+8. Tool gateway additions: `jq` parameter on `evidence_search`, run in an isolated worker process.
+9. Superintendent crate.
 
 ## 13. Testing
 
