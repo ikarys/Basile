@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # Use a minimal runtime to reduce attack surface.
 FROM gcr.io/distroless/cc-debian12:nonroot
-LABEL org.opencontainers.image.source="https://github.com/ikarys/alert-sleuth" \
+LABEL org.opencontainers.image.source="https://github.com/ikarys/Basile" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 WORKDIR /app
 COPY --from=build /app/basile /app/basile
