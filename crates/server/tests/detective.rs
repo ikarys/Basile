@@ -503,35 +503,6 @@ async fn cancel_between_steps() {
 }
 
 #[tokio::test]
-async fn steps_count_model_turns_not_log_rows() {
-    let fx = fx("p99 is 4.2 s", |src| {
-        let search = format!("{src}__search");
-        vec![
-            calls(vec![
-                call("c1", &search, json!({ "q": "a" })),
-                call("c2", &search, json!({ "q": "b" })),
-                call("c3", &search, json!({ "q": "c" })),
-            ]),
-            say("p99 is 4.2 s"),
-        ]
-    })
-    .await;
-    let run_id = open(&fx).await;
-    let budget = Budget {
-        max_steps: 2,
-        ..Budget::DEFAULT
-    };
-    set_budget(&fx, run_id, &budget).await;
-
-    run::execute(&fx.state, run_id).await.expect("execute");
-
-    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 3);
-    let all = steps(&fx, run_id).await;
-    assert!(of_kind(&all, "rejected").is_empty());
-    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
-}
-
-#[tokio::test]
 async fn wall_time_budget_is_enforced_inside_a_batch() {
     let fx = fx_inner(
         "p99 is 4.2 s",
@@ -654,7 +625,7 @@ async fn final_call_model_error_fails_the_run() {
         &fx,
         run_id,
         &Budget {
-            max_steps: 0,
+            max_tool_calls: 0,
             ..Budget::DEFAULT
         },
     )
@@ -702,7 +673,7 @@ async fn budget_notice_is_not_confused_with_a_citation_notice() {
         &fx,
         run_id,
         &Budget {
-            max_steps: 0,
+            max_tool_calls: 0,
             ..Budget::DEFAULT
         },
     )
@@ -1815,9 +1786,9 @@ async fn evidence_search_refuses_another_cases_evidence() {
 }
 
 #[tokio::test]
-async fn evidence_search_counts_against_the_budget() {
-    // The search is refused (no evidence 1 here) yet still spends the only call, so the MCP call
-    // after it must hit the budget.
+async fn evidence_search_is_not_a_tool_call() {
+    // The search reads only what the run holds, so with one call allowed the MCP call after it
+    // still runs.
     let fx = fx("rows", |src| {
         vec![
             calls(vec![
@@ -1843,10 +1814,8 @@ async fn evidence_search_counts_against_the_budget() {
 
     let all = steps(&fx, run_id).await;
     assert_eq!(memory_texts(&all).len(), 1);
-    let rejected = of_kind(&all, "rejected");
-    assert_eq!(rejected.len(), 1);
-    assert_eq!(rejected[0]["call_id"], "c1");
-    assert_eq!(rejected[0]["reason"], "budget reached");
+    assert!(of_kind(&all, "rejected").is_empty());
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -21,11 +21,10 @@ const fn d(key: &'static str, default: i64, min: i64, max: i64) -> SettingDef {
 }
 
 /// Every setting an admin may change.
-pub const DEFS: [SettingDef; 8] = [
+pub const DEFS: [SettingDef; 7] = [
     d("digest_max_chars", 1500, 500, 4000),
     d("search_page_lines", 30, 10, 100),
     d("search_max_chars", 3000, 1000, 6000),
-    d("run_max_steps", 30, 5, 100),
     d("run_max_tool_calls", 40, 1, 100),
     d("run_max_tokens", 200_000, 20_000, 2_000_000),
     d("run_max_seconds", 600, 60, 3600),
@@ -49,7 +48,6 @@ pub struct Settings {
     pub digest_max_chars: usize,
     pub search_page_lines: usize,
     pub search_max_chars: usize,
-    pub run_max_steps: u32,
     pub run_max_tool_calls: u32,
     pub run_max_tokens: u64,
     pub run_max_seconds: u64,
@@ -78,7 +76,6 @@ impl Settings {
             digest_max_chars: get("digest_max_chars") as usize,
             search_page_lines: get("search_page_lines") as usize,
             search_max_chars: get("search_max_chars") as usize,
-            run_max_steps: get("run_max_steps") as u32,
             run_max_tool_calls: get("run_max_tool_calls") as u32,
             run_max_tokens: get("run_max_tokens") as u64,
             run_max_seconds: get("run_max_seconds") as u64,
@@ -89,7 +86,6 @@ impl Settings {
     /// Limits for an ask run.
     pub const fn budget(&self) -> Budget {
         Budget {
-            max_steps: self.run_max_steps,
             max_tool_calls: self.run_max_tool_calls,
             max_tokens: self.run_max_tokens,
             max_seconds: self.run_max_seconds,
@@ -128,12 +124,12 @@ mod tests {
     #[test]
     fn from_rows_falls_back_on_bad_values() {
         let rows = vec![
-            ("run_max_steps".to_owned(), 1000),
+            ("run_max_tool_calls".to_owned(), 1000),
             ("nope".to_owned(), 5),
             ("run_max_seconds".to_owned(), 90),
         ];
         let s = Settings::from_rows(&rows);
-        assert_eq!(s.run_max_steps, 30);
+        assert_eq!(s.run_max_tool_calls, 40);
         assert_eq!(s.run_max_seconds, 90);
     }
 }

@@ -385,7 +385,6 @@ export interface CaseSummary {
 }
 
 export interface Dimensions {
-  steps: number;
   tool_calls: number;
   tokens: number;
   seconds: number;
@@ -397,7 +396,7 @@ export interface RunView {
   created_at: string;
   steps: StepView[];
   used: Dimensions;
-  budget: { max_steps: number; max_tool_calls: number; max_tokens: number; max_seconds: number };
+  budget: { max_tool_calls: number; max_tokens: number; max_seconds: number };
   conclusion: string | null;
   unsupported_citations: number[] | null;
 }

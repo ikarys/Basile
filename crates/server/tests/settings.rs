@@ -131,7 +131,7 @@ async fn admin_lists_settings_with_bounds() {
     let state = state(vec![]).await;
     let admin = admin(&state).await;
     let all = get_all(&state, &admin).await;
-    assert_eq!(all.len(), 8);
+    assert_eq!(all.len(), 7);
     let keys: Vec<&str> = all.iter().map(|s| s["key"].as_str().unwrap()).collect();
     assert_eq!(keys, DEFS.map(|d| d.key));
     assert_eq!(

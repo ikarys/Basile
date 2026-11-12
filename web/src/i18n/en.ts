@@ -279,7 +279,6 @@ export const en = {
       digest_max_chars: { label: "Tool-result summary size", help: "Maximum characters of a tool-result summary sent to the model." },
       search_page_lines: { label: "Evidence search page length", help: "Maximum matching lines returned per page when the agent searches raw evidence." },
       search_max_chars: { label: "Evidence search page size", help: "Maximum characters returned per page when the agent searches raw evidence." },
-      run_max_steps: { label: "Steps per run", help: "Maximum model turns in one investigation run." },
       run_max_tool_calls: { label: "Tool calls per run", help: "Maximum tool calls in one investigation run." },
       run_max_tokens: { label: "Tokens per run", help: "Maximum tokens one investigation run may use before it stops." },
       run_max_seconds: { label: "Seconds per run", help: "Maximum duration of one investigation run, in seconds." },
@@ -361,7 +360,7 @@ export const en = {
     noCalls: "No tool called",
     budgetHit: (limit: string) =>
       `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
-    budgetLimits: { tool_calls: "tool call", steps: "step", tokens: "token", seconds: "time" },
+    budgetLimits: { tool_calls: "tool call", tokens: "token", seconds: "time" },
     turnEnded: {
       failed: "This turn failed.",
       cancelled: "This turn was stopped.",
