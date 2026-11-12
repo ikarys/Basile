@@ -73,15 +73,22 @@ pub enum Recorded {
     Seen(i64),
     /// The fingerprint is rejected and must not be resurrected.
     Rejected,
+    /// An endpoint name is already known under another kind, or both ends are the same entity.
+    Conflict,
 }
 
 /// Record a relation, creating endpoint entities when missing.
 ///
-/// Rejected fingerprints are terminal. Existing rows gain support, reset misses, and may
-/// upgrade a name guess to content when content evidence arrives.
+/// Rejected fingerprints are terminal. Existing rows gain support; content evidence also resets
+/// misses and refreshes `last_seen_at`. A self-relation or an endpoint already stored under
+/// another kind is a `Conflict`; nothing is written.
 pub async fn record(conn: &mut PgConnection, r: NewRelation<'_>) -> Result<Recorded> {
-    let from_id = ensure_entity(conn, r.from.0, r.from.1).await?;
-    let to_id = ensure_entity(conn, r.to.0, r.to.1).await?;
+    let (from_id, from_kind) = ensure_entity(conn, r.from.0, r.from.1).await?;
+    let (to_id, to_kind) = ensure_entity(conn, r.to.0, r.to.1).await?;
+
+    if from_id == to_id || from_kind != r.from.1.as_str() || to_kind != r.to.1.as_str() {
+        return Ok(Recorded::Conflict);
+    }
 
     let created: Option<i64> = sqlx::query_scalar(
         "INSERT INTO entity_relation (
@@ -132,8 +139,8 @@ pub async fn record(conn: &mut PgConnection, r: NewRelation<'_>) -> Result<Recor
     sqlx::query(
         "UPDATE entity_relation
          SET support = support + $2,
-             misses_in_a_row = 0,
-             last_seen_at = now(),
+             misses_in_a_row = CASE WHEN $3 = 'content' THEN 0 ELSE misses_in_a_row END,
+             last_seen_at = CASE WHEN $3 = 'content' THEN now() ELSE last_seen_at END,
              updated_at = now(),
              signal = CASE
                  WHEN signal = 'name' AND $3 = 'content' AND $4::bigint IS NOT NULL
@@ -255,8 +262,13 @@ pub async fn set_kind(conn: &mut PgConnection, id: i64, kind: RelationKind) -> R
     Ok(changed > 0)
 }
 
-/// Ensure an entity exists, preserving the kind of an existing row.
-async fn ensure_entity(conn: &mut PgConnection, name: &str, kind: EntityKind) -> Result<i64> {
+/// Ensure an entity exists; returns its id and stored kind, which wins over `kind` for an
+/// existing row.
+async fn ensure_entity(
+    conn: &mut PgConnection,
+    name: &str,
+    kind: EntityKind,
+) -> Result<(i64, String)> {
     sqlx::query(
         "INSERT INTO entity (name, kind, created_at) VALUES ($1, $2, now())
          ON CONFLICT (name) DO NOTHING",
@@ -267,13 +279,14 @@ async fn ensure_entity(conn: &mut PgConnection, name: &str, kind: EntityKind) ->
     .await
     .map_err(db)?;
 
-    let id: i64 = sqlx::query_scalar("SELECT id FROM entity WHERE name = $1")
-        .bind(name)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db)?;
+    let (id, stored_kind) =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, kind FROM entity WHERE name = $1")
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db)?;
 
-    Ok(id)
+    Ok((id, stored_kind))
 }
 
 const SELECT_RELATION: &str = "SELECT r.id, f.id AS from_id, f.name AS from_name, \

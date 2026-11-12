@@ -2886,7 +2886,8 @@ async fn conclusion_gets_platform_confidence() {
 
     let run = get_run(&fx, run_id).await;
     let c = run.conclusion.expect("conclusion").0;
-    assert!(c.starts_with("done\n\nconfidence ~"), "{c}");
+    assert!(c.starts_with("done\n\nL-"), "{c}");
+    assert!(c.contains(": confidence ~"), "{c}");
     assert!(c.contains("(uncalibrated estimate)"), "{c}");
 }
 
@@ -3365,9 +3366,10 @@ async fn lead_carries_confidence_with_reasons() {
     assert_eq!(reasons.len(), raise.len());
 }
 
-/// Discovery learns app→namespace→cluster→index from content; an investigation through the learned
-/// selector then gets a confidence capped at 60 for "map entry unverified". Three strong links put
-/// the base above 60, since a cap at or above the base is not listed.
+/// Discovery learns app→namespace→cluster→index from content and a selector for each; the map then
+/// shows the relations, and an investigation through the learned selector gets a confidence capped
+/// at 60 for "map entry unverified". Three strong links put the base above 60, since a cap at or
+/// above the base is not listed.
 #[tokio::test]
 async fn discovery_learns_relations_then_investigation_shows_capped_confidence() {
     let m = Uuid::new_v4().simple().to_string();
@@ -3376,6 +3378,8 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
     let cluster = format!("apis-front-{m}");
     let index = format!("logs-apis-{m}-2026.11.12");
     let selector = format!("kubernetes.namespace:{ns}");
+    let app_selector = format!("kubernetes.labels.app:{app}");
+    let cluster_selector = format!("kubernetes.cluster.name:{cluster}");
     let hit = json!({
         "_index": index.clone(),
         "_source": {
@@ -3387,9 +3391,17 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
         }
     });
     let result = json!({ "hits": { "hits": [hit.clone(), hit] } }).to_string();
-    let names = (app.clone(), ns.clone(), cluster.clone(), index, selector);
+    let names = (
+        app.clone(),
+        ns.clone(),
+        cluster.clone(),
+        index.clone(),
+        selector,
+        app_selector,
+        cluster_selector,
+    );
     let fx = fx(&result, move |src| {
-        let (app, ns, cluster, index, selector) = names;
+        let (app, ns, cluster, index, selector, app_selector, cluster_selector) = names;
         let link = |id: &str| {
             let args = json!({
                 "lead_id": "{L}",
@@ -3410,7 +3422,7 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
             calls(vec![call(
                 "d1",
                 &format!("{src}__search"),
-                json!({ "q": selector.clone() }),
+                json!({ "q": format!("{selector} {app_selector} {cluster_selector} {index}") }),
             )]),
             calls(vec![
                 call_e(
@@ -3450,13 +3462,36 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
                     "p1",
                     "memory_propose",
                     &json!({
-                        "entries": [{
-                            "entity": ns.clone(),
-                            "kind": "namespace",
-                            "source": src,
-                            "selector": selector.clone(),
-                            "evidence_id": "{E}"
-                        }]
+                        "entries": [
+                            {
+                                "entity": ns.clone(),
+                                "kind": "namespace",
+                                "source": src,
+                                "selector": selector.clone(),
+                                "evidence_id": "{E}"
+                            },
+                            {
+                                "entity": app.clone(),
+                                "kind": "app",
+                                "source": src,
+                                "selector": app_selector.clone(),
+                                "evidence_id": "{E}"
+                            },
+                            {
+                                "entity": cluster.clone(),
+                                "kind": "cluster",
+                                "source": src,
+                                "selector": cluster_selector.clone(),
+                                "evidence_id": "{E}"
+                            },
+                            {
+                                "entity": index.clone(),
+                                "kind": "index",
+                                "source": src,
+                                "selector": index.clone(),
+                                "evidence_id": "{E}"
+                            }
+                        ]
                     }),
                 ),
             ]),
@@ -3529,6 +3564,18 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
     .await
     .expect("proposed relations");
     assert_eq!(proposed, 3);
+    let map =
+        basile_precinct::toolset::map_for(&fx.state.precinct(), std::slice::from_ref(&fx.source))
+            .await
+            .expect("map");
+    assert!(map.contains("runs_in") && map.contains("ships_to"), "{map}");
+    assert!(map.contains(&cluster) && map.contains(&index), "{map}");
+    let map =
+        basile_precinct::toolset::map_for(&fx.state.precinct(), std::slice::from_ref(&fx.source))
+            .await
+            .expect("map");
+    assert!(map.contains("runs_in") && map.contains("ships_to"), "{map}");
+    assert!(map.contains(&cluster) && map.contains(&index), "{map}");
 
     let opened = post_as_operator(
         &fx,

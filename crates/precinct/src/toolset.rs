@@ -240,9 +240,9 @@ pub async fn discovery_toolset(
 /// Which internal memory tools a run is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKit {
-    /// An investigation: search, remember, forget.
+    /// An investigation: search, evidence search, relate, forget, remember and the lead tools.
     Ask,
-    /// A discovery run: search, propose.
+    /// A discovery run: search, evidence search, relate, forget and propose.
     Discovery,
 }
 
