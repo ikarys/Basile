@@ -13,13 +13,14 @@ use std::time::Instant;
 use basile_domain::citations;
 use basile_domain::memory::{
     ENTITY_MAX_CHARS, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence, QUERY_MAX_CHARS, Refusal,
-    SELECTOR_MAX_CHARS, check_entry, check_note, check_proof, has_data,
+    RelationKind, SELECTOR_MAX_CHARS, Signal, check_entry, check_note, check_proof, has_data,
 };
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
-use basile_forensics::{cap, digest, redact};
+use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, similar};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::map::{self, Forgot};
+use basile_store::relations::{self, NewRelation, Recorded};
 use basile_store::source_cache::{self, Cached};
 use basile_store::{PgConnection, settings, usage, users};
 use chrono::{DateTime, Utc};
@@ -803,42 +804,217 @@ impl Ctx<'_> {
     async fn memory_run(&self, tool: &str, args: &Value) -> anyhow::Result<Value> {
         let sources = self.run_sources();
         let mut conn = self.conn().await?;
-        Ok(match tool {
-            "memory_search" => {
-                let query: String = str_arg(args, "query")
-                    .trim()
-                    .chars()
-                    .take(QUERY_MAX_CHARS)
-                    .collect();
-                let (aliases, notes) = map::search(&mut conn, &sources, &query).await?;
-                json!({
-                    "aliases": aliases.iter().map(|a| json!({
-                        "id": a.id, "entity": a.entity, "kind": a.kind, "source": a.source,
-                        "selector": a.selector, "confirmed": a.status == "confirmed",
-                    })).collect::<Vec<_>>(),
-                    "notes": notes.iter()
-                        .map(|n| json!({ "source": n.source, "body": n.body }))
-                        .collect::<Vec<_>>(),
-                })
-            }
-            "memory_remember" => match self.store_entry(&mut conn, args, "learned").await {
+        match tool {
+            "memory_search" => self.memory_search(&mut conn, &sources, args).await,
+            "memory_remember" => Ok(match self.store_entry(&mut conn, args, "learned").await {
                 Ok(id) => json!({ "stored": id }),
                 Err(message) => json!({ "refused": message }),
-            },
-            "memory_forget" => {
-                let Some(id) = args["alias_id"].as_i64() else {
-                    return Ok(json!({ "refused": "alias_id must be an integer." }));
-                };
-                match map::forget(&mut conn, id, &sources).await? {
-                    Forgot::Rejected => json!({ "rejected": id }),
-                    Forgot::Missed => json!({ "missed": id }),
-                    Forgot::Unknown => {
-                        json!({ "refused": "No such entry among the map of your sources." })
-                    }
-                }
+            }),
+            "memory_forget" => self.memory_forget(&mut conn, &sources, args).await,
+            "memory_relate" => self.memory_relate(&mut conn, args).await,
+            "memory_propose" => self.propose(&mut conn, args, &sources).await,
+            _ => Ok(json!({ "refused": "Unknown memory tool." })),
+        }
+    }
+
+    async fn memory_search(
+        &self,
+        conn: &mut PgConnection,
+        sources: &[String],
+        args: &Value,
+    ) -> anyhow::Result<Value> {
+        let query: String = str_arg(args, "query")
+            .trim()
+            .chars()
+            .take(QUERY_MAX_CHARS)
+            .collect();
+        let (aliases, notes) = map::search(conn, sources, &query).await?;
+        let aliases_json = aliases
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.id,
+                    "entity": a.entity,
+                    "kind": a.kind,
+                    "source": a.source,
+                    "selector": a.selector,
+                    "confirmed": a.status == "confirmed",
+                })
+            })
+            .collect::<Vec<_>>();
+        let notes_json = notes
+            .iter()
+            .map(|n| json!({ "source": n.source, "body": n.body }))
+            .collect::<Vec<_>>();
+
+        if !aliases.is_empty() || !notes.is_empty() {
+            return Ok(json!({ "aliases": aliases_json, "notes": notes_json }));
+        }
+
+        // The fuzzy fallback runs only when the exact search found nothing, so a hit is never diluted.
+        let usable = map::usable(conn, sources).await?;
+        let mut pairs: Vec<(&String, &String)> =
+            usable.iter().map(|a| (&a.entity, &a.kind)).collect();
+        pairs.sort();
+        pairs.dedup();
+
+        let mut scores: HashMap<String, f64> = HashMap::new();
+        let mut candidates: Vec<(&String, &String, f64)> = Vec::new();
+        for (entity, kind) in pairs {
+            let score = scores
+                .entry(entity.to_string())
+                .or_insert_with(|| similar(&query, entity));
+            if *score >= SIMILAR_MIN {
+                candidates.push((entity, kind, *score));
             }
-            "memory_propose" => self.propose(&mut conn, args, &sources).await?,
-            _ => json!({ "refused": "Unknown memory tool." }),
+        }
+
+        candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+        let lines = candidates
+            .into_iter()
+            .take(10)
+            .map(|(entity, kind, score)| format!("{entity} ({kind}) [similar name, {score:.2}]"))
+            .collect::<Vec<_>>();
+
+        Ok(json!({
+            "aliases": aliases_json,
+            "notes": notes_json,
+            "similar": lines,
+        }))
+    }
+
+    async fn memory_forget(
+        &self,
+        conn: &mut PgConnection,
+        sources: &[String],
+        args: &Value,
+    ) -> anyhow::Result<Value> {
+        let has_alias = args.get("alias_id").is_some();
+        let has_relation = args.get("relation_id").is_some();
+
+        // Exactly one target type is allowed.
+        if has_alias == has_relation {
+            return Ok(json!({
+                "refused": "Give either alias_id (a map entry) or relation_id (a relation), not both and not neither."
+            }));
+        }
+
+        if has_alias {
+            let Some(id) = args["alias_id"].as_i64() else {
+                return Ok(json!({ "refused": "alias_id must be an integer." }));
+            };
+            return Ok(match map::forget(conn, id, sources).await? {
+                Forgot::Rejected => json!({ "rejected": id }),
+                Forgot::Missed => json!({ "missed": id }),
+                Forgot::Unknown => {
+                    json!({ "refused": "No such entry among the map of your sources." })
+                }
+            });
+        }
+
+        let Some(id) = args["relation_id"].as_i64() else {
+            return Ok(json!({ "refused": "relation_id must be an integer." }));
+        };
+        Ok(match relations::forget(conn, id).await? {
+            Forgot::Rejected => json!({ "rejected": id }),
+            Forgot::Missed => json!({ "missed": id }),
+            Forgot::Unknown => json!({ "refused": "No such relation." }),
+        })
+    }
+
+    async fn memory_relate(&self, conn: &mut PgConnection, args: &Value) -> anyhow::Result<Value> {
+        let from = args.get("from").unwrap_or(&Value::Null);
+        let to = args.get("to").unwrap_or(&Value::Null);
+
+        let from_name = cases::scrub(str_arg(from, "entity").trim());
+        let from_kind = str_arg(from, "kind");
+        let to_name = cases::scrub(str_arg(to, "entity").trim());
+        let to_kind = str_arg(to, "kind");
+
+        // check_entry wants a source and a selector: the dummy ones reuse its length and
+        // control-character checks on the names.
+        let dummy_sources = ["-".to_string()];
+        let from_kind = match check_entry(&from_name, from_kind, "-", &from_name, &dummy_sources) {
+            Ok(kind) => kind,
+            Err(refusal) => return Ok(json!({ "refused": refusal.message() })),
+        };
+        let to_kind = match check_entry(&to_name, to_kind, "-", &to_name, &dummy_sources) {
+            Ok(kind) => kind,
+            Err(refusal) => return Ok(json!({ "refused": refusal.message() })),
+        };
+
+        let from_stored = redact(&from_name);
+        let to_stored = redact(&to_name);
+
+        let Some(relation) = RelationKind::parse(str_arg(args, "relation")) else {
+            return Ok(json!({
+                "refused": "Unknown relation: use runs_in, named_by, ships_to or targets."
+            }));
+        };
+
+        let content = match str_arg(args, "signal") {
+            "content" => true,
+            "name" => false,
+            _ => return Ok(json!({ "refused": "Unknown signal: use content or name." })),
+        };
+
+        let Some(evidence_id) = args["evidence_id"].as_i64() else {
+            return Ok(json!({ "refused": "evidence not found in this case" }));
+        };
+        let Some(evidence) = cases::get_evidence(conn, evidence_id).await? else {
+            return Ok(json!({ "refused": "evidence not found in this case" }));
+        };
+        if evidence.case_id.0 != self.case_id {
+            return Ok(json!({ "refused": "evidence not found in this case" }));
+        }
+
+        let support = if content {
+            let pair = cooccur(&evidence.raw.0).into_iter().find(|pair| {
+                (pair.a.1.eq_ignore_ascii_case(&from_name)
+                    && pair.b.1.eq_ignore_ascii_case(&to_name))
+                    || (pair.a.1.eq_ignore_ascii_case(&to_name)
+                        && pair.b.1.eq_ignore_ascii_case(&from_name))
+            });
+            let Some(pair) = pair else {
+                return Ok(json!({
+                    "refused": format!("these two names do not appear together in E-{evidence_id}")
+                }));
+            };
+            i64::from(pair.count)
+        } else {
+            if similar(&from_name, &to_name) < SIMILAR_MIN {
+                return Ok(json!({ "refused": "names are not similar enough" }));
+            }
+            0
+        };
+        let signal = if content {
+            Signal::Content
+        } else {
+            Signal::Name
+        };
+
+        let recorded = relations::record(
+            conn,
+            NewRelation {
+                from: (&from_stored, from_kind),
+                kind: relation,
+                to: (&to_stored, to_kind),
+                signal,
+                support,
+                evidence_id: Some(evidence_id),
+                origin: "learned",
+            },
+        )
+        .await?;
+
+        Ok(match recorded {
+            Recorded::Rejected => json!({ "refused": "a human rejected this relation" }),
+            Recorded::Created(id) => {
+                json!({ "recorded": format!("relation R-{id} recorded (unverified)") })
+            }
+            Recorded::Seen(id) => {
+                json!({ "recorded": format!("relation R-{id} seen again (support {support})") })
+            }
         })
     }
 

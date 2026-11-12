@@ -2669,3 +2669,244 @@ async fn toolset_without_read_flag_is_not_cached() {
         0
     );
 }
+
+const PAIR_ROWS: &str = r#"[{"namespace":"ns-a","app":"checkout-a"},{"namespace":"ns-a","app":"checkout-a"},{"namespace":"ns-b","app":"other-a"}]"#;
+
+/// A turn that queries the source, then calls `memory_relate` with `relate` citing that call.
+fn relate_turn(src: &str, mut relate: Value) -> Vec<Value> {
+    if relate.get("evidence_id").is_none() {
+        relate["evidence_id"] = json!("{E}");
+    }
+    vec![
+        calls(vec![call(
+            "c1",
+            &format!("{src}__search"),
+            json!({ "q": "x" }),
+        )]),
+        calls(vec![call_e("r1", "memory_relate", &relate)]),
+        say("done"),
+    ]
+}
+
+fn runs_in(from: &str, to: &str, signal: &str) -> Value {
+    json!({
+        "from": { "entity": from, "kind": "app" }, "relation": "runs_in",
+        "to": { "entity": to, "kind": "namespace" }, "signal": signal,
+    })
+}
+
+/// Relations that start at the entity named `from`.
+async fn relation_count(fx: &Fx, from: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM entity_relation r JOIN entity f ON f.id = r.from_entity_id \
+         WHERE f.name = $1",
+    )
+    .bind(from)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("count")
+}
+
+#[tokio::test]
+async fn relate_content_refused_when_pair_absent() {
+    let from = format!("checkout-{}", Uuid::new_v4().simple());
+    let f = from.clone();
+    let fx = fx(PAIR_ROWS, move |src| {
+        relate_turn(src, runs_in(&f, "ns-b", "content"))
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("do not appear together in E-"), "{text}");
+    assert_eq!(relation_count(&fx, &from).await, 0);
+}
+
+#[tokio::test]
+async fn relate_content_refused_for_other_case_evidence() {
+    let foreign = foreign_evidence().await;
+    // The pair is genuinely in this case's own rows: only the foreign citation is wrong.
+    let from = format!("checkout-{}", Uuid::new_v4().simple());
+    let rows = format!(r#"[{{"namespace":"ns-a","app":"{from}"}}]"#);
+    let f = from.clone();
+    let fx = fx(&rows, move |src| {
+        let mut relate = runs_in(&f, "ns-a", "content");
+        relate["evidence_id"] = json!(foreign);
+        relate_turn(src, relate)
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("evidence not found in this case"), "{text}");
+    assert_eq!(relation_count(&fx, &from).await, 0);
+}
+
+#[tokio::test]
+async fn relate_content_records_with_counted_support() {
+    let m = Uuid::new_v4().simple().to_string();
+    let (app, ns) = (format!("Checkout-{m}"), format!("ns-{m}"));
+    let rows =
+        format!(r#"[{{"namespace":"{ns}","app":"{app}"}},{{"namespace":"{ns}","app":"{app}"}}]"#);
+    let a = app.to_uppercase();
+    let fx = fx(&rows, move |src| {
+        relate_turn(src, runs_in(&a, &ns, "content"))
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("recorded (unverified)"), "{text}");
+    let support: i64 = sqlx::query_scalar(
+        "SELECT r.support FROM entity_relation r JOIN entity f ON f.id = r.from_entity_id \
+         WHERE f.name = $1",
+    )
+    .bind(app.to_uppercase())
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("support");
+    assert_eq!(support, 2);
+}
+
+#[tokio::test]
+async fn relate_name_refused_under_threshold() {
+    let fx = fx(PAIR_ROWS, |src| {
+        relate_turn(src, runs_in("checkout-a", "billing-worker", "name"))
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("names are not similar enough"), "{text}");
+}
+
+#[tokio::test]
+async fn relate_human_signal_is_refused() {
+    let fx = fx(PAIR_ROWS, |src| {
+        relate_turn(src, runs_in("checkout-a", "ns-a", "human"))
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("Unknown signal"), "{text}");
+}
+
+/// A relation recorded straight in the store, as an earlier run or a human left it.
+async fn seeded_relation(other: &Fx, from: &str, to: &str) -> i64 {
+    let mut conn = other.state.pool.acquire().await.expect("connection");
+    let new = basile_store::relations::NewRelation {
+        from: (from, basile_domain::memory::EntityKind::App),
+        kind: basile_domain::memory::RelationKind::RunsIn,
+        to: (to, basile_domain::memory::EntityKind::Namespace),
+        signal: basile_domain::memory::Signal::Content,
+        support: 1,
+        evidence_id: Some(foreign_evidence().await),
+        origin: "learned",
+    };
+    match basile_store::relations::record(&mut conn, new)
+        .await
+        .expect("record")
+    {
+        basile_store::relations::Recorded::Created(id) => id,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn relate_rejected_fingerprint_refused() {
+    let m = Uuid::new_v4().simple().to_string();
+    let (from, to) = (format!("checkout-{m}"), format!("ns-{m}"));
+    let (from, to) = (from.as_str(), to.as_str());
+    let other = fx("unused", |_| vec![say("x")]).await;
+    let id = seeded_relation(&other, from, to).await;
+    let mut conn = other.state.pool.acquire().await.expect("connection");
+    basile_store::relations::forget(&mut conn, id)
+        .await
+        .expect("reject");
+    let rows = format!(r#"[{{"namespace":"{to}","app":"{from}"}}]"#);
+    let (f, t) = (from.to_string(), to.to_string());
+    let fx = fx(&rows, move |src| {
+        relate_turn(src, runs_in(&f, &t, "content"))
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("a human rejected this relation"), "{text}");
+}
+
+#[tokio::test]
+async fn search_returns_similar_names_when_no_exact_match() {
+    let fx = fx("rows", |_| {
+        vec![
+            calls(vec![call(
+                "m1",
+                "memory_search",
+                json!({ "query": "payments-api-prd" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    alias(&fx, "PaymentsApi", &fx.source, "app=payments").await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(
+        text.contains("PaymentsApi (service) [similar name, "),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn forget_relation_counts_a_miss() {
+    let other = fx("unused", |_| vec![say("x")]).await;
+    let id = seeded_relation(
+        &other,
+        &format!("checkout-f-{}", Uuid::new_v4().simple()),
+        "ns-f",
+    )
+    .await;
+    assert!(
+        basile_store::relations::set_status(
+            &mut other.state.pool.acquire().await.expect("connection"),
+            id,
+            "confirmed"
+        )
+        .await
+        .expect("confirm")
+    );
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![call(
+                "f1",
+                "memory_forget",
+                json!({ "relation_id": id }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("missed"), "{text}");
+    let misses: i64 =
+        sqlx::query_scalar("SELECT misses_in_a_row FROM entity_relation WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fx.state.pool)
+            .await
+            .expect("misses");
+    assert_eq!(misses, 1);
+}
+
+#[tokio::test]
+async fn forget_needs_exactly_one_target() {
+    let fx = fx("rows", |_| {
+        vec![
+            calls(vec![call(
+                "f1",
+                "memory_forget",
+                json!({ "alias_id": 1, "relation_id": 1 }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("either alias_id"), "{text}");
+}
