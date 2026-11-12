@@ -182,10 +182,6 @@ impl Ctx<'_> {
         let mut conn = self.conn().await?;
         cases::append_step(&mut conn, self.run_id, kind, payload).await?;
         drop(conn);
-        // A step of the budget is a model turn, not a log row: tool results must not eat it.
-        if kind == "assistant" {
-            self.used.steps += 1;
-        }
         if self.set(RunStatus::Running, None, None, None).await? {
             Ok(())
         } else {
@@ -470,14 +466,14 @@ impl Ctx<'_> {
         .await
     }
 
-    /// An internal memory tool: one tool call of the budget, a `memory` step, no evidence row.
+    /// An internal memory tool: a `memory` step, no evidence row. It reads only what the run already
+    /// holds, so it is not a tool call of the budget; tokens and wall time still bound it.
     async fn handle_memory(
         &mut self,
         call: &Call,
         spec: &ToolSpec,
         arguments: &Value,
     ) -> anyhow::Result<()> {
-        self.used.tool_calls += 1;
         let text = self.memory_call(spec, arguments).await;
         self.step(
             "memory",

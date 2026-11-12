@@ -364,10 +364,9 @@ function timelineOf(
 }
 
 /** The first budget dimension the run reached; tool calls when none shows (the final answer is not counted). */
-function budgetLimit(run: RunView): "tool_calls" | "steps" | "tokens" | "seconds" {
+function budgetLimit(run: RunView): "tool_calls" | "tokens" | "seconds" {
   const { used, budget } = run;
   if (used.tool_calls >= budget.max_tool_calls) return "tool_calls";
-  if (used.steps >= budget.max_steps) return "steps";
   if (used.tokens >= budget.max_tokens) return "tokens";
   if (used.seconds >= budget.max_seconds) return "seconds";
   return "tool_calls";

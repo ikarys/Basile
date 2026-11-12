@@ -49,7 +49,6 @@ impl RunStatus {
 /// Per-run limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
-    pub max_steps: u32,
     pub max_tool_calls: u32,
     /// Prompt plus completion tokens.
     pub max_tokens: u64,
@@ -58,9 +57,8 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// 30 steps, 40 tool calls, 200 000 tokens, 600 s.
+    /// 40 tool calls, 200 000 tokens, 600 s.
     pub const DEFAULT: Self = Self {
-        max_steps: 30,
         max_tool_calls: 40,
         max_tokens: 200_000,
         max_seconds: 600,
@@ -68,8 +66,7 @@ impl Budget {
 
     /// True when any limit is reached.
     pub const fn exhausted(&self, used: &Used) -> bool {
-        used.steps >= self.max_steps
-            || used.tool_calls >= self.max_tool_calls
+        used.tool_calls >= self.max_tool_calls
             || used.tokens >= self.max_tokens
             || used.seconds >= self.max_seconds
     }
@@ -78,7 +75,6 @@ impl Budget {
 /// Resources a run has consumed so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Used {
-    pub steps: u32,
     pub tool_calls: u32,
     pub tokens: u64,
     pub seconds: u64,
@@ -92,10 +88,6 @@ mod tests {
     fn budget_exhausted_on_any_limit() {
         let b = Budget::DEFAULT;
         assert!(!b.exhausted(&Used::default()));
-        assert!(b.exhausted(&Used {
-            steps: b.max_steps,
-            ..Used::default()
-        }));
         assert!(b.exhausted(&Used {
             tool_calls: b.max_tool_calls,
             ..Used::default()

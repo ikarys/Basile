@@ -286,7 +286,6 @@ export const fr: Messages = {
       digest_max_chars: { label: "Taille du résumé d'un résultat d'outil", help: "Nombre maximal de caractères d'un résumé de résultat d'outil envoyé au modèle." },
       search_page_lines: { label: "Longueur d'une page de recherche", help: "Nombre maximal de lignes trouvées par page quand l'agent cherche dans les preuves brutes." },
       search_max_chars: { label: "Taille d'une page de recherche", help: "Nombre maximal de caractères par page quand l'agent cherche dans les preuves brutes." },
-      run_max_steps: { label: "Étapes par exécution", help: "Nombre maximal de tours de modèle dans une exécution d'enquête." },
       run_max_tool_calls: { label: "Appels d'outils par exécution", help: "Nombre maximal d'appels d'outils dans une exécution d'enquête." },
       run_max_tokens: { label: "Tokens par exécution", help: "Nombre maximal de tokens qu'une exécution d'enquête peut consommer avant de s'arrêter." },
       run_max_seconds: { label: "Secondes par exécution", help: "Durée maximale d'une exécution d'enquête, en secondes." },
@@ -368,7 +367,7 @@ export const fr: Messages = {
     noCalls: "Aucun outil appelé",
     budgetHit: (limit: string) =>
       `Ce tour a atteint sa limite ${limit} : la réponse ci-dessus est partielle. Un administrateur peut relever la limite dans Avancé.`,
-    budgetLimits: { tool_calls: "d'appels d'outils", steps: "d'étapes", tokens: "de tokens", seconds: "de durée" },
+    budgetLimits: { tool_calls: "d'appels d'outils", tokens: "de tokens", seconds: "de durée" },
     turnEnded: {
       failed: "Ce tour a échoué.",
       cancelled: "Ce tour a été arrêté.",
