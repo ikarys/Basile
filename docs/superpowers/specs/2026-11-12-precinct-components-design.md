@@ -32,7 +32,8 @@ Success:
 | Archives | archived cases: read-only, searchable by their team; French UI "Archives" |
 | Mission | one execution of a component on a case or on the platform, equal to one run row, with its own context, budget, and mandate |
 | Mandate | the capability object precinct builds for one mission; the only handle a component gets |
-| Proposal | a durable change suggested by a component, pending human approval: casebook entry, correlation link, label/annotation suggestion, map update |
+| Learned entry | knowledge a component learned (map alias, casebook entry, correlation link): usable at once, flagged as not checked by a human until confirmed, dropped after repeated misses |
+| Proposal | a change outside learned knowledge, pending human approval: label/annotation suggestion, Superintendent proposal |
 
 ## 3. Crates and dependency rule
 
@@ -108,8 +109,8 @@ Budget: tool calls (source calls only), tokens, wall time. No step limit.
 - These reads are not counted as tool calls.
 - Access is scoped by `policy::can`.
 - Archives never feed a prompt directly as truth.
-- A finding from an archived case reaches the casebook only through a `casebook_entry` proposal
-  approved by a human.
+- A finding from an archived case reaches the casebook only as a learned entry (section 11), flagged
+  as not checked.
 - Domain adds `archived` to case status transitions.
 - Tests: an archived case refuses writes and reopen. `memory_search` returns archived cases of the
   team only.
@@ -203,7 +204,7 @@ Tests:
 |---|---|---|---|---|
 | Investigator | Ask desk question or follow-up on a case | case, evidence, leads, environment map, confirmed casebook | evidence, leads (add/update/link/admit), conclusion, mission request for Limier, question to human | conclusion with citations |
 | Analyst | alert webhook (Alertmanager-compatible) or schedule | alerts, collector reads, environment map, confirmed casebook, archived cases of the team via `memory_search` | evidence, hypotheses, conclusion, follow-up Investigator request | report with citations |
-| Limier | mission requested by Investigator when loop finds nothing or lacks data, or by a human | case evidence, widened source reads, environment map, casebook (all statuses) | evidence, proposals (correlation link, casebook alias, label/annotation suggestion), question to human | typed result: evidence ids + proposed links with confidence |
+| Limier | mission requested by Investigator when loop finds nothing or lacks data, or by a human | case evidence, widened source reads, environment map, casebook (all statuses) | evidence, learned entries (correlation link, casebook alias), proposals (label/annotation suggestion), question to human | typed result: evidence ids + proposed links with confidence |
 | Discovery | admin action or schedule | source read tools | proposals (environment map update) | map summary |
 | Superintendent | schedule | platform statistics, read-only, aggregates only at platform level | proposals | proposals with justification |
 
@@ -270,12 +271,28 @@ Analyst pipeline:
 - One follow-up per case per alert batch.
 - The depth-1 rule for nested missions is unchanged.
 
-## 11. Approval queue
+## 11. Learned entries and approval queue
+
+Learned knowledge follows the rule the environment map already applies to aliases:
+
+- A learned entry is stored at once with status `learned` and is usable at once by every mission
+  of its team.
+- Prompts and UI flag it as not checked by a human; a confirmed entry carries no flag.
+- A use that works resets its miss streak; a use that fails, or a `memory_forget`, adds a miss.
+- After 3 misses in a row a learned entry leaves use (status `rejected`); it stays visible in the UI
+  with a badge, and the same fingerprint is not learned again.
+- A confirmed entry only takes misses; a human decides whether it goes.
+- A human confirms, corrects or rejects an entry where it lives (Map page, Casebook page).
+- A learned entry grants no access; it only points inside sources the team already has.
+
+The approval queue holds what is not a hint to a mission: changes a human applies elsewhere, or
+platform changes.
+
 
 | field | meaning |
 |---|---|
 | id | proposal identifier |
-| kind | `casebook_entry`, `correlation`, `label_suggestion`, `map_update`, `superintendent` |
+| kind | `label_suggestion`, `superintendent` |
 | team | team scope |
 | case_id | nullable case reference |
 | run_id | producing run |
@@ -332,12 +349,16 @@ Each step ships alone and tests stay green.
 - Approval: pending proposals change nothing.
 - Approval: approval applies through the audited path.
 - Approval: rejection blocks the same fingerprint.
+- Learned: an entry is usable at once and flagged as not checked in the prompt.
+- Learned: 3 misses in a row take it out of use; the same fingerprint is not learned again.
 
 ## 14. Security claims for SECURITY.md
 
 - A component cannot reach the database or a connector; dependency check.
 - A component cannot use a tool or write a record outside its mandate; mandate tests.
-- Learned data reaches durable storage only after human approval; approval tests.
+- Learned data is flagged as not checked until a human confirms it, grants no access, and leaves use
+  after 3 misses in a row; learned-entry tests.
+- A proposal changes nothing until a human approves it; approval tests.
 - A cache hit never bypasses access control; cache tests.
 - Not protected: a bug inside precinct bypasses every mandate. Precinct is the trusted computing
   base and is reviewed as such.
