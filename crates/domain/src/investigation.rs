@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::confidence::{Confidence, confidence, render_confidence};
+
 /// Most leads a case may hold, agent and human together.
 pub const MAX_LEADS: usize = 20;
 /// Most evidence links a lead may hold.
@@ -249,7 +251,12 @@ fn link_part(label: &str, links: &[&LinkFact], stance: Stance) -> Option<String>
 
 /// One line of the model's lead section. The caller passes the links it wants
 /// shown (those of this lead are picked out here, in the order given).
-pub fn render_lead(line: &LeadLine, links: &[LinkFact], score: &Score) -> String {
+pub fn render_lead(
+    line: &LeadLine,
+    links: &[LinkFact],
+    score: &Score,
+    confidence: &Confidence,
+) -> String {
     let mine: Vec<&LinkFact> = links.iter().filter(|l| l.lead_id == line.id).collect();
     let to_check = line.origin == Origin::Human && line.status == LeadStatus::Open;
     let mut out = format!(
@@ -273,6 +280,8 @@ pub fn render_lead(line: &LeadLine, links: &[LinkFact], score: &Score) -> String
         out.push_str(" · ");
         out.push_str(&part);
     }
+    out.push_str(" · ");
+    out.push_str(&render_confidence(confidence));
     out
 }
 
@@ -283,6 +292,7 @@ pub fn render_leads(
     links: &[LinkFact],
     assessment: &Assessment,
     rejected: &[i64],
+    failed_sources: &[String],
 ) -> String {
     if lines.is_empty() && rejected.is_empty() {
         return String::new();
@@ -298,9 +308,17 @@ pub fn render_leads(
         strong_against: false,
         unverified_support: false,
     };
+    let facts: Vec<LeadFact> = lines
+        .iter()
+        .map(|l| LeadFact {
+            id: l.id,
+            status: l.status,
+        })
+        .collect();
     for l in sorted.iter().filter(|l| l.status != LeadStatus::Dismissed) {
         let score = assessment.scores.get(&l.id).unwrap_or(&none);
-        out.push(render_lead(l, links, score));
+        let c = confidence(l.id, assessment, &facts, failed_sources);
+        out.push(render_lead(l, links, score, &c));
     }
     let dismissed: Vec<String> = sorted
         .iter()
@@ -357,7 +375,7 @@ mod tests {
             level,
             net,
             sources: BTreeSet::new(),
-            evidenced: false,
+            evidenced: net != 0,
             strong_against: false,
             unverified_support: false,
         }
@@ -573,18 +591,37 @@ mod tests {
             ambiguous: Some((3, 6)),
         };
         let want = "Leads (confidence computed by the platform):\n\
-- L-3 [open, medium] Connection pool exhausted on checkout-db · for E-12 strong, E-15 moderate · against E-18 weak\n\
-- L-4 [refuted, hypothesis] Bad deploy at 13:55 · against E-14 strong · reason: no deploy in the window\n\
-- L-5 [open, hypothesis, added by a human, to check] DNS resolution failures\n\
+- L-3 [open, medium] Connection pool exhausted on checkout-db · for E-12 strong, E-15 moderate · against E-18 weak · confidence ~40% (uncalibrated estimate)\n\
+- L-4 [refuted, hypothesis] Bad deploy at 13:55 · against E-14 strong · reason: no deploy in the window · confidence ~10% (uncalibrated estimate)\n\
+- L-5 [open, hypothesis, added by a human, to check] DNS resolution failures · confidence not estimable (no evidence)\n\
 Dismissed by a human, do not reopen: L-2 Node pressure\n\
 Rejected evidence, do not cite: E-11, E-16\n\
 Ambiguous: L-3 and L-6 are equally supported.";
-        assert_eq!(render_leads(&lines, &links, &a, &[11, 16]), want);
+        assert_eq!(render_leads(&lines, &links, &a, &[11, 16], &[]), want);
     }
 
     #[test]
     fn render_empty_is_empty() {
         let a = assess(&[], &[], &[]);
-        assert_eq!(render_leads(&[], &[], &a, &[]), "");
+        assert_eq!(render_leads(&[], &[], &a, &[], &[]), "");
+    }
+
+    #[test]
+    fn render_lead_includes_confidence() {
+        let line = line(1, "Pool exhausted", LeadStatus::Open, Origin::Agent, None);
+        let links = [link(1, 10, Stance::For, Strength::Strong)];
+        let score = score(Level::Medium, 3);
+        let a = Assessment {
+            scores: BTreeMap::from([(1, score)]),
+            ambiguous: None,
+        };
+        let facts = [LeadFact {
+            id: 1,
+            status: LeadStatus::Open,
+        }];
+        let c = confidence(1, &a, &facts, &[]);
+        let out = render_lead(&line, &links, &a.scores[&1], &c);
+        assert!(out.contains("confidence ~"), "{out}");
+        assert!(out.contains("(uncalibrated estimate)"), "{out}");
     }
 }

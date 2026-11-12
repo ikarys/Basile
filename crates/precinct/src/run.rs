@@ -419,14 +419,26 @@ impl Ctx<'_> {
             .await?;
             return Ok(None);
         }
+        let text = self.with_confidence(text).await?;
         self.step(
             "conclusion",
             json!({ "text": text, "unsupported": unsupported }),
         )
         .await?;
-        self.finish(RunStatus::Succeeded, Some(text), Some(&unsupported), None)
+        self.finish(RunStatus::Succeeded, Some(&text), Some(&unsupported), None)
             .await?;
         Ok(Some(Ok(())))
+    }
+
+    /// The model text with the platform confidence of the best live lead appended.
+    async fn with_confidence(&self, text: &str) -> anyhow::Result<String> {
+        let mut conn = self.conn().await?;
+        Ok(
+            match leads::conclusion_confidence(&mut conn, self.case_id).await? {
+                Some(confidence) => format!("{text}\n\n{confidence}"),
+                None => text.to_string(),
+            },
+        )
     }
 
     async fn unsupported(&self, text: &str) -> anyhow::Result<Vec<i64>> {
@@ -471,6 +483,7 @@ impl Ctx<'_> {
                 .await;
         };
         let unsupported = self.unsupported(&text).await?;
+        let text = self.with_confidence(&text).await?;
         self.step(
             "conclusion",
             json!({ "text": text, "unsupported": unsupported }),

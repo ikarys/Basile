@@ -5,12 +5,12 @@
 
 use basile_connectors::mcp::McpTool;
 use basile_domain::memory::{
-    ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES,
-    QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
+    ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, MapRelation, NOTE_MAX_CHARS,
+    PROPOSE_MAX_ENTRIES, QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
 };
 use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
 use basile_store::tool_policy::ToolRow;
-use basile_store::{map, tool_policy};
+use basile_store::{map, relations, tool_policy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -480,14 +480,16 @@ pub async fn map_for(p: &Precinct, connectors: &[String]) -> anyhow::Result<Stri
     let mut conn = basile_store::acquire(&p.pool).await?;
     let aliases = map::usable(&mut conn, connectors).await?;
     let notes = map::notes(&mut conn, connectors).await?;
-    let mut entities: BTreeMap<String, MapEntity> = BTreeMap::new();
+    let mut entities: BTreeMap<(String, String), MapEntity> = BTreeMap::new();
     for alias in aliases {
+        let key = (alias.entity.clone(), alias.kind.clone());
         entities
-            .entry(alias.entity.clone())
+            .entry(key)
             .or_insert_with(|| MapEntity {
                 name: alias.entity,
                 kind: alias.kind,
                 aliases: Vec::new(),
+                relations: Vec::new(),
             })
             .aliases
             .push(MapAlias {
@@ -495,6 +497,22 @@ pub async fn map_for(p: &Precinct, connectors: &[String]) -> anyhow::Result<Stri
                 selector: alias.selector,
                 confirmed: alias.status == "confirmed",
             });
+    }
+    for r in relations::usable(&mut conn).await? {
+        let from_key = (r.from_name.clone(), r.from_kind.clone());
+        let to_key = (r.to_name.clone(), r.to_kind.clone());
+        if !entities.contains_key(&to_key) {
+            continue;
+        }
+        if let Some(entity) = entities.get_mut(&from_key) {
+            entity.relations.push(MapRelation {
+                kind: r.kind,
+                other: format!("{} {}", r.to_kind, r.to_name),
+                support: r.support,
+                confirmed: r.status == "confirmed",
+                signal: r.signal,
+            });
+        }
     }
     let entities: Vec<MapEntity> = entities.into_values().collect();
     let notes: Vec<MapNote> = notes
