@@ -15,7 +15,7 @@ use basile_precinct::{run, worker};
 use basile_server::AppState;
 use basile_store::cases::{self, NewEvidence};
 use basile_store::leads;
-use basile_store::{jobs, teams, tool_policy, users};
+use basile_store::{jobs, source_cache, teams, tool_policy, users};
 use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -150,14 +150,22 @@ async fn fx_inner(
 
 /// Open a case with the live toolset snapshot and the default budget; returns the run id.
 async fn open(fx: &Fx) -> Uuid {
-    let toolset = snapshot_toolset(
+    let toolset = snapshot(fx).await;
+    assert_eq!(toolset.len(), 1, "the fake source shares one tool");
+    open_with(fx, &toolset).await
+}
+
+async fn snapshot(fx: &Fx) -> Vec<basile_precinct::toolset::ToolSpec> {
+    snapshot_toolset(
         &fx.state.precinct(),
         fx.team,
         std::slice::from_ref(&fx.source),
     )
     .await
-    .expect("snapshot");
-    assert_eq!(toolset.len(), 1, "the fake source shares one tool");
+    .expect("snapshot")
+}
+
+async fn open_with(fx: &Fx, toolset: &[basile_precinct::toolset::ToolSpec]) -> Uuid {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     let (_, run) = cases::create(
         &mut conn,
@@ -165,7 +173,7 @@ async fn open(fx: &Fx) -> Uuid {
         "why is checkout slow?",
         std::slice::from_ref(&fx.source),
         fx.user,
-        serde_json::to_value(&toolset).expect("toolset json"),
+        serde_json::to_value(toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
     )
@@ -385,6 +393,21 @@ async fn secrets_in_tool_results_never_reach_the_model_or_the_store() {
         format!("{:x}", Sha256::digest(raw.as_bytes()))
     );
     assert!(requests(&fx)[1].to_string().contains("[redacted:"));
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let (key, _) = basile_precinct::cache::key(
+        &fx.source,
+        "search",
+        &json!({ "q": "cfg" }),
+        chrono::Utc::now(),
+    );
+    let cached = source_cache::get(&mut conn, &key)
+        .await
+        .expect("get")
+        .expect("cached");
+    for secret in ["abc.def.ghi", "hunter2hunter2"] {
+        assert!(!cached.raw.contains(secret), "{secret} cached");
+    }
+    assert!(cached.raw.contains("[redacted:"));
 }
 
 #[tokio::test]
@@ -2488,5 +2511,148 @@ async fn snapshot_toolset_honours_read_only_mode() {
     assert!(
         open_names.contains(&format!("{source}__change")),
         "{open_names:?}"
+    );
+}
+
+fn search_a(src: &str) -> Vec<Value> {
+    let search = format!("{src}__search");
+    vec![
+        calls(vec![call("c1", &search, json!({ "q": "a" }))]),
+        say("one [E-{E}]"),
+        calls(vec![call("c2", &search, json!({ "q": "a" }))]),
+        say("two [E-{E}]"),
+    ]
+}
+
+#[tokio::test]
+async fn source_cache_serves_a_second_case() {
+    let fx = fx("p99 is 4.2 s", search_a).await;
+    let first = open(&fx).await;
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("first");
+    let second = open(&fx).await;
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("second");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    let run = get_run(&fx, second).await;
+    assert_eq!(run.used.0["tool_calls"], 0);
+    let all = steps(&fx, second).await;
+    let results = of_kind(&all, "tool_result");
+    assert_eq!(results.len(), 1);
+    assert!(results[0]["cached_at"].as_str().is_some());
+    let raw_of = async |run_id| evidence(&fx, run_id).await[0].raw.0.clone();
+    assert_eq!(raw_of(first).await, raw_of(second).await);
+    assert!(
+        requests(&fx)[3]
+            .to_string()
+            .contains("Served from the source cache")
+    );
+}
+
+#[tokio::test]
+async fn cache_hit_after_permission_removal_is_refused() {
+    let fx = fx("p99 is 4.2 s", search_a).await;
+    let first = open(&fx).await;
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("first");
+
+    let off = Layer {
+        switches: Switches {
+            read: false,
+            write: false,
+            destructive: false,
+        },
+        overrides: BTreeMap::new(),
+    };
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    tool_policy::set_layer(&mut conn, Some(fx.team), &fx.source, &off)
+        .await
+        .expect("turn off");
+    drop(conn);
+    let toolset = snapshot(&fx).await;
+    assert!(toolset.is_empty());
+    let second = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("second");
+
+    let all = steps(&fx, second).await;
+    let rejected = of_kind(&all, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["reason"], "tool not available");
+    assert!(evidence(&fx, second).await.is_empty());
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_call_is_not_cached() {
+    let fx = fx("ERROR: boom", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "a" }),
+            )]),
+            say("failed"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    assert_eq!(
+        source_cache::count_for_source(&mut conn, &fx.source)
+            .await
+            .expect("count"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn toolset_without_read_flag_is_not_cached() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "a" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    let mut toolset: Value = sqlx::query_scalar("SELECT toolset FROM run WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("toolset");
+    for spec in toolset.as_array_mut().expect("array") {
+        spec.as_object_mut().expect("object").remove("read");
+    }
+    sqlx::query("UPDATE run SET toolset = $1 WHERE id = $2")
+        .bind(toolset)
+        .bind(run_id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("rewrite");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
+
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    assert_eq!(
+        source_cache::count_for_source(&mut conn, &fx.source)
+            .await
+            .expect("count"),
+        0
     );
 }

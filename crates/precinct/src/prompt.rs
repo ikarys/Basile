@@ -133,6 +133,10 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
             "tool_result" => {
                 let id = payload["evidence_id"].as_i64().unwrap_or_default();
                 let body = compact.get(&id).cloned().unwrap_or_default();
+                let body = match payload["cached_at"].as_str() {
+                    Some(at) => format!("Served from the source cache, fetched at {at}.\n{body}"),
+                    None => body,
+                };
                 Some(tool_message(payload, body))
             }
             "memory" => Some(tool_message(payload, text(payload, "text"))),
@@ -191,6 +195,7 @@ mod tests {
             tool: name.into(),
             description: "d".into(),
             input_schema: json!({ "type": "object" }),
+            read: false,
         }
     }
 
@@ -415,5 +420,24 @@ mod tests {
         sent_two.extend(messages(&turn_two, &compact));
         let sent_two = serde_json::to_string(&sent_two).unwrap_or_default();
         assert!(sent_two.starts_with(sent_one.trim_end_matches(']')));
+    }
+
+    #[test]
+    fn cached_result_says_so() {
+        let compact = HashMap::from([(7, "body".to_string())]);
+        let render = |payload: Value| {
+            let steps = vec![step("tool_result", payload)];
+            messages(&steps, &compact)[0]["content"].clone()
+        };
+        let plain = json!({ "call_id": "a", "name": "s__x", "evidence_id": 7 });
+        assert_eq!(render(plain), "body");
+        let hit = json!({
+            "call_id": "a", "name": "s__x", "evidence_id": 7,
+            "cached_at": "2026-11-12T10:00:00+00:00",
+        });
+        assert_eq!(
+            render(hit),
+            "Served from the source cache, fetched at 2026-11-12T10:00:00+00:00.\nbody"
+        );
     }
 }
