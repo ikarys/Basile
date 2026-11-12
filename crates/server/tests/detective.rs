@@ -2816,7 +2816,7 @@ async fn relate_rejected_fingerprint_refused() {
     let other = fx("unused", |_| vec![say("x")]).await;
     let id = seeded_relation(&other, from, to).await;
     let mut conn = other.state.pool.acquire().await.expect("connection");
-    basile_store::relations::forget(&mut conn, id)
+    basile_store::relations::set_status(&mut conn, id, "rejected")
         .await
         .expect("reject");
     let rows = format!(r#"[{{"namespace":"{to}","app":"{from}"}}]"#);
@@ -2853,7 +2853,7 @@ async fn search_returns_similar_names_when_no_exact_match() {
 }
 
 #[tokio::test]
-async fn forget_relation_counts_a_miss() {
+async fn forget_relation_from_another_source_is_refused() {
     let other = fx("unused", |_| vec![say("x")]).await;
     let id = seeded_relation(
         &other,
@@ -2883,14 +2883,59 @@ async fn forget_relation_counts_a_miss() {
     .await;
     let run_id = open_http(&fx, &[&fx.source]).await;
     let text = remember_answer(&fx, run_id).await;
-    assert!(text.contains("missed"), "{text}");
+    assert!(
+        text.contains("No such relation among your sources"),
+        "{text}"
+    );
     let misses: i64 =
         sqlx::query_scalar("SELECT misses_in_a_row FROM entity_relation WHERE id = $1")
             .bind(id)
             .fetch_one(&fx.state.pool)
             .await
             .expect("misses");
-    assert_eq!(misses, 1);
+    assert_eq!(misses, 0);
+}
+
+#[tokio::test]
+async fn forget_human_relation_counts_a_miss() {
+    let pool = fx("unused", |_| vec![say("x")]).await.state.pool.clone();
+    let mut conn = pool.acquire().await.expect("connection");
+    let from = format!("checkout-h-{}", Uuid::new_v4().simple());
+    let new = basile_store::relations::NewRelation {
+        from: (&from, basile_domain::memory::EntityKind::App),
+        kind: basile_domain::memory::RelationKind::RunsIn,
+        to: ("ns-h", basile_domain::memory::EntityKind::Namespace),
+        signal: basile_domain::memory::Signal::Human,
+        support: 0,
+        evidence_id: None,
+        origin: "manual",
+    };
+    let id = match basile_store::relations::record(&mut conn, new)
+        .await
+        .expect("record")
+    {
+        basile_store::relations::Recorded::Created(id) => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert!(
+        basile_store::relations::set_status(&mut conn, id, "confirmed")
+            .await
+            .expect("confirm")
+    );
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![call(
+                "f1",
+                "memory_forget",
+                json!({ "relation_id": id }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let text = remember_answer(&fx, run_id).await;
+    assert!(text.contains("missed"), "{text}");
 }
 
 #[tokio::test]

@@ -182,14 +182,23 @@ pub async fn list(conn: &mut PgConnection) -> Result<Vec<Relation>> {
         .map_err(db)
 }
 
-/// Forget a relation using the same lifecycle rules as aliases.
-pub async fn forget(conn: &mut PgConnection, id: i64) -> Result<crate::map::Forgot> {
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM entity_relation WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(db)?;
+/// The model says a relation was wrong. A confirmed relation only takes a miss; any other becomes
+/// rejected. Relations whose evidence came from outside `sources`, or already rejected, are
+/// [`Forgot::Unknown`](crate::map::Forgot::Unknown).
+pub async fn forget(
+    conn: &mut PgConnection,
+    id: i64,
+    sources: &[String],
+) -> Result<crate::map::Forgot> {
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT r.status FROM entity_relation r LEFT JOIN evidence e ON e.id = r.evidence_id \
+             WHERE r.id = $1 AND (r.evidence_id IS NULL OR e.source = ANY($2)) FOR UPDATE OF r",
+    )
+    .bind(id)
+    .bind(sources)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?;
 
     match status.as_deref() {
         None | Some("rejected") => Ok(crate::map::Forgot::Unknown),

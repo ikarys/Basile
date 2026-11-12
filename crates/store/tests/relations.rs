@@ -31,6 +31,10 @@ async fn fresh_case(conn: &mut PgConnection) -> (Uuid, Uuid, cases::Case, cases:
     (team.id.0, user.id.0, case, run)
 }
 
+fn logs() -> Vec<String> {
+    vec!["logs".into()]
+}
+
 fn new_evidence(case_id: Uuid, run_id: Uuid, admission: &str) -> cases::NewEvidence {
     cases::NewEvidence {
         case_id,
@@ -364,6 +368,20 @@ async fn failed_sources_lists_tool_error_sources() {
     assert_eq!(sources, vec!["logs", "metrics"]);
 }
 
+#[tokio::test]
+async fn forget_ignores_relations_from_other_sources() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (id, ..) = new_content_relation(&mut conn).await;
+    assert_eq!(
+        relations::forget(&mut conn, id, &["metrics".to_string()])
+            .await
+            .unwrap(),
+        basile_store::map::Forgot::Unknown
+    );
+    assert_ne!(find(&mut conn, id).await.status, "rejected");
+}
+
 async fn new_content_relation(conn: &mut PgConnection) -> (i64, String, String, i64) {
     let (_t, _u, case, run) = fresh_case(conn).await;
     let evidence = evidence_id(conn, &case, &run).await;
@@ -418,7 +436,7 @@ async fn forgetting_a_confirmed_relation_only_misses_until_it_leaves_use() {
 
     for expected in 1..=3 {
         assert_eq!(
-            relations::forget(&mut conn, id).await.unwrap(),
+            relations::forget(&mut conn, id, &logs()).await.unwrap(),
             basile_store::map::Forgot::Missed
         );
         assert_eq!(find(&mut conn, id).await.misses_in_a_row, expected);
@@ -441,11 +459,11 @@ async fn forgetting_a_proposed_relation_rejects_its_fingerprint() {
         created(record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await);
 
     assert_eq!(
-        relations::forget(&mut conn, id).await.unwrap(),
+        relations::forget(&mut conn, id, &logs()).await.unwrap(),
         basile_store::map::Forgot::Rejected
     );
     assert_eq!(
-        relations::forget(&mut conn, id).await.unwrap(),
+        relations::forget(&mut conn, id, &logs()).await.unwrap(),
         basile_store::map::Forgot::Unknown
     );
     assert_eq!(
