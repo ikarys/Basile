@@ -2,19 +2,19 @@ mod common;
 
 use std::time::Duration;
 
-use alert_sleuth_connectors::llm::LlmConfig;
+use basile_connectors::llm::LlmConfig;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-use alert_sleuth_domain::run::{Budget, RunStatus};
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::AppState;
-use alert_sleuth_server::detective::run;
-use alert_sleuth_store::cases::{self, NewEvidence};
-use alert_sleuth_store::{teams, tool_policy};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use basile_domain::run::{Budget, RunStatus};
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::AppState;
+use basile_server::detective::run;
+use basile_store::cases::{self, NewEvidence};
+use basile_store::{teams, tool_policy};
 use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -508,7 +508,7 @@ async fn connectors() -> Connectors {
     }]);
     let (url, mcp_calls) = start_fake_mcp(tools, Default::default()).await;
     let (llm_url, llm) = start_scripted_llm(vec![json!({ "content": "nothing found" })]).await;
-    let servers = alert_sleuth_connectors::mcp::from_yaml(
+    let servers = basile_connectors::mcp::from_yaml(
         &format!(
             "servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n  \
              - id: o{source}\n    name: Other\n    url: {url}\n"
@@ -1039,12 +1039,12 @@ async fn reject_then_restore_moves_level() {
     let (case, _, evidence) = seed(&state, team, &operator).await;
     let lead = lead_id(&add_lead(&state, &operator, case, "cache").await.1);
     let mut conn = state.pool.acquire().await.expect("connection");
-    alert_sleuth_store::leads::link(
+    basile_store::leads::link(
         &mut conn,
         lead,
         evidence,
-        alert_sleuth_domain::investigation::Stance::For,
-        alert_sleuth_domain::investigation::Strength::Strong,
+        basile_domain::investigation::Stance::For,
+        basile_domain::investigation::Strength::Strong,
     )
     .await
     .expect("link");

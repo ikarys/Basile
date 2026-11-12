@@ -26,7 +26,7 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
   `CaseFollowUp` => `"case.follow_up"`.
 - `QUESTION_MAX_CHARS` stays 4 000; `Budget::DEFAULT` per run.
 - Palette and type from `web/src/index.css` only; no new colours.
-- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/alert_sleuth_test just test && just lint && cargo fmt --all --check && just secrets && (cd web && npm run typecheck && npm run build)`.
+- Gates before a task is done: `TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test just test && just lint && cargo fmt --all --check && just secrets && (cd web && npm run typecheck && npm run build)`.
 - Commit trailers: `Assisted-by: Claude Code:<model>` and
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
@@ -58,7 +58,7 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
   - `cases::add_run(conn: &mut PgConnection, case_id: Uuid, question: &str, connectors: &[String], toolset: Value, budget: Value) -> Result<AddRun>`:
     runs inside the caller's transaction (it does not open one, so Task 4 can enqueue and audit in
     the same one); `SELECT id FROM "case" WHERE id = $1 FOR UPDATE`; `Busy` when the latest run's
-    status is not terminal (`RunStatus::parse(..).is_none_or(..)` from `alert_sleuth_domain::run`,
+    status is not terminal (`RunStatus::parse(..).is_none_or(..)` from `basile_domain::run`,
     an unknown status counts as busy); otherwise inserts the run (`queued`) and its step 0.
   - `cases::runs_for_case(conn, case_id) -> Result<Vec<Run>>`, ordered `created_at, id` ascending.
 
@@ -70,9 +70,9 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
   - `concurrent_follow_ups_add_one_run`: with the first run `concluded`, two tasks via
     `tokio::join!`, each `begin` / `add_run` / `commit` on its own connection; exactly one
     `Added`, one `Busy`. (The other tests also wrap `add_run` in `begin` / `commit`.)
-- [ ] **Step 2: Run** `TEST_DATABASE_URL=… cargo test -p alert-sleuth-store follow_up concurrent_follow_ups` — Expected: compile FAIL (`add_run` not found).
+- [ ] **Step 2: Run** `TEST_DATABASE_URL=… cargo test -p basile-store follow_up concurrent_follow_ups` — Expected: compile FAIL (`add_run` not found).
 - [ ] **Step 3: Implement** the Produces block; update existing `create` callers (server and tests) to pass `&[]`.
-- [ ] **Step 4: Run** the two tests and `cargo test -p alert-sleuth-store` — Expected: PASS.
+- [ ] **Step 4: Run** the two tests and `cargo test -p basile-store` — Expected: PASS.
 - [ ] **Step 5: Commit** `Store follow-up runs with a row lock against concurrent turns`.
 
 ### Task 2: Worker — replay earlier turns, cache-friendly
@@ -121,9 +121,9 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
     tool call; every `tool_calls` id in turn 2's request has a `tool` message.
   - `cached_tokens_do_not_count_against_the_budget`: scripted LLM reports `prompt_tokens: 1000,
     cached_tokens: 900, completion_tokens: 10`; after one call `used.tokens == 110`.
-- [ ] **Step 3: Run** `cargo test -p alert-sleuth-server prompt:: follow_up cached_tokens` — Expected: FAIL.
+- [ ] **Step 3: Run** `cargo test -p basile-server prompt:: follow_up cached_tokens` — Expected: FAIL.
 - [ ] **Step 4: Implement** the Produces block.
-- [ ] **Step 5: Run** the tests and `cargo test -p alert-sleuth-server --test detective` — Expected: PASS
+- [ ] **Step 5: Run** the tests and `cargo test -p basile-server --test detective` — Expected: PASS
   (an existing test asserting the question message equals the raw text is updated to
   `question_text`; say so in the commit).
 - [ ] **Step 6: Commit** `Replay earlier turns as a cacheable prefix and count only uncached tokens`.
@@ -152,9 +152,9 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
   - `opening_without_connectors_sends_no_tools`: open with no `connectors`; once concluded, the
     recorded LLM request's tools are empty or absent and no `tools/call` reached the fake MCP.
   - `duplicate_connectors_are_deduplicated`: `["fake","fake"]` → 200; step 0 `connectors == ["fake"]`.
-- [ ] **Step 2: Run** `cargo test -p alert-sleuth-server --test cases connectors opening duplicate` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p basile-server --test cases connectors opening duplicate` — Expected: FAIL.
 - [ ] **Step 3: Implement** the Produces block; existing tests that open cases with tools pass `connectors: ["<source>"]`.
-- [ ] **Step 4: Run** `cargo test -p alert-sleuth-server` — Expected: PASS.
+- [ ] **Step 4: Run** `cargo test -p basile-server` — Expected: PASS.
 - [ ] **Step 5: Commit** `Let the user pick the connectors of a turn, re-checked on the server` (body names broken access control and excessive agency, and the tests above).
 
 ### Task 4: API — follow-up, detail with all runs, stream per run
@@ -185,7 +185,7 @@ prompt cache keeps hitting; the API gains connector listing, follow-up and per-r
   - `follow_up_with_a_connector_the_team_lost`: open with `["fake"]`, conclude, remove the team's
     layer for `fake`, follow up with `["fake"]` → 400 `connector_not_allowed`.
   - `events_for_a_run_of_another_case_is_not_found`: `?run=<run of case B>` on case A → 404.
-- [ ] **Step 2: Run** `cargo test -p alert-sleuth-server --test cases follow_up events_for` — Expected: FAIL.
+- [ ] **Step 2: Run** `cargo test -p basile-server --test cases follow_up events_for` — Expected: FAIL.
 - [ ] **Step 3: Implement** the Produces block.
 - [ ] **Step 4: Run** the gates — Expected: PASS.
 - [ ] **Step 5: Commit** `Follow-up turns on a conversation` (body names the race and object-level authorization defences and their tests).

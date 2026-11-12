@@ -1,8 +1,8 @@
-use alert_sleuth_domain::investigation::{CaseStatus, LeadStatus, Origin, Stance, Strength};
-use alert_sleuth_domain::run::RunStatus;
-use alert_sleuth_domain::tools::{Layer, Switches, ToolCategory};
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_store::{
+use basile_domain::investigation::{CaseStatus, LeadStatus, Origin, Stance, Strength};
+use basile_domain::run::RunStatus;
+use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_domain::{Access, Membership, TeamRole};
+use basile_store::{
     PgPool, audit, cases, connect, jobs, local_accounts, map, sessions, settings, teams,
     tool_policy, users,
 };
@@ -317,7 +317,7 @@ async fn claim_skips_locked_jobs() {
 #[tokio::test]
 async fn ping_succeeds_on_live_pool() {
     let pool = pool().await;
-    assert!(alert_sleuth_store::ping(&pool).await.is_ok());
+    assert!(basile_store::ping(&pool).await.is_ok());
 }
 
 #[tokio::test]
@@ -708,7 +708,7 @@ async fn purge_failures_drops_only_rows_before_the_cutoff() {
 }
 
 async fn fresh_case(
-    conn: &mut alert_sleuth_store::PgConnection,
+    conn: &mut basile_store::PgConnection,
 ) -> (Uuid, Uuid, cases::Case, cases::Run) {
     let team = teams::create(conn, &format!("team-{}", Uuid::new_v4()))
         .await
@@ -1079,7 +1079,7 @@ async fn add_run_in_tx(
     question: &str,
     connectors: &[String],
 ) -> cases::AddRun {
-    let mut tx = alert_sleuth_store::begin(pool).await.unwrap();
+    let mut tx = basile_store::begin(pool).await.unwrap();
     let out = cases::add_run(
         &mut tx,
         case_id,
@@ -1096,7 +1096,7 @@ async fn add_run_in_tx(
     out
 }
 
-async fn conclude(conn: &mut alert_sleuth_store::PgConnection, run_id: Uuid) {
+async fn conclude(conn: &mut basile_store::PgConnection, run_id: Uuid) {
     cases::set_run_state(
         conn,
         run_id,
@@ -1192,7 +1192,7 @@ fn fresh_source() -> String {
 }
 
 async fn alias(
-    conn: &mut alert_sleuth_store::PgConnection,
+    conn: &mut basile_store::PgConnection,
     entity: &str,
     source: &str,
     selector: &str,
@@ -1600,7 +1600,7 @@ async fn concurrent_set_keeps_one_row() {
 }
 
 async fn count(
-    conn: &mut alert_sleuth_store::PgConnection,
+    conn: &mut basile_store::PgConnection,
     sql: &str,
     id: impl for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send,
 ) -> i64 {
@@ -1619,7 +1619,7 @@ async fn leads_create_link_upsert() {
     let ev = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
         .await
         .unwrap();
-    let id = alert_sleuth_store::leads::create(
+    let id = basile_store::leads::create(
         &mut conn,
         case.id.0,
         "bad deploy",
@@ -1629,14 +1629,14 @@ async fn leads_create_link_upsert() {
     .await
     .unwrap();
 
-    alert_sleuth_store::leads::link(&mut conn, id, ev, Stance::For, Strength::Weak)
+    basile_store::leads::link(&mut conn, id, ev, Stance::For, Strength::Weak)
         .await
         .unwrap();
-    alert_sleuth_store::leads::link(&mut conn, id, ev, Stance::Against, Strength::Strong)
+    basile_store::leads::link(&mut conn, id, ev, Stance::Against, Strength::Strong)
         .await
         .unwrap();
 
-    let lead = alert_sleuth_store::leads::get(&mut conn, id)
+    let lead = basile_store::leads::get(&mut conn, id)
         .await
         .unwrap()
         .unwrap();
@@ -1646,13 +1646,13 @@ async fn leads_create_link_upsert() {
     );
     assert_eq!(lead.created_by.unwrap().0, user);
     assert_eq!(
-        alert_sleuth_store::leads::for_case(&mut conn, case.id.0)
+        basile_store::leads::for_case(&mut conn, case.id.0)
             .await
             .unwrap()
             .len(),
         1
     );
-    let links = alert_sleuth_store::leads::links_for_case(&mut conn, case.id.0)
+    let links = basile_store::leads::links_for_case(&mut conn, case.id.0)
         .await
         .unwrap();
     assert_eq!(links.len(), 1);
@@ -1673,20 +1673,20 @@ async fn lead_status_and_cascade() {
     let gone = cases::add_evidence(&mut conn, new_evidence(case.id.0, run.id.0, "admitted"))
         .await
         .unwrap();
-    let id = alert_sleuth_store::leads::create(&mut conn, case.id.0, "cache", Origin::Agent, None)
+    let id = basile_store::leads::create(&mut conn, case.id.0, "cache", Origin::Agent, None)
         .await
         .unwrap();
-    alert_sleuth_store::leads::link(&mut conn, id, keep, Stance::For, Strength::Moderate)
+    basile_store::leads::link(&mut conn, id, keep, Stance::For, Strength::Moderate)
         .await
         .unwrap();
-    alert_sleuth_store::leads::link(&mut conn, id, gone, Stance::For, Strength::Moderate)
+    basile_store::leads::link(&mut conn, id, gone, Stance::For, Strength::Moderate)
         .await
         .unwrap();
 
-    alert_sleuth_store::leads::set_status(&mut conn, id, LeadStatus::Dismissed, Some("noise"))
+    basile_store::leads::set_status(&mut conn, id, LeadStatus::Dismissed, Some("noise"))
         .await
         .unwrap();
-    let lead = alert_sleuth_store::leads::get(&mut conn, id)
+    let lead = basile_store::leads::get(&mut conn, id)
         .await
         .unwrap()
         .unwrap();
@@ -1771,7 +1771,7 @@ async fn case_close_and_reopen() {
     let pool = pool().await;
     let mut conn = pool.acquire().await.unwrap();
     let (_, user, case, _) = fresh_case(&mut conn).await;
-    let lead = alert_sleuth_store::leads::create(&mut conn, case.id.0, "disk", Origin::Agent, None)
+    let lead = basile_store::leads::create(&mut conn, case.id.0, "disk", Origin::Agent, None)
         .await
         .unwrap();
 
@@ -1833,7 +1833,7 @@ async fn question_payload_carries_leads() {
     let mut conn = pool.acquire().await.unwrap();
     let (_, _, case, run) = fresh_case(&mut conn).await;
     conclude(&mut conn, run.id.0).await;
-    let mut tx = alert_sleuth_store::begin(&pool).await.unwrap();
+    let mut tx = basile_store::begin(&pool).await.unwrap();
     let out = cases::add_run(
         &mut tx,
         case.id.0,

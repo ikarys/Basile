@@ -1,46 +1,46 @@
-{{- define "alert-sleuth.name" -}}
+{{- define "basile.name" -}}
 {{- .Chart.Name -}}
 {{- end }}
 
-{{- define "alert-sleuth.fullname" -}}
+{{- define "basile.fullname" -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
-{{- define "alert-sleuth.labels" -}}
-app.kubernetes.io/name: {{ include "alert-sleuth.name" . }}
+{{- define "basile.labels" -}}
+app.kubernetes.io/name: {{ include "basile.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end }}
 
-{{- define "alert-sleuth.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "alert-sleuth.name" . }}
+{{- define "basile.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "basile.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
-{{- define "alert-sleuth.serviceAccountName" -}}
+{{- define "basile.serviceAccountName" -}}
 {{- if .Values.serviceAccount.name -}}
 {{- .Values.serviceAccount.name -}}
 {{- else -}}
-{{- include "alert-sleuth.fullname" . -}}
+{{- include "basile.fullname" . -}}
 {{- end -}}
 {{- end }}
 
-{{- define "alert-sleuth.existingSecret" -}}
+{{- define "basile.existingSecret" -}}
 {{- required "existingSecret is required" .Values.existingSecret -}}
 {{- end }}
 
-{{- define "alert-sleuth.configName" -}}
-{{- printf "%s-config" (include "alert-sleuth.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "basile.configName" -}}
+{{- printf "%s-config" (include "basile.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
-{{- define "alert-sleuth.migrateJobName" -}}
-{{- printf "%s-migrate" (include "alert-sleuth.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- define "basile.migrateJobName" -}}
+{{- printf "%s-migrate" (include "basile.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end }}
 
 # Centralize config so the checksum and ConfigMap cannot drift.
-{{- define "alert-sleuth.configData" -}}
+{{- define "basile.configData" -}}
 {{- $cfg := .Values.config -}}
 {{- $publicUrl := required "config.publicUrl is required" $cfg.publicUrl -}}
 {{- $oidcIssuerUrl := required "config.oidcIssuerUrl is required" $cfg.oidcIssuerUrl -}}
@@ -86,11 +86,11 @@ LLM_MAX_TOKENS: {{ $cfg.llmMaxTokens | quote }}
 LLM_TIMEOUT_SECS: {{ $cfg.llmTimeoutSecs | quote }}
 {{- end }}
 {{- if .Values.tools }}
-TOOLS_FILE: "/etc/alert-sleuth/tools.yaml"
+TOOLS_FILE: "/etc/basile/tools.yaml"
 tools.yaml: {{ .Values.tools | quote }}
 {{- end }}
 {{- if .Values.mcp }}
-MCP_FILE: "/etc/alert-sleuth/mcp.yaml"
+MCP_FILE: "/etc/basile/mcp.yaml"
 mcp.yaml: {{ .Values.mcp | quote }}
 {{- end }}
 {{- end }}

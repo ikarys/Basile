@@ -3,7 +3,7 @@
 //! Everything here is platform-wide. Selectors, entity names and notes come from models and
 //! admins, so every value is bound, never spliced into SQL.
 
-use alert_sleuth_domain::memory::{self, EVICT_AFTER_MISSES, SEARCH_LIMIT};
+use basile_domain::memory::{self, EVICT_AFTER_MISSES, SEARCH_LIMIT};
 use chrono::{DateTime, Utc};
 use rango::Result;
 use serde::Serialize;

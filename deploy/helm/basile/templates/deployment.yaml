@@ -2,28 +2,28 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "alert-sleuth.fullname" . }}
+  name: {{ include "basile.fullname" . }}
   labels:
-    {{- include "alert-sleuth.labels" . | nindent 4 }}
+    {{- include "basile.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      {{- include "alert-sleuth.selectorLabels" . | nindent 6 }}
+      {{- include "basile.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "alert-sleuth.selectorLabels" . | nindent 8 }}
+        {{- include "basile.selectorLabels" . | nindent 8 }}
       annotations:
         # Roll pods when non-secret config changes.
-        checksum/config: {{ include "alert-sleuth.configData" . | sha256sum }}
+        checksum/config: {{ include "basile.configData" . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
       # The app does not need cluster API access.
       automountServiceAccountToken: false
-      serviceAccountName: {{ include "alert-sleuth.serviceAccountName" . }}
+      serviceAccountName: {{ include "basile.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -36,7 +36,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: alert-sleuth
+        - name: basile
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
@@ -45,15 +45,15 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: {{ include "alert-sleuth.configName" . }}
+                name: {{ include "basile.configName" . }}
             - secretRef:
                 # Required so a missing secret fails fast.
-                name: {{ include "alert-sleuth.existingSecret" . }}
+                name: {{ include "basile.existingSecret" . }}
           {{- if or .Values.tools .Values.mcp }}
           # Mount file-backed config only when present to keep the pod surface small.
           volumeMounts:
             - name: config
-              mountPath: /etc/alert-sleuth
+              mountPath: /etc/basile
               readOnly: true
           {{- end }}
           readinessProbe:
@@ -82,7 +82,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ include "alert-sleuth.configName" . }}
+            name: {{ include "basile.configName" . }}
       {{- end }}
       terminationGracePeriodSeconds: 30
       {{- with .Values.nodeSelector }}

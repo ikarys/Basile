@@ -9,17 +9,17 @@ use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::time::Duration;
 
-use alert_sleuth_domain::policy::{self, Action, Scope};
-use alert_sleuth_domain::run::RunStatus;
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::cases::{self, AddRun, Case, CaseSummary, Evidence, Run, Step};
-use alert_sleuth_store::{PgConnection, jobs, settings, teams};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post, put};
+use basile_domain::policy::{self, Action, Scope};
+use basile_domain::run::RunStatus;
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::cases::{self, AddRun, Case, CaseSummary, Evidence, Run, Step};
+use basile_store::{PgConnection, jobs, settings, teams};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ async fn open(
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
     {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&state.pool).await?;
         if !teams::exists(&mut conn, body.team_id).await? {
             return Err(ApiError::NotFound);
         }
@@ -151,7 +151,7 @@ async fn open(
     let map = map_for(&state, &connectors)
         .await
         .map_err(ApiError::Internal)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let budget = settings::load(&mut tx).await?.budget();
     let (case, run) = cases::create(
         &mut tx,
@@ -183,7 +183,7 @@ async fn open(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(Json(json!({ "id": case.id.0 })))
 }
 
@@ -197,7 +197,7 @@ async fn follow_up(
     Json(body): Json<FollowUpBody>,
 ) -> ApiResult<Json<Value>> {
     let team_id = {
-        let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+        let mut conn = basile_store::acquire(&state.pool).await?;
         authorized_case(&state, &user, &mut conn, id, Action::RunTool)
             .await?
             .1
@@ -223,7 +223,7 @@ async fn follow_up(
     let map = map_for(&state, &connectors)
         .await
         .map_err(ApiError::Internal)?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let leads = leads::turn_section(&mut tx, id)
         .await
         .map_err(ApiError::Internal)?;
@@ -263,7 +263,7 @@ async fn follow_up(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(Json(json!({ "run_id": run.id.0 })))
 }
 
@@ -274,7 +274,7 @@ async fn list(
 ) -> ApiResult<Json<Vec<ListedCase>>> {
     user.require(&state, Action::ViewPortal, Scope::Platform)
         .await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let visible: HashMap<Uuid, String> = teams::list(&mut conn)
         .await?
         .iter()
@@ -419,7 +419,7 @@ async fn detail(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let (case, team_id) = authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
     let mut runs = Vec::new();
     for run in cases::runs_for_case(&mut conn, id).await? {
@@ -501,7 +501,7 @@ async fn evidence(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let row = cases::get_evidence(&mut conn, id)
         .await?
         .ok_or(ApiError::NotFound)?;
@@ -522,7 +522,7 @@ struct Tail {
 }
 
 async fn poll(tail: &Tail) -> Option<(Run, Vec<Step>)> {
-    let mut conn = alert_sleuth_store::acquire(&tail.state.pool).await.ok()?;
+    let mut conn = basile_store::acquire(&tail.state.pool).await.ok()?;
     let run = cases::get_run(&mut conn, tail.run_id).await.ok()??;
     let steps = cases::steps_after(&mut conn, tail.run_id, tail.last)
         .await
@@ -574,7 +574,7 @@ async fn events(
     Query(query): Query<EventsQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     authorized_case(&state, &user, &mut conn, id, Action::ViewTeam).await?;
     let run = match query.run {
         Some(run_id) => cases::get_run(&mut conn, run_id)
@@ -605,7 +605,7 @@ async fn cancel(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     authorized_case(&state, &user, &mut tx, id, Action::RunTool).await?;
     let run = cases::run_for_case(&mut tx, id)
         .await?
@@ -625,6 +625,6 @@ async fn cancel(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

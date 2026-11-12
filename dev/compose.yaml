@@ -1,6 +1,6 @@
 # Local stand-ins for the services the platform talks to (just sim-up / just sim-down).
 # Dev only: anonymous Grafana admin and default passwords, bound to 127.0.0.1.
-name: alert-sleuth-sim
+name: basile-sim
 
 services:
   prometheus:

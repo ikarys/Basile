@@ -1,4 +1,4 @@
-//! alert-sleuth HTTP server: auth, API and portal.
+//! basile HTTP server: auth, API and portal.
 
 mod admin;
 pub mod ai;
@@ -15,14 +15,14 @@ mod settings_api;
 pub mod tool_toggles;
 pub mod tools;
 
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_store::{PgPool, users};
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Json;
 use axum::routing::{any, get, post, put};
+use basile_domain::policy::{Action, Scope};
+use basile_store::{PgPool, users};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
@@ -45,8 +45,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub oidc: Option<Arc<Oidc>>,
     pub tools: Arc<tools::Registry>,
-    pub llm: Option<Arc<alert_sleuth_connectors::llm::Llm>>,
-    pub mcp: Arc<Vec<alert_sleuth_connectors::mcp::McpServer>>,
+    pub llm: Option<Arc<basile_connectors::llm::Llm>>,
+    pub mcp: Arc<Vec<basile_connectors::mcp::McpServer>>,
 }
 
 /// Build the HTTP application.
@@ -115,7 +115,7 @@ async fn healthz() -> &'static str {
 }
 
 async fn readyz(State(state): State<AppState>) -> Result<&'static str, (StatusCode, &'static str)> {
-    match alert_sleuth_store::ping(&state.pool).await {
+    match basile_store::ping(&state.pool).await {
         Ok(_) => Ok("ok"),
         Err(_) => Err((StatusCode::SERVICE_UNAVAILABLE, "db unavailable")),
     }
@@ -132,7 +132,7 @@ async fn not_found() -> (StatusCode, Json<serde_json::Value>) {
 struct MembershipView {
     team_id: uuid::Uuid,
     team_name: String,
-    role: alert_sleuth_domain::TeamRole,
+    role: basile_domain::TeamRole,
 }
 
 #[derive(Serialize)]
@@ -150,13 +150,12 @@ async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<
     user.require(&state, Action::ViewPortal, Scope::Platform)
         .await?;
 
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    let names: std::collections::HashMap<uuid::Uuid, String> =
-        alert_sleuth_store::teams::list(&mut conn)
-            .await?
-            .into_iter()
-            .map(|team| (team.id.0, team.name.to_string()))
-            .collect();
+    let mut conn = basile_store::acquire(&state.pool).await?;
+    let names: std::collections::HashMap<uuid::Uuid, String> = basile_store::teams::list(&mut conn)
+        .await?
+        .into_iter()
+        .map(|team| (team.id.0, team.name.to_string()))
+        .collect();
     // A membership whose team was deleted after login is dropped from the view only; the policy still sees the snapshot.
     let memberships = user
         .principal
@@ -202,7 +201,7 @@ async fn set_locale(
     if locale.is_some_and(|tag| !SUPPORTED_LOCALES.contains(&tag)) {
         return Err(ApiError::BadRequest("invalid_locale"));
     }
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     users::set_locale(&mut conn, user.user_id, locale).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,12 +1,12 @@
 //! Admin endpoints for platform connection health and usage.
 
-use alert_sleuth_connectors::llm::{Llm, extract_json};
-use alert_sleuth_connectors::mcp::{McpServer, McpTool};
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_store::PgConnection;
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use axum::extract::{Query, State};
 use axum::response::Json;
+use basile_connectors::llm::{Llm, extract_json};
+use basile_connectors::mcp::{McpServer, McpTool};
+use basile_domain::policy::{Action, Scope};
+use basile_store::PgConnection;
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ pub(crate) struct UsageQuery {
 pub(crate) struct UsageResponse {
     days: i64,
     since: String,
-    totals: Vec<alert_sleuth_store::usage::UsageTotal>,
+    totals: Vec<basile_store::usage::UsageTotal>,
     prompt_tokens: i64,
     completion_tokens: i64,
     calls: i64,
@@ -165,7 +165,7 @@ pub(crate) async fn llm_test(
         Err(error) => {
             // No tokens are known when the call itself failed, so only the audit row is written.
             if matches!(error, ApiError::Internal(_)) {
-                let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+                let mut conn = basile_store::acquire(&state.pool).await?;
                 record_audit(&mut conn, &user, Outcome::Error, json!({ "model": model })).await?;
             }
             return Err(error);
@@ -183,7 +183,7 @@ pub(crate) async fn llm_test(
     };
 
     // Tokens are spent even when the reply is unusable, so usage is committed either way.
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     ai::record_usage(
         &mut tx,
         &user.principal.subject,
@@ -204,7 +204,7 @@ pub(crate) async fn llm_test(
         }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
 
     let reply = reply
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("model reply is not a JSON object")))?;
@@ -231,8 +231,8 @@ pub(crate) async fn usage(
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let since = chrono::Utc::now() - chrono::Duration::days(days);
 
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
-    let totals = alert_sleuth_store::usage::totals_since(&mut conn, since).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
+    let totals = basile_store::usage::totals_since(&mut conn, since).await?;
 
     let prompt_tokens = totals.iter().map(|total| total.prompt_tokens).sum();
     let completion_tokens = totals.iter().map(|total| total.completion_tokens).sum();

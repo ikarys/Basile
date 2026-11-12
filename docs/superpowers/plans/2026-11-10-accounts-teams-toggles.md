@@ -44,7 +44,7 @@
   - minimum length 12 characters, counted as `chars()`;
   - maximum length 256 (a DoS guard on the hash);
   - no composition rules.
-- The first admin is created by `alert-sleuth create-admin <username>`. The password is read from the TTY twice, never from an argument, an env var or a file.
+- The first admin is created by `basile create-admin <username>`. The password is read from the TTY twice, never from an argument, an env var or a file.
 - An unknown user and a wrong password take the same time and return the same error code, `invalid_credentials`.
 - Login failures are throttled per account (5 in 15 min) and per source address (20 in 15 min). Both are audited. A throttled attempt returns 429 `too_many_attempts`, and the password is not checked.
 - New accounts get a one-time set-password link:
@@ -146,9 +146,9 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
     - `"日本語のパスワードです12"` (12 chars) is Ok;
     - 11 ASCII chars is TooShort;
     - 257 chars is TooLong.
-- [ ] **Step 2:** `cargo test -p alert-sleuth-domain`. Expected: compile failure on the missing items.
+- [ ] **Step 2:** `cargo test -p basile-domain`. Expected: compile failure on the missing items.
 - [ ] **Step 3: Implement.** Put the reviewed rule in `effective`: `tool.reviewed || tool.category == Read || ceiling.overrides.contains_key(&tool.name)`.
-- [ ] **Step 4:** `cargo test -p alert-sleuth-domain`. Expected: PASS. The server does not compile yet; Task 3 fixes it. Commit with only the domain tests green, and state that in the message.
+- [ ] **Step 4:** `cargo test -p basile-domain`. Expected: PASS. The server does not compile yet; Task 3 fixes it. Commit with only the domain tests green, and state that in the message.
 - [ ] **Step 5: Commit.** Message: `Add team access, scoped policy and effective toolset to the domain`.
 
 ### Task 2: Store: teams, local credentials, login failures, tool catalog
@@ -226,7 +226,7 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
   - `ceiling_and_team_layers_are_distinct`.
 - [ ] **Step 2:** `just test`. Expected: the store tests fail.
 - [ ] **Step 3: Implement** with `raw`/`raw_execute` and `SqlValue`, following `users.rs`. Hash set tokens with the existing `sessions::hash_token` and generate them with `random_hex`.
-- [ ] **Step 4:** `TEST_DATABASE_URL=… cargo test -p alert-sleuth-store`. Expected: PASS.
+- [ ] **Step 4:** `TEST_DATABASE_URL=… cargo test -p basile-store`. Expected: PASS.
 - [ ] **Step 5: Commit.** Message: `Store teams, local credentials, login failures and tool policies`.
 
 ### Task 3: Server: Access in the session, OIDC login through team mappings
@@ -249,7 +249,7 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
   - Per-team cards are left out on purpose; they come with sub-project 2, where cases carry a team.
   - Update `config/tools.example.yaml`, which uses `admin` today, so it maps to `team_admin`.
 - Modify: `crates/server/src/connections.rs`, `crates/server/src/audit_api.rs`: `Scope::Platform`.
-- Modify: `deploy/helm/alert-sleuth/templates/_helpers.tpl`, `values.yaml`, `docs/platform-design.md` (the env var names).
+- Modify: `deploy/helm/basile/templates/_helpers.tpl`, `values.yaml`, `docs/platform-design.md` (the env var names).
 - Test: `crates/server/tests/common`, which grows a helper `login_with(access: Access)`. Update the existing tests.
 
 **Interfaces:**
@@ -438,7 +438,7 @@ Accepted exception, for the maintainer to confirm: the set-password link is show
   - why argon2 (RustCrypto) and rpassword;
   - the link instead of email;
   - the throttle in Postgres instead of in memory, which holds across replicas.
-- Modify: `README.md` configuration table: `AUTH_SOURCES`, `PLATFORM_ADMIN_GROUPS`, `CLIENT_IP_HEADER`, `READ_ONLY_MODE`; `create-admin` usage, e.g. `kubectl exec -it … -- alert-sleuth create-admin alice`.
+- Modify: `README.md` configuration table: `AUTH_SOURCES`, `PLATFORM_ADMIN_GROUPS`, `CLIENT_IP_HEADER`, `READ_ONLY_MODE`; `create-admin` usage, e.g. `kubectl exec -it … -- basile create-admin alice`.
 - Modify: `ARCHITECTURE.md`: the domain owns access and toolset rules.
 
 - [ ] **Step 1:** check every SECURITY.md test name: `grep -rn "<name>" crates` finds each one.

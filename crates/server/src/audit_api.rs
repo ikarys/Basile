@@ -1,9 +1,9 @@
 //! The audit log listing endpoint.
 
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_store::audit;
 use axum::extract::{Query, State};
 use axum::response::Json;
+use basile_domain::policy::{Action, Scope};
+use basile_store::audit;
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
@@ -63,7 +63,7 @@ pub(crate) async fn audit_handler(
         limit,
     };
 
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
 
     let events = audit::list(&mut conn, &filter).await?;
 

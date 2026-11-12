@@ -68,12 +68,12 @@ as a direct call; prompt rules teach the method.
     `truncated = true` → no `records` in the output.
   - `json_body` unit cases: whole JSON → `Some((raw, 0))`; preamble + `{...}` → offset = chars
     of the preamble lines including their newlines.
-- [ ] **Step 2:** `cargo test -p alert-sleuth-forensics preamble` → FAIL (`json_body` missing).
+- [ ] **Step 2:** `cargo test -p basile-forensics preamble` → FAIL (`json_body` missing).
 - [ ] **Step 3:** implement `json_body`; `json_shape` calls it, parses the body, and passes the
   preamble length to the header: `Ctx` gains `preamble: usize`; `assemble` appends
   `, after a <k>-char preamble` to the header when `k > 0`. NDJSON (`Parsed::Lines`) is tried
   only on the whole `raw`, as today.
-- [ ] **Step 4:** `cargo test -p alert-sleuth-forensics` → PASS (all, old digest tests included).
+- [ ] **Step 4:** `cargo test -p basile-forensics` → PASS (all, old digest tests included).
 - [ ] **Step 5:** commit `forensics: digest skips a short prose preamble before JSON`.
 
 ### Task 2: Name patterns in the records digest
@@ -92,7 +92,7 @@ as a direct call; prompt rules teach the method.
   - `patterns_ordered_by_count_then_name` and `patterns_cut_with_more_suffix`: at a small
     budget (400 chars) the line ends with `<k> more patterns`, and the first pattern listed has
     the highest count (ties broken by name).
-- [ ] **Step 2:** `cargo test -p alert-sleuth-forensics patterns` → FAIL.
+- [ ] **Step 2:** `cargo test -p basile-forensics patterns` → FAIL.
 - [ ] **Step 3:** in `records`, keep a second per-field map `pattern -> count` (pattern =
   every run of ASCII digits replaced by `<n>`) for string values, alongside the capped value
   map; do not drop it at 10 distinct values. When the value map was dropped (> 10 distinct) and
@@ -100,7 +100,7 @@ as a direct call; prompt rules teach the method.
   `<field> string: <v> values, <p> patterns: <pat> ×<c>, …` sorted by count desc then pattern,
   cut to half the digest budget with `<k> more patterns`. Count distinct values with a
   `HashSet<&str>` (linear, no cap: input is already ≤ `RAW_MAX_CHARS`).
-- [ ] **Step 4:** `cargo test -p alert-sleuth-forensics` → PASS. Then run the probe:
+- [ ] **Step 4:** `cargo test -p basile-forensics` → PASS. Then run the probe:
   `cd /home/tony/.claude/jobs/8c26b579/tmp/dprobe && CARGO_TARGET_DIR=/home/tony/workspace/alert-sleuth/target cargo run -q -- ../li_joined.txt`
   → output shows `after a 18-char preamble` and `395 values`.
 - [ ] **Step 5:** commit `forensics: records digest folds dated names into patterns`.
@@ -109,12 +109,12 @@ as a direct call; prompt rules teach the method.
 
 **Files:** Modify `crates/server/src/detective/run.rs` (`search_page`, ~881; unit tests ~1036).
 
-**Interfaces:** Consumes `alert_sleuth_forensics::json_body`.
+**Interfaces:** Consumes `basile_forensics::json_body`.
 
 - [ ] **Step 1: test** `search_page_pretty_prints_after_a_preamble`: raw =
   `"Found 3 indices:\n[{\"index\":\"a\"},{\"index\":\"b\"},{\"index\":\"c\"}]"`, query `"\"index\""`
   → 3 matching lines; the header line never contains `Found`.
-- [ ] **Step 2:** `cargo test -p alert-sleuth-server search_page` → FAIL (1 match).
+- [ ] **Step 2:** `cargo test -p basile-server search_page` → FAIL (1 match).
 - [ ] **Step 3:** pretty-print `json_body(raw)`'s body when it parses to an object or array;
   the preamble is dropped from the searched text (it is in the raw evidence anyway).
 - [ ] **Step 4:** same command → PASS.
@@ -141,7 +141,7 @@ as a direct call; prompt rules teach the method.
   (`#[serde(default = "default_mcp_calls")]`; 0 would block every MCP call of a resumed run),
   and `Used` without `mcp_calls` → 0; settings tests for the three keys: default, below and
   above range refused (follow the existing tests for `discovery_max_tool_calls`).
-- [ ] **Step 2:** `cargo test -p alert-sleuth-domain` → FAIL.
+- [ ] **Step 2:** `cargo test -p basile-domain` → FAIL.
 - [ ] **Step 3:** implement; update `DEFS` (now 11 entries) and whatever counts it.
 - [ ] **Step 4:** `cargo test --workspace` → PASS (settings API tests may list the keys: update
   them).
@@ -204,10 +204,10 @@ evidence's digest cut to `search_max_chars / n` chars.
     counter, sleeps 50 ms, records the max, decrements → max ≤ 4 and > 1.
   - Existing tests that assert the tool list or prompt tools (grep `memory_search` in
     `crates/server/tests`) gain `fan_out`.
-- [ ] **Step 2:** `cargo test -p alert-sleuth-server --test detective fan_out` → FAIL.
+- [ ] **Step 2:** `cargo test -p basile-server --test detective fan_out` → FAIL.
 - [ ] **Step 3:** refactor `call_mcp` and run the whole detective suite (must stay green), then
   implement `fan_out`.
-- [ ] **Step 4:** `cargo test -p alert-sleuth-server` → PASS.
+- [ ] **Step 4:** `cargo test -p basile-server` → PASS.
 - [ ] **Step 5:** commit `server: fan_out runs bounded MCP calls for one model decision`.
 
 ### Task 6: Prompt rules, docs, security claims
@@ -220,7 +220,7 @@ evidence's digest cut to `search_max_chars / n` chars.
 
 - [ ] **Step 1: test**: the prompt test asserts `DISCOVERY_SYSTEM` contains
   `differ only by a date or a number` and `fan_out`, and `SYSTEM` contains `never \`*\``.
-- [ ] **Step 2:** `cargo test -p alert-sleuth-server prompt` → FAIL.
+- [ ] **Step 2:** `cargo test -p basile-server prompt` → FAIL.
 - [ ] **Step 3:** add the rules of spec section 3 verbatim in meaning, one bullet each, before
   the `[digest]` bullet; SECURITY.md and README text.
 - [ ] **Step 4:** `just test && just lint && cargo fmt --all --check && just secrets` → all pass.
@@ -232,6 +232,6 @@ Needs the user's consent to start the app (`just sim-up`, server, discovery run 
 or API).
 
 - [ ] Run one discovery on the ES sim; read `run.used` and the steps from the DB
-  (`docker exec -i devpg psql -U dev -d alert_sleuth`).
+  (`docker exec -i devpg psql -U dev -d basile`).
 - [ ] Write the numbers next to the baseline in spec section 1 (tool calls, MCP calls, tokens,
   seconds, families and fields recorded); commit `docs: tooled discovery measured after`.

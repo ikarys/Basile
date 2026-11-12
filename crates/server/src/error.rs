@@ -1,8 +1,8 @@
 //! API error type and response conversion.
 
-use alert_sleuth_store::Error as StoreError;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
+use basile_store::Error as StoreError;
 use serde_json::json;
 
 /// Errors returned by API handlers.

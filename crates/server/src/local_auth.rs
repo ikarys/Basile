@@ -4,9 +4,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 
-use alert_sleuth_domain::password::{self, PasswordError};
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::{Error as StoreError, PgPool, local_accounts, sessions, users};
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axum::Extension;
 use axum::Router;
@@ -15,6 +12,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum_extra::extract::cookie::CookieJar;
+use basile_domain::password::{self, PasswordError};
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::{Error as StoreError, PgPool, local_accounts, sessions, users};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::json;
@@ -140,7 +140,7 @@ async fn login(
     // The attempt is recorded before the password is checked (and the user key cleared on
     // success), so parallel guesses count against the limit while they are still verifying.
     // The IP row is dropped again on success, so only failed attempts spend the IP budget.
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let ip_attempt = local_accounts::admit_attempt(
         &mut tx,
         &user_key,
@@ -150,8 +150,8 @@ async fn login(
         MAX_FAILURES_PER_IP,
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    basile_store::commit(tx).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let Some(ip_attempt) = ip_attempt else {
         record_denied(&mut conn, &actor, "throttled").await?;
         return Err(ApiError::TooManyAttempts);
@@ -204,7 +204,7 @@ async fn login(
 }
 
 async fn record_denied(
-    conn: &mut alert_sleuth_store::PgConnection,
+    conn: &mut basile_store::PgConnection,
     actor: &str,
     reason: &str,
 ) -> ApiResult<()> {
@@ -236,7 +236,7 @@ async fn set_password(
     require_local(&state)?;
     // The token is validated first and locked, so an anonymous junk request costs one indexed
     // lookup and never reaches argon2.
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let user_id = local_accounts::lock_set_token(&mut tx, &body.token)
         .await?
         .ok_or(ApiError::BadRequest("invalid_token"))?;
@@ -276,7 +276,7 @@ async fn set_password(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -296,7 +296,7 @@ pub async fn create_admin(pool: &PgPool, username: &str) -> anyhow::Result<()> {
     })?;
     let hash = hash_password(&password).map_err(|e| anyhow::anyhow!("hashing failed: {e}"))?;
 
-    let mut tx = alert_sleuth_store::begin(pool).await?;
+    let mut tx = basile_store::begin(pool).await?;
     let (_, token) = match local_accounts::create(&mut tx, username, username, None, true).await {
         Ok(created) => created,
         Err(StoreError::UniqueViolation { .. }) => {
@@ -320,7 +320,7 @@ pub async fn create_admin(pool: &PgPool, username: &str) -> anyhow::Result<()> {
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     println!("created");
     Ok(())
 }

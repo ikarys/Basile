@@ -3,7 +3,7 @@ App is reachable at:
 {{- if .Values.ingress.enabled }}
 https://{{ .Values.ingress.host }}
 {{- else }}
-kubectl port-forward svc/{{ include "alert-sleuth.fullname" . }} 8080:{{ .Values.service.port }}
+kubectl port-forward svc/{{ include "basile.fullname" . }} 8080:{{ .Values.service.port }}
 {{- end }}
 
 The Secret {{ .Values.existingSecret }} must contain:

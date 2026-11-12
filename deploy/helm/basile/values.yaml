@@ -1,6 +1,6 @@
 # Image settings; empty tag means use the chart appVersion for reproducible releases.
 image:
-  repository: ghcr.io/ikarys/alert-sleuth
+  repository: ghcr.io/ikarys/basile
   tag: ""
   pullPolicy: IfNotPresent
 # Private registries may need pull secrets.

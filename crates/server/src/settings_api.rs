@@ -1,15 +1,15 @@
 //! Platform settings routes. Every route is `ManagePlatform` on the platform scope; values
 //! are checked against the closed list in the domain before they reach the store.
 
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_domain::settings::{DEFS, SettingDef, check, def};
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::settings;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, put};
+use basile_domain::policy::{Action, Scope};
+use basile_domain::settings::{DEFS, SettingDef, check, def};
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::settings;
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -27,7 +27,7 @@ pub fn routes() -> Router<AppState> {
 async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<Value>>> {
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let stored = settings::rows(&mut conn).await?;
     let view = |d: &SettingDef| {
         let value = stored
@@ -59,7 +59,7 @@ async fn update(
         }
         None => return Err(invalid()),
     };
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let old = match new {
         Some(value) => settings::set(&mut tx, def.key, value, user.user_id).await?,
         None => settings::reset(&mut tx, def.key).await?,
@@ -76,6 +76,6 @@ async fn update(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

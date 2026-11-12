@@ -6,17 +6,17 @@
 
 use std::collections::BTreeMap;
 
-use alert_sleuth_connectors::mcp::McpServer;
-use alert_sleuth_domain::policy::{self, Action, Scope};
-use alert_sleuth_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
-use alert_sleuth_store::audit::{AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::tool_policy::{self, ToolRow};
-use alert_sleuth_store::{PgConnection, audit, teams};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, put};
+use basile_connectors::mcp::McpServer;
+use basile_domain::policy::{self, Action, Scope};
+use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
+use basile_store::audit::{AuditAction, NewAuditEvent, Outcome};
+use basile_store::tool_policy::{self, ToolRow};
+use basile_store::{PgConnection, audit, teams};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -196,7 +196,7 @@ async fn list_tools(
         descriptions.insert(tool.name, tool.description);
     }
 
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     if let Some(team) = query.team {
         require_team(&mut conn, team).await?;
     }
@@ -266,7 +266,7 @@ async fn get_policy(
 ) -> ApiResult<Json<Option<LayerView>>> {
     require_scope(&state, &user, query.team).await?;
     source(&state, &source_id)?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     if let Some(team) = query.team {
         require_team(&mut conn, team).await?;
     }
@@ -344,7 +344,7 @@ async fn put_policy(
         overrides: body.overrides,
     });
 
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     match (body.team_id, &layer) {
         (None, Some(layer)) => tool_policy::set_layer(&mut tx, None, &source_id, layer).await?,
         // The ceiling is never deleted: an absent ceiling and an all-off one mean the same.
@@ -386,7 +386,7 @@ async fn put_policy(
         }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -410,7 +410,7 @@ async fn put_tool(
         .as_deref()
         .map(|raw| ToolCategory::parse(raw).ok_or_else(invalid))
         .transpose()?;
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     tool_policy::catalog(&mut tx, &source_id)
         .await?
         .iter()
@@ -429,7 +429,7 @@ async fn put_tool(
         }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

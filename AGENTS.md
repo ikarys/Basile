@@ -1,6 +1,6 @@
 # Agent instructions
 
-alert-sleuth is a self-hosted SRE/Ops platform with a Rust workspace and a React web UI deployed on Kubernetes.
+basile is a self-hosted SRE/Ops platform with a Rust workspace and a React web UI deployed on Kubernetes.
 `crates/domain` defines roles, group-to-role mapping, and the single authorization policy.
 `crates/store` provides Postgres persistence, sessions, audit, AI usage ledger, and a job queue.
 `crates/connectors` provides outbound LLM and MCP clients.

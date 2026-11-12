@@ -53,7 +53,7 @@ the architecture in [ARCHITECTURE.md](ARCHITECTURE.md), the audit reports in [au
 
 ## AI assistance
 
-Most of alert-sleuth's code and text is AI-written. The maintainer frames each change, reads it
+Most of basile's code and text is AI-written. The maintainer frames each change, reads it
 and decides. Claude Code (Opus) frames, reviews and fixes; a local model (qwen3.8-27b) writes
 bulk code from Claude Code's briefs; Claude Code (Sonnet) writes code the local model could not.
 AI-written commits carry an `Assisted-by: <tool>:<model>` trailer.
@@ -65,7 +65,7 @@ Single maintainer. Every diff is read before it reaches `main`, by pull request;
 
 ## Provenance and licence
 
-alert-sleuth is licensed under MIT or Apache-2.0, at your option. Parts of it are written by AI assistants and may
+basile is licensed under MIT or Apache-2.0, at your option. Parts of it are written by AI assistants and may
 not be protected by copyright in some jurisdictions; the maintainer accepts this. To the
 maintainer's knowledge, no verbatim reproduction of licence-incompatible code was included.
 Safeguards used: the maintainer reads every diff; `cargo deny check licenses` runs in CI against

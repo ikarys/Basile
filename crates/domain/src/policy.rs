@@ -1,4 +1,4 @@
-//! Pure authorization policy for alert-sleuth.
+//! Pure authorization policy for basile.
 
 use uuid::Uuid;
 

@@ -1,7 +1,7 @@
 //! Stored overrides of the tunable platform settings. Callers pass values already checked
-//! against `alert_sleuth_domain::settings`; the store does not validate.
+//! against `basile_domain::settings`; the store does not validate.
 
-use alert_sleuth_domain::settings::Settings;
+use basile_domain::settings::Settings;
 use rango::Result;
 use sqlx::PgConnection;
 use uuid::Uuid;

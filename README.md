@@ -1,4 +1,4 @@
-# alert-sleuth
+# Basile
 
 [![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/alert-sleuth/main/audit/status.json)](VIBECODING.md)
 
@@ -58,7 +58,7 @@ Agent:
 Local accounts have no email step: an admin creates the account and gets a one-time set-password link to hand over. The first platform admin is created from the command line, which prompts for the password twice:
 
 ```sh
-kubectl exec -it deploy/alert-sleuth -- alert-sleuth create-admin alice
+kubectl exec -it deploy/basile -- basile create-admin alice
 ```
 
 Administrators see live connection health, a model test and AI usage per person and tool on the Connections page.
@@ -66,7 +66,7 @@ In production the server also serves the built UI when `WEB_DIR` points at `web/
 
 ## Deployment
 
-A container image (`Dockerfile`) and a Helm chart (`deploy/helm/alert-sleuth`). The chart takes an existing Secret for credentials and runs the database migrations in a pre-install/pre-upgrade Job; see `deploy/helm/alert-sleuth/values.yaml`.
+A container image (`Dockerfile`) and a Helm chart (`deploy/helm/basile`). The chart takes an existing Secret for credentials and runs the database migrations in a pre-install/pre-upgrade Job; see `deploy/helm/basile/values.yaml`.
 
 ## How it is built and verified
 

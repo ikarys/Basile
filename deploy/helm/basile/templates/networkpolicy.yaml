@@ -3,12 +3,12 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "alert-sleuth.fullname" . }}
+  name: {{ include "basile.fullname" . }}
   labels:
-    {{- include "alert-sleuth.labels" . | nindent 4 }}
+    {{- include "basile.labels" . | nindent 4 }}
 spec:
   podSelector:
-    {{- include "alert-sleuth.selectorLabels" . | nindent 4 }}
+    {{- include "basile.selectorLabels" . | nindent 4 }}
   policyTypes:
     - Ingress
     - Egress

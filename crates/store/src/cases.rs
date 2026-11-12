@@ -1,7 +1,7 @@
 //! Cases, their agent runs, the append-only step log and collected evidence.
 
-use alert_sleuth_domain::investigation::CaseStatus;
-use alert_sleuth_domain::run::{RunStatus, Used};
+use basile_domain::investigation::CaseStatus;
+use basile_domain::run::{RunStatus, Used};
 use chrono::{DateTime, Utc};
 use rango::prelude::*;
 use serde::Serialize;

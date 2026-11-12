@@ -22,7 +22,7 @@ pub struct Config {
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
     pub web_dir: Option<String>,
     /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`); AI features are off when unset.
-    pub llm: Option<alert_sleuth_connectors::llm::LlmConfig>,
+    pub llm: Option<basile_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
     /// Detective workers in this process (`AGENT_WORKERS`, default 2); 0 serves HTTP only.
@@ -161,7 +161,7 @@ impl Config {
                         )
                     })?;
 
-                Some(alert_sleuth_connectors::llm::LlmConfig {
+                Some(basile_connectors::llm::LlmConfig {
                     base_url,
                     api_key,
                     model,

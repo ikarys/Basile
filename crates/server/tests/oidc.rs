@@ -1,15 +1,15 @@
 mod common;
 
-use alert_sleuth_domain::TeamRole;
-use alert_sleuth_server::config::OidcConfig;
-use alert_sleuth_server::oidc::Oidc;
-use alert_sleuth_server::{AppState, app};
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::{Json, Response};
 use axum::routing::{get, post};
+use basile_domain::TeamRole;
+use basile_server::config::OidcConfig;
+use basile_server::oidc::Oidc;
+use basile_server::{AppState, app};
 use common::*;
 use openidconnect::core::{
     CoreGenderClaim, CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
@@ -83,7 +83,7 @@ async fn setup_with_secure(
     let idp = Arc::new(Mutex::new(Idp {
         nonce: String::new(),
         challenge: String::new(),
-        audience: "alert-sleuth".to_string(),
+        audience: "basile".to_string(),
         groups: Vec::new(),
         subject: String::new(),
         verifier_seen: None,
@@ -128,7 +128,7 @@ async fn setup_with_secure(
 
     let oidc_config = OidcConfig {
         issuer_url: base,
-        client_id: "alert-sleuth".to_string(),
+        client_id: "basile".to_string(),
         client_secret: Some("test-secret".to_string()),
         scopes: vec![
             "openid".to_string(),
@@ -225,7 +225,7 @@ async fn arm(
         .get("code_challenge")
         .cloned()
         .expect("code_challenge param");
-    idp.audience = "alert-sleuth".to_string();
+    idp.audience = "basile".to_string();
     idp.groups = vec!["ops-admins".to_string()];
     idp.subject = subject.clone();
     tweak(&mut idp);
@@ -550,17 +550,12 @@ async fn oidc_login_maps_groups_to_teams() {
     // Unique per run: the test database is shared across runs.
     let group = format!("sre-{}", uuid::Uuid::new_v4());
     let mut conn = state.pool.acquire().await.expect("acquire connection");
-    let team =
-        alert_sleuth_store::teams::create(&mut conn, &format!("team-{}", uuid::Uuid::new_v4()))
-            .await
-            .expect("create team");
-    alert_sleuth_store::teams::set_groups(
-        &mut conn,
-        team.id.0,
-        &[(group.clone(), TeamRole::Operator)],
-    )
-    .await
-    .expect("map group");
+    let team = basile_store::teams::create(&mut conn, &format!("team-{}", uuid::Uuid::new_v4()))
+        .await
+        .expect("create team");
+    basile_store::teams::set_groups(&mut conn, team.id.0, &[(group.clone(), TeamRole::Operator)])
+        .await
+        .expect("map group");
     drop(conn);
     let app = app(state);
 

@@ -1,16 +1,16 @@
 #![allow(dead_code)]
 // Each test binary uses only a subset of these helpers.
 
-use alert_sleuth_connectors::llm::{Llm, LlmConfig};
-use alert_sleuth_connectors::mcp::McpServer;
-use alert_sleuth_domain::{Access, Membership, TeamRole};
-use alert_sleuth_server::config::{AuthSources, Config};
-use alert_sleuth_server::tools::Registry;
-use alert_sleuth_server::{AppState, app};
-use alert_sleuth_store::{sessions, users};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use axum::response::Response;
+use basile_connectors::llm::{Llm, LlmConfig};
+use basile_connectors::mcp::McpServer;
+use basile_domain::{Access, Membership, TeamRole};
+use basile_server::config::{AuthSources, Config};
+use basile_server::tools::Registry;
+use basile_server::{AppState, app};
+use basile_store::{sessions, users};
 use http_body_util::BodyExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -50,7 +50,7 @@ pub async fn state_with(
 ) -> AppState {
     let database_url = std::env::var("TEST_DATABASE_URL")
         .expect("TEST_DATABASE_URL must point to a migrated database (just test)");
-    let pool = alert_sleuth_store::connect(&database_url)
+    let pool = basile_store::connect(&database_url)
         .await
         .expect("connect to test database");
 

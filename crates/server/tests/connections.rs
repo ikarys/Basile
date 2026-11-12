@@ -1,9 +1,9 @@
 mod common;
 
-use alert_sleuth_connectors::llm::LlmConfig;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use basile_connectors::llm::LlmConfig;
 use common::*;
 use serde_json::Value;
 use std::time::Duration;
@@ -106,7 +106,7 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
         timeout: Duration::from_secs(5),
     });
 
-    let mcp = alert_sleuth_connectors::mcp::from_yaml(
+    let mcp = basile_connectors::mcp::from_yaml(
         "servers:\n  - id: dead\n    name: Dead\n    url: http://127.0.0.1:9/mcp\n",
         |_| None,
     )

@@ -4,9 +4,9 @@
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "alert-sleuth.fullname" . }}
+  name: {{ include "basile.fullname" . }}
   labels:
-    {{- include "alert-sleuth.labels" . | nindent 4 }}
+    {{- include "basile.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -23,7 +23,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "alert-sleuth.fullname" . }}
+                name: {{ include "basile.fullname" . }}
                 port:
                   number: {{ .Values.service.port }}
   {{- if .Values.ingress.tls.secretName }}

@@ -4,20 +4,20 @@
 //! platform scope (broken access control; cross-team exposure is closed because a discovery
 //! case is never listed or readable through a team).
 
-use alert_sleuth_domain::memory::{
-    ENTITY_MAX_CHARS, QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note,
-};
-use alert_sleuth_domain::policy::{Action, Scope};
-use alert_sleuth_forensics::redact;
-use alert_sleuth_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use alert_sleuth_store::cases::{self, CaseSummary};
-use alert_sleuth_store::{Error as StoreError, PgConnection, jobs};
-use alert_sleuth_store::{map, settings};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
+use basile_domain::memory::{
+    ENTITY_MAX_CHARS, QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note,
+};
+use basile_domain::policy::{Action, Scope};
+use basile_forensics::redact;
+use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
+use basile_store::cases::{self, CaseSummary};
+use basile_store::{Error as StoreError, PgConnection, jobs};
+use basile_store::{map, settings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -76,7 +76,7 @@ async fn start(
             unreachable.join(", ")
         ));
     }
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let budget = settings::load(&mut tx).await?.discovery_budget();
     let (case, run) = cases::create_discovery(
         &mut tx,
@@ -106,7 +106,7 @@ async fn start(
         },
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "case_id": case.id.0, "run_id": run.id.0 })),
@@ -120,7 +120,7 @@ async fn list(
 ) -> ApiResult<Json<Vec<CaseSummary>>> {
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     Ok(Json(cases::list_discoveries(&mut conn).await?))
 }
 
@@ -158,7 +158,7 @@ async fn overview(
         return Err(ApiError::BadRequest("invalid_input"));
     }
     let q = filter.q.as_deref().filter(|q| !q.is_empty());
-    let mut conn = alert_sleuth_store::acquire(&state.pool).await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
     let aliases = map::list(
         &mut conn,
         filter.source.as_deref(),
@@ -238,7 +238,7 @@ async fn add_alias(
     if entity.chars().count() > ENTITY_MAX_CHARS || selector.chars().count() > SELECTOR_MAX_CHARS {
         return Err(invalid());
     }
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let stored = map::store_alias(
         &mut tx,
         &entity,
@@ -261,7 +261,7 @@ async fn add_alias(
         json!({ "alias_id": stored.alias_id, "action": "add" }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": stored.alias_id }))))
 }
 
@@ -275,7 +275,7 @@ async fn update_alias(
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
     let action = body["action"].as_str().unwrap_or_default();
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     let found = match action {
         "confirm" => map::set_status(&mut tx, id, "confirmed").await?,
         "reject" => map::set_status(&mut tx, id, "rejected").await?,
@@ -303,7 +303,7 @@ async fn update_alias(
         json!({ "alias_id": id, "action": action }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -336,7 +336,7 @@ async fn update_note(
     if text.is_none() && status.is_none() {
         return Err(invalid());
     }
-    let mut tx = alert_sleuth_store::begin(&state.pool).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
     if let Some(text) = &text {
         map::set_note(
             &mut tx,
@@ -365,6 +365,6 @@ async fn update_note(
         json!({ "source": source, "action": action }),
     )
     .await?;
-    alert_sleuth_store::commit(tx).await?;
+    basile_store::commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

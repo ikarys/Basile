@@ -20,15 +20,15 @@ COPY crates/ ./crates/
 # Cache mounts keep build artifacts out of the image while speeding rebuilds.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --release --locked -p alert-sleuth-server \
-    && cp /app/target/release/alert-sleuth /app/alert-sleuth
+    cargo build --release --locked -p basile-server \
+    && cp /app/target/release/basile /app/basile
 
 # Use a minimal runtime to reduce attack surface.
 FROM gcr.io/distroless/cc-debian12:nonroot
 LABEL org.opencontainers.image.source="https://github.com/ikarys/alert-sleuth" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 WORKDIR /app
-COPY --from=build /app/alert-sleuth /app/alert-sleuth
+COPY --from=build /app/basile /app/basile
 COPY --from=build /app/rango /app/rango
 COPY --from=build /app/crates/store/migrations /app/migrations
 COPY --from=web /app/web/dist /app/web
@@ -36,4 +36,4 @@ ENV WEB_DIR=/app/web \
     BIND_ADDR=0.0.0.0:8080
 USER nonroot:nonroot
 EXPOSE 8080
-ENTRYPOINT ["/app/alert-sleuth"]
+ENTRYPOINT ["/app/basile"]

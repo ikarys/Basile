@@ -1,6 +1,6 @@
-use alert_sleuth_domain::policy::{Action, Scope, can};
-use alert_sleuth_domain::{Principal, TeamRole};
 use anyhow::Context;
+use basile_domain::policy::{Action, Scope, can};
+use basile_domain::{Principal, TeamRole};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Duration;

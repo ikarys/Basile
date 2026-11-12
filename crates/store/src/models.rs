@@ -21,7 +21,7 @@ pub struct Session {
     #[field(unique)]
     pub token_hash: FieldVarchar<64, 64>,
     pub user_id: ForeignKey<AppUser>,
-    /// Serialized `alert_sleuth_domain::Access` captured at login.
+    /// Serialized `basile_domain::Access` captured at login.
     pub access: FieldJson,
     pub csrf_token: FieldVarchar<64, 64>,
     pub created_at: FieldDateTime,
