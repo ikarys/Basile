@@ -3101,7 +3101,7 @@ async fn evidence_marked_via_unverified_alias() {
 #[tokio::test]
 async fn evidence_not_marked_for_substring() {
     let m = Uuid::new_v4().simple().to_string();
-    let q = format!("sel-{m} ok-{m}");
+    let q = format!("payments-api{m}-prd sel-{m} ok-{m}");
     let fx = fx("rows", move |src| {
         vec![
             calls(vec![call(
@@ -3134,6 +3134,18 @@ async fn evidence_not_marked_for_substring() {
         &format!("ok-{m}"),
         "learned",
         "confirmed",
+        None,
+    )
+    .await
+    .expect("alias");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("app-{m}"),
+        "app",
+        &fx.source,
+        &format!("api{m}"),
+        "learned",
+        "proposed",
         None,
     )
     .await

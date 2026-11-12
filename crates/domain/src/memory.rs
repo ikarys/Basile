@@ -256,7 +256,9 @@ pub fn check_proof(
     Ok(())
 }
 
-/// True when `selector` is a substring of a string value in `arguments`.
+/// True when `selector` is a token-bounded substring of a string value in `arguments`.
+/// A short selector must not count inside a longer name, so word-character edges are
+/// checked; non-word edges impose nothing.
 /// Keys are ignored; values are compared decoded so JSON escaping cannot hide a match.
 pub fn selector_used(selector: &str, arguments: &serde_json::Value) -> bool {
     use serde_json::Value;
@@ -264,11 +266,28 @@ pub fn selector_used(selector: &str, arguments: &serde_json::Value) -> bool {
         return false;
     }
     match arguments {
-        Value::String(s) => s.contains(selector),
+        Value::String(s) => token_in(s, selector),
         Value::Array(a) => a.iter().any(|v| selector_used(selector, v)),
         Value::Object(o) => o.values().any(|v| selector_used(selector, v)),
         _ => false,
     }
+}
+
+fn token_in(haystack: &str, selector: &str) -> bool {
+    let bounded = |edge: Option<char>, beside: Option<char>| {
+        !edge.is_some_and(is_word) || !beside.is_some_and(is_word)
+    };
+    haystack.match_indices(selector).any(|(i, _)| {
+        bounded(selector.chars().next(), haystack[..i].chars().next_back())
+            && bounded(
+                selector.chars().next_back(),
+                haystack[i + selector.len()..].chars().next(),
+            )
+    })
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
 }
 
 /// True when a tool result carries something: not empty, `[]`, `{}`, JSON `null`, or JSON
@@ -528,6 +547,14 @@ mod tests {
         ));
         assert!(!selector_used("checkout", &json!({"checkout": 1})));
         assert!(!selector_used("", &json!({"q": "abc"})));
+        assert!(!selector_used("api", &json!({"q": "payments-api-prd"})));
+        assert!(selector_used("api", &json!({"q": "payments-api-prd api"})));
+        assert!(selector_used("checkout", &json!({"q": "service:checkout"})));
+        assert!(!selector_used("checkout", &json!({"q": "checkout2"})));
+        assert!(selector_used(
+            r#"{app="checkout"}"#,
+            &json!({"q": "x{app=\"checkout\"}"})
+        ));
     }
 
     #[test]
