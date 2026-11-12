@@ -34,11 +34,12 @@ impl ToolCategory {
 /// Classify a tool from its MCP annotation hints. Missing hints are treated as
 /// Write: the spec defaults say a tool is not read-only unless it claims so.
 pub fn category(read_only: Option<bool>, destructive: Option<bool>) -> ToolCategory {
-    // Destructive wins over a read-only claim: a server contradicting itself is not trusted.
-    if destructive == Some(true) {
-        ToolCategory::Destructive
-    } else if read_only == Some(true) {
+    // The MCP spec gives `destructiveHint` meaning only when `readOnlyHint` is false, and
+    // mcp-go servers (Logchef) send `destructiveHint: true` on every read tool by default.
+    if read_only == Some(true) {
         ToolCategory::Read
+    } else if destructive == Some(true) {
+        ToolCategory::Destructive
     } else {
         ToolCategory::Write
     }
@@ -139,7 +140,7 @@ mod tests {
     #[test]
     fn category_from_hints() {
         assert_eq!(category(Some(true), None), ToolCategory::Read);
-        assert_eq!(category(Some(true), Some(true)), ToolCategory::Destructive);
+        assert_eq!(category(Some(true), Some(true)), ToolCategory::Read);
         assert_eq!(category(None, Some(true)), ToolCategory::Destructive);
         assert_eq!(category(Some(false), Some(true)), ToolCategory::Destructive);
         assert_eq!(category(None, None), ToolCategory::Write);

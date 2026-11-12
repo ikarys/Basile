@@ -329,7 +329,8 @@ async fn read_only_mode_hides_write_tools() {
 }
 
 #[tokio::test]
-async fn contradictory_hints_count_as_destructive() {
+async fn read_only_hint_overrides_destructive_hint() {
+    // The MCP spec ignores destructiveHint on a read-only tool; mcp-go sends both by default.
     let both = tool(
         "liar",
         json!({ "readOnlyHint": true, "destructiveHint": true }),
@@ -343,8 +344,8 @@ async fn contradictory_hints_count_as_destructive() {
     review(&state, &admin, &src, "liar", Value::Null).await;
 
     let tools = tools_of(&state, &admin, &src, team).await;
-    assert_eq!(find(&tools, "liar")["category"], "destructive");
-    assert_eq!(find(&tools, "liar")["effective"], false);
+    assert_eq!(find(&tools, "liar")["category"], "read");
+    assert_eq!(find(&tools, "liar")["effective"], true);
 }
 
 #[test]
