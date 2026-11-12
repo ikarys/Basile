@@ -336,7 +336,95 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
             "required": ["evidence_id"],
         }),
     );
-    let mut tools = vec![search, evidence];
+    let relate = memory_spec(
+        "memory_relate",
+        "Records a relation between two entities of the map, read \"from <relation> to\"; for named_by the from is the job and the to is the app. signal content means the two names appear together in the cited evidence (the platform recounts it); signal name means similar names; cite the evidence of the listing that showed them.",
+        json!({
+            "type": "object",
+            "properties": {
+                "from": {
+                    "type": "object",
+                    "properties": {
+                        "entity": {
+                            "type": "string",
+                            "maxLength": ENTITY_MAX_CHARS
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": [
+                                "service",
+                                "namespace",
+                                "app",
+                                "team",
+                                "host",
+                                "database",
+                                "cluster",
+                                "job",
+                                "index",
+                                "alert_rule",
+                                "other"
+                            ]
+                        }
+                    },
+                    "required": ["entity", "kind"]
+                },
+                "relation": {
+                    "type": "string",
+                    "enum": ["runs_in", "named_by", "ships_to", "targets"]
+                },
+                "to": {
+                    "type": "object",
+                    "properties": {
+                        "entity": {
+                            "type": "string",
+                            "maxLength": ENTITY_MAX_CHARS
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": [
+                                "service",
+                                "namespace",
+                                "app",
+                                "team",
+                                "host",
+                                "database",
+                                "cluster",
+                                "job",
+                                "index",
+                                "alert_rule",
+                                "other"
+                            ]
+                        }
+                    },
+                    "required": ["entity", "kind"]
+                },
+                "signal": {
+                    "type": "string",
+                    "enum": ["content", "name"]
+                },
+                "evidence_id": {
+                    "type": "integer"
+                }
+            },
+            "required": ["from", "relation", "to", "signal", "evidence_id"]
+        }),
+    );
+    let forget = memory_spec(
+        "memory_forget",
+        "Report that a map entry (alias_id) or a relation (relation_id) proved wrong. Give exactly one.",
+        json!({
+            "type": "object",
+            "properties": {
+                "alias_id": { "type": "integer" },
+                "relation_id": { "type": "integer" },
+                "reason": {
+                    "type": "string",
+                    "maxLength": REASON_MAX_CHARS
+                }
+            }
+        }),
+    );
+    let mut tools = vec![search, evidence, relate, forget];
     match kit {
         ToolKit::Ask => {
             tools.extend(lead_tools());
@@ -344,18 +432,6 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
                 "memory_remember",
                 "Store a selector that worked. Cite the evidence of the successful call that used it.",
                 entry,
-            ));
-            tools.push(memory_spec(
-                "memory_forget",
-                "Report that a map entry proved wrong.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "alias_id": { "type": "integer" },
-                        "reason": { "type": "string", "maxLength": REASON_MAX_CHARS },
-                    },
-                    "required": ["alias_id"],
-                }),
             ));
         }
         ToolKit::Discovery => tools.push(memory_spec(
