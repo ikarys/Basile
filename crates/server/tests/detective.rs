@@ -3570,12 +3570,6 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
             .expect("map");
     assert!(map.contains("runs_in") && map.contains("ships_to"), "{map}");
     assert!(map.contains(&cluster) && map.contains(&index), "{map}");
-    let map =
-        basile_precinct::toolset::map_for(&fx.state.precinct(), std::slice::from_ref(&fx.source))
-            .await
-            .expect("map");
-    assert!(map.contains("runs_in") && map.contains("ships_to"), "{map}");
-    assert!(map.contains(&cluster) && map.contains(&index), "{map}");
 
     let opened = post_as_operator(
         &fx,
