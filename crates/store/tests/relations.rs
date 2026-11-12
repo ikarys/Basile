@@ -507,3 +507,48 @@ async fn set_status_and_set_kind_are_human_decisions() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn self_and_kind_mismatch_are_conflicts() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_team, _user, case, run) = fresh_case(&mut conn).await;
+    let evidence = evidence_id(&mut conn, &case, &run).await;
+    let same = format!("payments-{}", Uuid::new_v4());
+    let recorded =
+        record_relation(&mut conn, &same, &same, Signal::Content, Some(evidence), 1).await;
+    assert_eq!(recorded, relations::Recorded::Conflict);
+
+    let svc = format!("svc-{}", Uuid::new_v4());
+    let db = format!("db-{}", Uuid::new_v4());
+    created(record_relation(&mut conn, &svc, &db, Signal::Content, Some(evidence), 1).await);
+    // `db` is now a Database; using it as the Service end must not reuse it silently.
+    let other = format!("db2-{}", Uuid::new_v4());
+    let recorded =
+        record_relation(&mut conn, &db, &other, Signal::Content, Some(evidence), 1).await;
+    assert_eq!(recorded, relations::Recorded::Conflict);
+}
+
+#[tokio::test]
+async fn name_signal_does_not_refresh_last_seen() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_team, _user, case, run) = fresh_case(&mut conn).await;
+    let evidence = evidence_id(&mut conn, &case, &run).await;
+    let from = format!("svc-{}", Uuid::new_v4());
+    let to = format!("db-{}", Uuid::new_v4());
+    let id = created(record_relation(&mut conn, &from, &to, Signal::Name, Some(evidence), 0).await);
+    sqlx::query("UPDATE entity_relation SET misses_in_a_row = 2 WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let before = find(&mut conn, id).await.last_seen_at;
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let recorded = record_relation(&mut conn, &from, &to, Signal::Name, Some(evidence), 0).await;
+    assert_eq!(recorded, relations::Recorded::Seen(id));
+    let relation = find(&mut conn, id).await;
+    assert_eq!(relation.misses_in_a_row, 2);
+    assert_eq!(relation.last_seen_at, before);
+}

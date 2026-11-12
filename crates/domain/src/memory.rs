@@ -118,16 +118,6 @@ impl Signal {
             Self::Human => "human",
         }
     }
-
-    /// Parse a signal from its stable string form.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "content" => Some(Self::Content),
-            "name" => Some(Self::Name),
-            "human" => Some(Self::Human),
-            _ => None,
-        }
-    }
 }
 
 /// Why a memory write was refused.

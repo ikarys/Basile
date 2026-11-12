@@ -997,6 +997,9 @@ impl Ctx<'_> {
         if evidence.case_id.0 != self.case_id {
             return Ok(json!({ "refused": "evidence not found in this case" }));
         }
+        if evidence.admission.to_string() != "admitted" {
+            return Ok(json!({ "refused": format!("E-{evidence_id} was rejected by a human") }));
+        }
 
         let support = if content {
             let pair = cooccur(&evidence.raw.0).into_iter().find(|pair| {
@@ -1039,6 +1042,9 @@ impl Ctx<'_> {
 
         Ok(match recorded {
             Recorded::Rejected => json!({ "refused": "a human rejected this relation" }),
+            Recorded::Conflict => json!({
+                "refused": "an endpoint is the same entity or already known under another kind"
+            }),
             Recorded::Created(id) => {
                 json!({ "recorded": format!("relation R-{id} recorded (unverified)") })
             }

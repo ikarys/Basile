@@ -169,10 +169,12 @@ pub fn best_live_lead(a: &Assessment, leads: &[LeadFact]) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::investigation::{EvidenceFact, LinkFact, Stance, Strength, assess};
+    use std::collections::BTreeSet;
+
     #[test]
     fn best_live_lead_picks_highest_net() {
-        use crate::investigation::{EvidenceFact, LinkFact, Stance, Strength, assess};
-
         let leads = [
             LeadFact {
                 id: 1,
@@ -226,9 +228,6 @@ mod tests {
         let a = assess(&leads, &links, &evidence);
         assert_eq!(best_live_lead(&a, &leads), Some(1));
     }
-    use super::*;
-    use crate::investigation::{EvidenceFact, LinkFact, Stance, Strength, assess};
-    use std::collections::BTreeSet;
 
     fn ev(id: i64, source: &str, via_unverified: bool) -> EvidenceFact {
         EvidenceFact {

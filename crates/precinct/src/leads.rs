@@ -162,8 +162,8 @@ pub async fn turn_section(conn: &mut PgConnection, case_id: Uuid) -> anyhow::Res
     ))
 }
 
-/// The platform confidence of the case's best live lead, for the end of a conclusion; `None`
-/// when the case has no live lead.
+/// The platform confidence of the case's best live lead, prefixed with that lead's id and title
+/// so it cannot be read as the confidence of another lead; `None` when the case has no live lead.
 pub async fn conclusion_confidence(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -175,7 +175,13 @@ pub async fn conclusion_confidence(
         return Ok(None);
     };
     let c = confidence(lead_id, &assessment, &facts, &loaded.failed_sources);
-    Ok(Some(render_confidence(&c)))
+    let rendered = render_confidence(&c);
+    Ok(Some(
+        match loaded.leads.iter().find(|l| id_of(l) == lead_id) {
+            Some(lead) => format!("L-{lead_id} {}: {rendered}", lead.title),
+            None => rendered,
+        },
+    ))
 }
 
 fn refused(message: &str) -> anyhow::Result<String> {

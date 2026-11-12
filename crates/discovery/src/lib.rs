@@ -21,6 +21,8 @@ of each job with their labels, the alert rules with their labels.
 - Run `memory_search` on each new name before recording it.
 - When content shows two entities belong together, call `memory_relate` citing the evidence that \
 showed the pair.
+- Propose a selector with `memory_propose` for both ends of every relation you record; a relation \
+whose ends have no selector is not shown to investigations.
 - Confidence levels and percentages are computed by the platform; never state a percentage of \
 your own.
 - Write a short note per source on how to query it, with `memory_propose`.
@@ -46,5 +48,10 @@ mod tests {
     #[test]
     fn prompts_forbid_self_declared_confidence() {
         assert!(SYSTEM.contains("never state a percentage of your own"));
+    }
+
+    #[test]
+    fn prompt_asks_selectors_for_relation_ends() {
+        assert!(SYSTEM.contains("both ends of every relation"));
     }
 }
