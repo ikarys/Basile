@@ -359,6 +359,9 @@ export const en = {
     turnSummary: (calls: string, seconds: string, tokens: string) =>
       `${calls} · ${seconds} s · ${tokens} tokens`,
     noCalls: "No tool called",
+    budgetHit: (limit: string) =>
+      `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
+    budgetLimits: { tool_calls: "tool call", steps: "step", tokens: "token", seconds: "time" },
     turnEnded: {
       failed: "This turn failed.",
       cancelled: "This turn was stopped.",

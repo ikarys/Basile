@@ -278,7 +278,7 @@ async fn run_tool_calls_setting_applies_to_the_next_run_only() {
     let followed_ok = status == StatusCode::CONFLICT || status == StatusCode::OK;
     reset(&state, &admin, "run_max_tool_calls").await;
     assert!(followed_ok, "{followed}");
-    assert_eq!(max_tool_calls(&state, &before).await, 20);
+    assert_eq!(max_tool_calls(&state, &before).await, 40);
     assert_eq!(max_tool_calls(&state, &after).await, 1);
 }
 

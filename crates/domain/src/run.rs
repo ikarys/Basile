@@ -58,10 +58,10 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// 30 steps, 20 tool calls, 200 000 tokens, 600 s.
+    /// 30 steps, 40 tool calls, 200 000 tokens, 600 s.
     pub const DEFAULT: Self = Self {
         max_steps: 30,
-        max_tool_calls: 20,
+        max_tool_calls: 40,
         max_tokens: 200_000,
         max_seconds: 600,
     };
