@@ -1,6 +1,9 @@
 //! Hostile-text hygiene for tool output: redaction, capping and compaction (no IO).
 
 mod digest;
+mod similar;
+
+pub use similar::{SIMILAR_CANDIDATE, SIMILAR_MIN, similar};
 
 use regex::Regex;
 use std::sync::LazyLock;

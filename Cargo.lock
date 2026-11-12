@@ -238,6 +238,7 @@ version = "0.0.0"
 dependencies = [
  "regex",
  "serde_json",
+ "strsim",
 ]
 
 [[package]]
