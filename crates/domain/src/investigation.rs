@@ -111,6 +111,8 @@ pub struct EvidenceFact {
     pub admitted: bool,
     /// Connector that produced the evidence; two queries on one connector are one source.
     pub source: String,
+    /// The evidence was reached through a map entry nobody confirmed.
+    pub via_unverified: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -192,6 +194,222 @@ pub fn assess(leads: &[LeadFact], links: &[LinkFact], evidence: &[EvidenceFact])
         _ => None,
     };
     Assessment { scores, ambiguous }
+}
+
+/// Lower bound for platform-computed lead confidence.
+pub const CONF_MIN: i64 = 10;
+/// Upper bound for platform-computed lead confidence.
+pub const CONF_MAX: i64 = 90;
+/// Confidence added for each net point of admitted evidence.
+pub const CONF_PER_POINT: i64 = 8;
+/// Confidence added for each extra distinct supporting source.
+pub const CONF_PER_EXTRA_SOURCE: i64 = 10;
+
+/// A reason the platform capped a lead's confidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapReason {
+    /// Admitted strong evidence opposes the lead.
+    AgainstStrong,
+    /// Another live lead is nearly tied on net support.
+    CloseCompetitor,
+    /// A failed source is not part of the lead's supporting sources.
+    SourceFailed,
+    /// Supporting evidence came through an unverified map entry.
+    UnverifiedMap,
+}
+
+impl CapReason {
+    /// Short reason shown after `capped:`.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            CapReason::AgainstStrong => "evidence against the lead",
+            CapReason::CloseCompetitor => "both leads are shown",
+            CapReason::SourceFailed => "source calls failed",
+            CapReason::UnverifiedMap => "map entry unverified",
+        }
+    }
+
+    /// Action shown after `would rise:`.
+    pub const fn raise(self) -> &'static str {
+        match self {
+            CapReason::AgainstStrong => "explain or refute the evidence against",
+            CapReason::CloseCompetitor => "find evidence that separates the two leads",
+            CapReason::SourceFailed => "retry the failed source",
+            CapReason::UnverifiedMap => "confirm the map link on the Map page",
+        }
+    }
+
+    const fn cap(self) -> i64 {
+        match self {
+            CapReason::AgainstStrong => 40,
+            CapReason::CloseCompetitor => 50,
+            CapReason::SourceFailed => 70,
+            CapReason::UnverifiedMap => 60,
+        }
+    }
+}
+
+/// Platform-computed confidence for one lead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Confidence {
+    /// The lead has no admitted evidence, so no estimate is possible.
+    NotEstimable,
+    /// An uncalibrated percentage estimate, with any binding caps.
+    Percent {
+        /// Rounded confidence, always a multiple of 10 in 10..=90.
+        value: u8,
+        /// Binding caps, sorted from lowest cap value to highest.
+        caps: Vec<CapReason>,
+    },
+}
+
+struct LeadEvidence {
+    has_admitted: bool,
+    supporting_sources: BTreeSet<String>,
+    strong_against: bool,
+    unverified_support: bool,
+}
+
+fn admitted_lead_evidence(
+    lead_id: i64,
+    links: &[LinkFact],
+    evidence: &[EvidenceFact],
+) -> LeadEvidence {
+    let mut out = LeadEvidence {
+        has_admitted: false,
+        supporting_sources: BTreeSet::new(),
+        strong_against: false,
+        unverified_support: false,
+    };
+
+    for link in links.iter().filter(|link| link.lead_id == lead_id) {
+        let Some(item) = evidence.iter().find(|e| e.id == link.evidence_id) else {
+            continue;
+        };
+        if !item.admitted {
+            continue;
+        }
+
+        out.has_admitted = true;
+        match link.stance {
+            Stance::For => {
+                out.supporting_sources.insert(item.source.clone());
+                out.unverified_support |= item.via_unverified;
+            }
+            Stance::Against => {
+                out.strong_against |= link.strength == Strength::Strong;
+            }
+        }
+    }
+
+    out
+}
+
+fn triggered_caps(
+    lead_id: i64,
+    net: i64,
+    evidence: &LeadEvidence,
+    a: &Assessment,
+    leads: &[LeadFact],
+    failed_sources: &[String],
+) -> Vec<CapReason> {
+    let mut caps = Vec::new();
+
+    if evidence.strong_against {
+        caps.push(CapReason::AgainstStrong);
+    }
+    if has_close_competitor(lead_id, net, a, leads) {
+        caps.push(CapReason::CloseCompetitor);
+    }
+    if failed_sources.iter().any(|failed| {
+        !evidence
+            .supporting_sources
+            .iter()
+            .any(|source| source.as_str() == failed.as_str())
+    }) {
+        caps.push(CapReason::SourceFailed);
+    }
+    if evidence.unverified_support {
+        caps.push(CapReason::UnverifiedMap);
+    }
+
+    caps
+}
+
+fn has_close_competitor(lead_id: i64, net: i64, a: &Assessment, leads: &[LeadFact]) -> bool {
+    leads.iter().any(|lead| {
+        lead.id != lead_id
+            && !matches!(lead.status, LeadStatus::Refuted | LeadStatus::Dismissed)
+            && a.scores
+                .get(&lead.id)
+                .is_some_and(|other| (other.net - net).abs() <= 1)
+    })
+}
+
+fn round_to_ten(value: i64) -> i64 {
+    (value + 5) / 10 * 10
+}
+
+/// Compute the platform confidence for `lead_id`.
+pub fn confidence(
+    lead_id: i64,
+    a: &Assessment,
+    leads: &[LeadFact],
+    links: &[LinkFact],
+    evidence: &[EvidenceFact],
+    failed_sources: &[String],
+) -> Confidence {
+    let Some(score) = a.scores.get(&lead_id) else {
+        return Confidence::NotEstimable;
+    };
+
+    let lead_evidence = admitted_lead_evidence(lead_id, links, evidence);
+    if !lead_evidence.has_admitted {
+        return Confidence::NotEstimable;
+    }
+
+    let net = score.net;
+    let sources = lead_evidence.supporting_sources.len() as i64;
+    let sources = sources.max(1);
+    let base = (CONF_MIN + net * CONF_PER_POINT + (sources - 1) * CONF_PER_EXTRA_SOURCE)
+        .clamp(CONF_MIN, CONF_MAX);
+
+    let mut caps = triggered_caps(lead_id, net, &lead_evidence, a, leads, failed_sources);
+    caps.retain(|cap| cap.cap() < base);
+    caps.sort_by_key(|cap| cap.cap());
+
+    let value = caps.iter().map(|cap| cap.cap()).min().unwrap_or(base);
+    let value = round_to_ten(value).clamp(CONF_MIN, CONF_MAX) as u8;
+
+    Confidence::Percent { value, caps }
+}
+
+/// Render confidence as a short, explicitly uncalibrated string.
+pub fn render_confidence(c: &Confidence) -> String {
+    match c {
+        Confidence::NotEstimable => "confidence not estimable (no evidence)".to_string(),
+        Confidence::Percent { value, caps } if caps.is_empty() => {
+            format!("confidence ~{}% (uncalibrated estimate)", value)
+        }
+        Confidence::Percent { value, caps } => {
+            let reasons = caps
+                .iter()
+                .copied()
+                .map(CapReason::reason)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let raises = caps
+                .iter()
+                .copied()
+                .map(CapReason::raise)
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(
+                "confidence ~{}% (uncalibrated estimate) · capped: {} · would rise: {}",
+                value, reasons, raises
+            )
+        }
+    }
 }
 
 /// Whether a human may move a case from one status to another.
@@ -307,6 +525,7 @@ mod tests {
             id,
             admitted,
             source: source.into(),
+            via_unverified: false,
         }
     }
     fn link(lead_id: i64, evidence_id: i64, stance: Stance, strength: Strength) -> LinkFact {
@@ -571,5 +790,265 @@ Ambiguous: L-3 and L-6 are equally supported.";
     fn render_empty_is_empty() {
         let a = assess(&[], &[], &[]);
         assert_eq!(render_leads(&[], &[], &a, &[]), "");
+    }
+
+    fn ev_unverified(id: i64, admitted: bool, source: &str) -> EvidenceFact {
+        EvidenceFact {
+            id,
+            admitted,
+            source: source.into(),
+            via_unverified: true,
+        }
+    }
+
+    #[test]
+    fn no_evidence_is_not_estimable() {
+        let leads = vec![open(1)];
+        let a = assess(&leads, &[], &[]);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &[], &[], &[]),
+            Confidence::NotEstimable
+        );
+    }
+
+    #[test]
+    fn tied_leads_without_evidence_are_not_estimable() {
+        let leads = vec![open(1), open(2)];
+        let a = assess(&leads, &[], &[]);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &[], &[], &[]),
+            Confidence::NotEstimable
+        );
+        assert_eq!(
+            confidence(2, &a, &leads, &[], &[], &[]),
+            Confidence::NotEstimable
+        );
+    }
+
+    #[test]
+    fn strong_net_two_sources_reaches_ninety_at_most() {
+        let mut links = Vec::new();
+        let mut evidence = Vec::new();
+
+        supported(1, 9, &mut links, &mut evidence);
+        links.push(link(1, 1000, Stance::For, Strength::Weak));
+        evidence.push(ev(1000, true, "prom"));
+
+        let leads = vec![open(1)];
+        let a = assess(&leads, &links, &evidence);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &[]),
+            Confidence::Percent {
+                value: 90,
+                caps: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn strong_against_caps_at_40() {
+        let mut links = Vec::new();
+        let mut evidence = Vec::new();
+
+        supported(1, 9, &mut links, &mut evidence);
+        links.push(link(1, 2000, Stance::Against, Strength::Strong));
+        evidence.push(ev(2000, true, "loki"));
+
+        let leads = vec![open(1)];
+        let a = assess(&leads, &links, &evidence);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &[]),
+            Confidence::Percent {
+                value: 40,
+                caps: vec![CapReason::AgainstStrong]
+            }
+        );
+    }
+
+    #[test]
+    fn close_competitor_caps_at_50() {
+        let mut links = Vec::new();
+        let mut evidence = Vec::new();
+
+        supported(1, 6, &mut links, &mut evidence);
+        supported(2, 6, &mut links, &mut evidence);
+
+        let leads = vec![open(1), open(2)];
+        let a = assess(&leads, &links, &evidence);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &[]),
+            Confidence::Percent {
+                value: 50,
+                caps: vec![CapReason::CloseCompetitor]
+            }
+        );
+    }
+
+    #[test]
+    fn failed_source_caps_at_70() {
+        let mut links = Vec::new();
+        let mut evidence = Vec::new();
+
+        supported(1, 10, &mut links, &mut evidence);
+
+        let leads = vec![open(1)];
+        let a = assess(&leads, &links, &evidence);
+        let failed_sources = vec!["prom".to_string()];
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &failed_sources),
+            Confidence::Percent {
+                value: 70,
+                caps: vec![CapReason::SourceFailed]
+            }
+        );
+    }
+
+    #[test]
+    fn unverified_evidence_caps_at_60() {
+        let links = vec![
+            link(1, 1, Stance::For, Strength::Strong),
+            link(1, 2, Stance::For, Strength::Strong),
+            link(1, 3, Stance::For, Strength::Strong),
+        ];
+        let evidence = vec![
+            ev_unverified(1, true, "loki"),
+            ev(2, true, "loki"),
+            ev(3, true, "loki"),
+        ];
+        let leads = vec![open(1)];
+        let a = assess(&leads, &links, &evidence);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &[]),
+            Confidence::Percent {
+                value: 60,
+                caps: vec![CapReason::UnverifiedMap]
+            }
+        );
+    }
+
+    #[test]
+    fn lowest_cap_wins() {
+        let links = vec![
+            link(1, 1, Stance::For, Strength::Strong),
+            link(1, 2, Stance::For, Strength::Strong),
+            link(1, 3, Stance::For, Strength::Strong),
+            link(1, 4, Stance::For, Strength::Weak),
+            link(1, 5, Stance::Against, Strength::Strong),
+        ];
+        let evidence = vec![
+            ev_unverified(1, true, "loki"),
+            ev(2, true, "loki"),
+            ev(3, true, "loki"),
+            ev(4, true, "loki"),
+            ev(5, true, "loki"),
+        ];
+        let leads = vec![open(1)];
+        let a = assess(&leads, &links, &evidence);
+
+        assert_eq!(
+            confidence(1, &a, &leads, &links, &evidence, &[]),
+            Confidence::Percent {
+                value: 40,
+                caps: vec![CapReason::AgainstStrong, CapReason::UnverifiedMap]
+            }
+        );
+    }
+
+    #[test]
+    fn value_is_multiple_of_ten() {
+        for net in -12..=12 {
+            for source_count in 1..=4 {
+                let mut links = Vec::new();
+                let mut evidence = Vec::new();
+
+                for s in 0..source_count {
+                    let id = s as i64;
+                    links.push(link(1, id, Stance::For, Strength::Weak));
+                    evidence.push(ev(id, true, &format!("src{}", s)));
+                }
+
+                let current = source_count as i64;
+                if net > current {
+                    let delta = net - current;
+                    for k in 0..delta / 3 {
+                        let id = 100 + k;
+                        links.push(link(1, id, Stance::For, Strength::Strong));
+                        evidence.push(ev(id, true, "src0"));
+                    }
+                    for k in 0..delta % 3 {
+                        let id = 200 + k;
+                        links.push(link(1, id, Stance::For, Strength::Weak));
+                        evidence.push(ev(id, true, "src0"));
+                    }
+                } else if net < current {
+                    let delta = current - net;
+                    for k in 0..delta / 3 {
+                        let id = 100 + k;
+                        links.push(link(1, id, Stance::Against, Strength::Strong));
+                        evidence.push(ev(id, true, "src0"));
+                    }
+                    for k in 0..delta % 3 {
+                        let id = 200 + k;
+                        links.push(link(1, id, Stance::Against, Strength::Weak));
+                        evidence.push(ev(id, true, "src0"));
+                    }
+                }
+
+                let leads = vec![open(1)];
+                let a = assess(&leads, &links, &evidence);
+                let c = confidence(1, &a, &leads, &links, &evidence, &[]);
+
+                match c {
+                    Confidence::Percent { value, .. } => {
+                        assert!(value % 10 == 0, "value {} is not a multiple of ten", value);
+                        assert!(
+                            (10u8..=90).contains(&value),
+                            "value {} is outside 10..=90",
+                            value
+                        );
+                    }
+                    Confidence::NotEstimable => panic!("expected an estimable lead"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_says_uncalibrated() {
+        assert_eq!(
+            render_confidence(&Confidence::NotEstimable),
+            "confidence not estimable (no evidence)"
+        );
+
+        assert_eq!(
+            render_confidence(&Confidence::Percent {
+                value: 50,
+                caps: vec![]
+            }),
+            "confidence ~50% (uncalibrated estimate)"
+        );
+
+        assert_eq!(
+            render_confidence(&Confidence::Percent {
+                value: 60,
+                caps: vec![CapReason::UnverifiedMap]
+            }),
+            "confidence ~60% (uncalibrated estimate) · capped: map entry unverified · would rise: confirm the map link on the Map page"
+        );
+
+        assert_eq!(
+            render_confidence(&Confidence::Percent {
+                value: 40,
+                caps: vec![CapReason::AgainstStrong, CapReason::UnverifiedMap]
+            }),
+            "confidence ~40% (uncalibrated estimate) · capped: evidence against the lead, map entry unverified · would rise: explain or refute the evidence against; confirm the map link on the Map page"
+        );
     }
 }

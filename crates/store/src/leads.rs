@@ -119,6 +119,7 @@ pub async fn evidence_facts(conn: &mut PgConnection, case_id: Uuid) -> Result<Ve
             id,
             admitted: admission == "admitted",
             source,
+            via_unverified: false,
         })
         .collect())
 }
