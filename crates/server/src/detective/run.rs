@@ -32,6 +32,8 @@ use crate::AppState;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;
+/// A tool's error message handed back to the model is cut at this many characters.
+const ERROR_MAX_CHARS: usize = 1_000;
 /// One search line is cut at this many characters.
 const SEARCH_LINE_CHARS: usize = 300;
 /// Longest `evidence_search` query.
@@ -558,7 +560,8 @@ impl Ctx<'_> {
         };
         if result["isError"].as_bool().unwrap_or(false) {
             self.count_use(&spec.source, &arguments, false).await;
-            let (kind, payload) = answer("tool_error", "message", "tool failed");
+            let message = tool_error_message(&result);
+            let (kind, payload) = answer("tool_error", "message", &message);
             return self.step(kind, payload).await;
         }
 
@@ -972,6 +975,20 @@ async fn evidence_texts(
             ))
         })
         .collect())
+}
+
+/// What the model reads for a failed tool. The server's own message ("query must start with a
+/// stream filter") lets it fix its arguments instead of retrying blind; it is scrubbed and
+/// redacted like any tool output.
+fn tool_error_message(result: &Value) -> String {
+    let (text, _) = cap(
+        &redact(&cases::scrub(&extract_text(result))),
+        ERROR_MAX_CHARS,
+    );
+    match text.trim() {
+        "" => "tool failed".to_string(),
+        text => format!("tool failed: {text}"),
+    }
 }
 
 /// The text blocks of an MCP result; anything else is kept as its JSON so nothing is lost.

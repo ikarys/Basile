@@ -303,7 +303,16 @@ pub async fn start_fake_mcp_with(
                         Some(other) => other.to_string(),
                         None => "no result scripted".to_string(),
                     };
-                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                    // A scripted "ERROR:" prefix answers as a failed tool, as MCP servers report one.
+                    match text.strip_prefix("ERROR:") {
+                        Some(message) => json!({
+                            "content": [{ "type": "text", "text": message.trim() }],
+                            "isError": true,
+                        }),
+                        None => {
+                            json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                        }
+                    }
                 }
                 _ => json!({ "tools": tools }),
             };
