@@ -93,7 +93,8 @@ impl Loaded {
     /// The model's line for one lead, as the tools return it.
     fn rendered(&self, lead_id: i64) -> Option<String> {
         let lead = self.leads.iter().find(|l| id_of(l) == lead_id)?;
-        let score = self.assessment().scores.get(&lead_id).copied()?;
+        let assessment = self.assessment();
+        let score = assessment.scores.get(&lead_id)?;
         Some(render_lead(&self.line(lead), &self.link_facts(true), score))
     }
 }
