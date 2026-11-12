@@ -182,6 +182,19 @@ fn chars_in(s: &str, max: usize) -> bool {
     (1..=max).contains(&n)
 }
 
+/// Refuses an entity name that is empty, longer than ENTITY_MAX_CHARS, or holds a control
+/// character.
+pub fn check_name(entity: &str) -> Result<(), Refusal> {
+    // A line break would let stored text forge lines of the map shown to every team.
+    if entity.chars().any(char::is_control) {
+        return Err(Refusal::ControlCharacter);
+    }
+    if !chars_in(entity, ENTITY_MAX_CHARS) {
+        return Err(Refusal::EntityLength);
+    }
+    Ok(())
+}
+
 /// Validate one proposed map entry; `sources` are the configured source ids.
 pub fn check_entry(
     entity: &str,
@@ -190,12 +203,9 @@ pub fn check_entry(
     selector: &str,
     sources: &[String],
 ) -> Result<EntityKind, Refusal> {
-    // A line break would let stored text forge lines of the map shown to every team.
-    if entity.chars().chain(selector.chars()).any(char::is_control) {
+    check_name(entity)?;
+    if selector.chars().any(char::is_control) {
         return Err(Refusal::ControlCharacter);
-    }
-    if !chars_in(entity, ENTITY_MAX_CHARS) {
-        return Err(Refusal::EntityLength);
     }
     if !chars_in(selector, SELECTOR_MAX_CHARS) {
         return Err(Refusal::SelectorLength);
@@ -394,6 +404,14 @@ mod tests {
 
     fn srcs() -> Vec<String> {
         vec!["loki".into(), "prometheus".into()]
+    }
+
+    #[test]
+    fn name_check_accepts_short_names() {
+        assert_eq!(check_name("db"), Ok(()));
+        assert_eq!(check_name(""), Err(Refusal::EntityLength));
+        assert_eq!(check_name("a\nb"), Err(Refusal::ControlCharacter));
+        assert_eq!(check_name(&"a".repeat(129)), Err(Refusal::EntityLength));
     }
 
     #[test]

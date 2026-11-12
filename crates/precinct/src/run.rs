@@ -12,8 +12,9 @@ use std::time::Instant;
 
 use basile_domain::citations;
 use basile_domain::memory::{
-    ENTITY_MAX_CHARS, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence, QUERY_MAX_CHARS, Refusal,
-    RelationKind, SELECTOR_MAX_CHARS, Signal, check_entry, check_note, check_proof, has_data,
+    ENTITY_MAX_CHARS, EntityKind, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence,
+    QUERY_MAX_CHARS, Refusal, RelationKind, SELECTOR_MAX_CHARS, Signal, check_entry, check_name,
+    check_note, check_proof, has_data,
 };
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
@@ -915,11 +916,16 @@ impl Ctx<'_> {
         let Some(id) = args["relation_id"].as_i64() else {
             return Ok(json!({ "refused": "relation_id must be an integer." }));
         };
-        Ok(match relations::forget(conn, id).await? {
+        Ok(match relations::forget(conn, id, sources).await? {
             Forgot::Rejected => json!({ "rejected": id }),
             Forgot::Missed => json!({ "missed": id }),
-            Forgot::Unknown => json!({ "refused": "No such relation." }),
+            Forgot::Unknown => json!({ "refused": "No such relation among your sources." }),
         })
+    }
+
+    fn checked_entity(name: &str, kind: &str) -> Result<EntityKind, Refusal> {
+        check_name(name)?;
+        EntityKind::parse(kind).ok_or(Refusal::UnknownKind)
     }
 
     async fn memory_relate(&self, conn: &mut PgConnection, args: &Value) -> anyhow::Result<Value> {
@@ -931,14 +937,11 @@ impl Ctx<'_> {
         let to_name = cases::scrub(str_arg(to, "entity").trim());
         let to_kind = str_arg(to, "kind");
 
-        // check_entry wants a source and a selector: the dummy ones reuse its length and
-        // control-character checks on the names.
-        let dummy_sources = ["-".to_string()];
-        let from_kind = match check_entry(&from_name, from_kind, "-", &from_name, &dummy_sources) {
+        let from_kind = match Self::checked_entity(&from_name, from_kind) {
             Ok(kind) => kind,
             Err(refusal) => return Ok(json!({ "refused": refusal.message() })),
         };
-        let to_kind = match check_entry(&to_name, to_kind, "-", &to_name, &dummy_sources) {
+        let to_kind = match Self::checked_entity(&to_name, to_kind) {
             Ok(kind) => kind,
             Err(refusal) => return Ok(json!({ "refused": refusal.message() })),
         };
