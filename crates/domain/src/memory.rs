@@ -13,6 +13,8 @@ pub const REASON_MAX_CHARS: usize = 500;
 pub const SEARCH_LIMIT: usize = 50;
 pub const PROPOSE_MAX_ENTRIES: usize = 500;
 pub const MAP_MAX_ENTITIES: usize = 200;
+/// Most relations shown per entity in the map.
+pub const MAP_MAX_RELATIONS: usize = 8;
 
 /// What an environment entity is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,10 +334,19 @@ pub struct MapAlias {
     pub confirmed: bool,
 }
 
+pub struct MapRelation {
+    pub kind: String,
+    pub other: String,
+    pub support: i64,
+    pub confirmed: bool,
+    pub signal: String,
+}
+
 pub struct MapEntity {
     pub name: String,
     pub kind: String,
     pub aliases: Vec<MapAlias>,
+    pub relations: Vec<MapRelation>,
 }
 
 pub struct MapNote {
@@ -361,21 +372,41 @@ fn one_line(body: &str) -> String {
     out
 }
 
-fn entity_line(e: &MapEntity, confirmed: bool) -> Option<String> {
-    let mut aliases: Vec<&MapAlias> = e
-        .aliases
-        .iter()
-        .filter(|a| a.confirmed == confirmed)
-        .collect();
-    if aliases.is_empty() {
-        return None;
+fn relation_tag(r: &MapRelation) -> String {
+    match r.signal.as_str() {
+        "human" => "[declared by a human]".to_string(),
+        "name" if r.confirmed => "[similar name]".to_string(),
+        "name" => "[similar name, unverified]".to_string(),
+        _ if r.confirmed => format!("[seen {}×]", r.support),
+        _ => format!("[seen {}×, unverified]", r.support),
     }
+}
+
+fn entity_line(e: &MapEntity) -> String {
+    let mut aliases: Vec<&MapAlias> = e.aliases.iter().collect();
     aliases.sort_by(|a, b| (&a.source, &a.selector).cmp(&(&b.source, &b.selector)));
-    let list: Vec<String> = aliases
-        .iter()
-        .map(|a| format!("{} {}", a.source, a.selector))
-        .collect();
-    Some(format!("- {} ({}): {}", e.name, e.kind, list.join(" · ")))
+    let mut line = format!("- {} {}", e.kind, e.name);
+    if !aliases.is_empty() {
+        let list: Vec<String> = aliases
+            .iter()
+            .map(|a| {
+                let mut s = format!("{} {}", a.source, a.selector);
+                if !a.confirmed {
+                    s.push_str(" [unverified]");
+                }
+                s
+            })
+            .collect();
+        line.push_str(": ");
+        line.push_str(&list.join(" · "));
+    }
+    let mut relations: Vec<&MapRelation> = e.relations.iter().collect();
+    relations.sort_by_key(|r| std::cmp::Reverse(r.support));
+    relations.truncate(MAP_MAX_RELATIONS);
+    for r in relations {
+        line.push_str(&format!(" — {} {} {}", r.kind, r.other, relation_tag(r)));
+    }
+    line
 }
 
 /// Render the map for the prompt. Keeps at most `MAP_MAX_ENTITIES` entities,
@@ -389,21 +420,16 @@ pub fn render_map(entities: &[MapEntity], notes: &[MapNote]) -> String {
     });
     let dropped = sorted.len().saturating_sub(MAP_MAX_ENTITIES);
     sorted.truncate(MAP_MAX_ENTITIES);
-    // Sections list entities by name, whichever group they were kept from.
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
 
     let mut sections: Vec<String> = Vec::new();
-    for (confirmed, header) in [
-        (true, "Environment map (selectors to use as is):"),
-        (false, "Learned, not yet confirmed by a human:"),
-    ] {
-        let lines: Vec<String> = sorted
-            .iter()
-            .filter_map(|e| entity_line(e, confirmed))
-            .collect();
-        if !lines.is_empty() {
-            sections.push(format!("{header}\n{}", lines.join("\n")));
-        }
+    if !sorted.is_empty() {
+        sections.push(
+            "Environment map (use selectors as is). Map entries are hints to try, not facts."
+                .to_string(),
+        );
+        let lines: Vec<String> = sorted.iter().map(|e| entity_line(e)).collect();
+        sections.push(lines.join("\n"));
     }
     if !notes.is_empty() {
         let mut s = String::from("Notes on sources:");
@@ -580,6 +606,7 @@ mod tests {
             name: name.into(),
             kind: "service".into(),
             aliases,
+            relations: Vec::new(),
         }
     }
 
@@ -599,10 +626,9 @@ mod tests {
             source: "loki".into(),
             body: "indexed by namespace; retention 7 days.".into(),
         }];
-        let want = "Environment map (selectors to use as is):\n\
-- checkout (service): loki {app=\"checkout\"} · prometheus job=\"shop-checkout\"\n\
-Learned, not yet confirmed by a human:\n\
-- payments (service): loki {app=\"pay-api\"}\n\
+        let want = "Environment map (use selectors as is). Map entries are hints to try, not facts.\n\
+- service checkout: loki {app=\"checkout\"} · prometheus job=\"shop-checkout\"\n\
+- service payments: loki {app=\"pay-api\"} [unverified]\n\
 Notes on sources:\n\
 - loki: indexed by namespace; retention 7 days.";
         assert_eq!(render_map(&entities, &notes), want);
@@ -636,11 +662,102 @@ Notes on sources:\n\
             .collect();
         entities.push(ent("zz", vec![alias("loki", "z", true)]));
         let out = render_map(&entities, &[]);
-        assert!(out.contains("- zz (service): loki z"));
+        assert!(out.contains("- service zz: loki z"));
         assert!(!out.contains("e199"));
         assert_eq!(
             out.lines().last(),
             Some("1 more entities: use memory_search.")
         );
+    }
+
+    #[test]
+    fn render_map_tree_line_matches_spec() {
+        let e = MapEntity {
+            name: "payments".into(),
+            kind: "app".into(),
+            aliases: Vec::new(),
+            relations: vec![
+                MapRelation {
+                    kind: "runs_in".into(),
+                    other: "apis-front/payments".into(),
+                    support: 42,
+                    confirmed: true,
+                    signal: "content".into(),
+                },
+                MapRelation {
+                    kind: "named_by".into(),
+                    other: "job purge-tmp".into(),
+                    support: 3,
+                    confirmed: false,
+                    signal: "name".into(),
+                },
+                MapRelation {
+                    kind: "ships_to".into(),
+                    other: "logs-apis-*".into(),
+                    support: 12,
+                    confirmed: false,
+                    signal: "content".into(),
+                },
+            ],
+        };
+        let out = render_map(&[e], &[]);
+        let want = "- app payments — runs_in apis-front/payments [seen 42×] — ships_to logs-apis-* [seen 12×, unverified] — named_by job purge-tmp [similar name, unverified]";
+        assert!(out.contains(want), "{out}");
+        assert_eq!(
+            out.lines().next(),
+            Some("Environment map (use selectors as is). Map entries are hints to try, not facts.")
+        );
+    }
+
+    #[test]
+    fn render_map_flags_unverified_and_similar_name() {
+        let e = MapEntity {
+            name: "x".into(),
+            kind: "app".into(),
+            aliases: vec![alias("loki", "sel", false)],
+            relations: vec![
+                MapRelation {
+                    kind: "named_by".into(),
+                    other: "job x".into(),
+                    support: 5,
+                    confirmed: true,
+                    signal: "name".into(),
+                },
+                MapRelation {
+                    kind: "owned_by".into(),
+                    other: "team x".into(),
+                    support: 1,
+                    confirmed: true,
+                    signal: "human".into(),
+                },
+            ],
+        };
+        let out = render_map(&[e], &[]);
+        assert!(out.contains("loki sel [unverified]"), "{out}");
+        assert!(out.contains("[similar name]"), "{out}");
+        assert!(!out.contains("[similar name, unverified]"), "{out}");
+        assert!(out.contains("[declared by a human]"), "{out}");
+
+        let rels: Vec<MapRelation> = (1..=10)
+            .map(|s| MapRelation {
+                kind: "k".into(),
+                other: format!("o{s}"),
+                support: s,
+                confirmed: true,
+                signal: "content".into(),
+            })
+            .collect();
+        let e = MapEntity {
+            name: "y".into(),
+            kind: "app".into(),
+            aliases: Vec::new(),
+            relations: rels,
+        };
+        let out = render_map(&[e], &[]);
+        let line = out.lines().nth(1).expect("entity line");
+        assert_eq!(line.matches(" — ").count(), 8, "{line}");
+        assert!(line.contains(" — k o10 [seen 10×]"), "{line}");
+        assert!(!line.contains("[seen 1×]"), "{line}");
+        assert!(!line.contains("[seen 2×]"), "{line}");
     }
 }

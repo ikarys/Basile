@@ -4,6 +4,7 @@
 //! and the case may have changed (closed, lead dismissed, evidence rejected) since the last turn.
 //! Titles, reasons and question text are never logged.
 
+use basile_domain::confidence::{best_live_lead, confidence, render_confidence};
 use basile_domain::investigation::{
     Assessment, EvidenceFact, LeadFact, LeadLine, LeadStatus, LinkFact, MAX_LEADS, MAX_LINKS,
     Origin, Stance, Strength, assess, check_reason, check_title, render_lead, render_leads,
@@ -49,6 +50,7 @@ struct Loaded {
     leads: Vec<Lead>,
     links: Vec<LeadLink>,
     evidence: Vec<EvidenceFact>,
+    failed_sources: Vec<String>,
 }
 
 async fn load(conn: &mut PgConnection, case_id: Uuid) -> anyhow::Result<Loaded> {
@@ -56,6 +58,7 @@ async fn load(conn: &mut PgConnection, case_id: Uuid) -> anyhow::Result<Loaded> 
         leads: leads::for_case(conn, case_id).await?,
         links: leads::links_for_case(conn, case_id).await?,
         evidence: leads::evidence_facts(conn, case_id).await?,
+        failed_sources: cases::failed_sources(conn, case_id).await?,
     })
 }
 
@@ -95,7 +98,14 @@ impl Loaded {
         let lead = self.leads.iter().find(|l| id_of(l) == lead_id)?;
         let assessment = self.assessment();
         let score = assessment.scores.get(&lead_id)?;
-        Some(render_lead(&self.line(lead), &self.link_facts(true), score))
+        let facts: Vec<LeadFact> = self.leads.iter().map(fact).collect();
+        let c = confidence(lead_id, &assessment, &facts, &self.failed_sources);
+        Some(render_lead(
+            &self.line(lead),
+            &self.link_facts(true),
+            score,
+            &c,
+        ))
     }
 }
 
@@ -125,7 +135,24 @@ pub async fn turn_section(conn: &mut PgConnection, case_id: Uuid) -> anyhow::Res
         &loaded.link_facts(true),
         &loaded.assessment(),
         &rejected,
+        &loaded.failed_sources,
     ))
+}
+
+/// The platform confidence of the case's best live lead, for the end of a conclusion; `None`
+/// when the case has no live lead.
+pub async fn conclusion_confidence(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+) -> anyhow::Result<Option<String>> {
+    let loaded = load(conn, case_id).await?;
+    let assessment = loaded.assessment();
+    let facts: Vec<LeadFact> = loaded.leads.iter().map(fact).collect();
+    let Some(lead_id) = best_live_lead(&assessment, &facts) else {
+        return Ok(None);
+    };
+    let c = confidence(lead_id, &assessment, &facts, &loaded.failed_sources);
+    Ok(Some(render_confidence(&c)))
 }
 
 fn refused(message: &str) -> anyhow::Result<String> {

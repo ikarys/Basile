@@ -28,7 +28,7 @@ the evidence of the call that worked.
 the evidence for and against each with `lead_link`, and decide each with `lead_set`. A simple \
 factual question opens no lead.
 - Check every lead marked \"to check\"; never reopen a dismissed lead; never cite rejected evidence.
-- The confidence levels are computed by the platform; report them, do not invent them.
+- Confidence levels and percentages are computed by the platform; report them as shown, never state a percentage of your own.
 - When leads were used, conclude under these headings: `Summary`, `Retained lead` (with its \
 level), `Rejected leads` (each with its reason), `Limits`, `Commands for a human to run`. When \
 the leads are ambiguous, say so and name what would separate them.
@@ -44,3 +44,13 @@ pub const DECLARATION: Declaration = Declaration {
     system_prompt: SYSTEM,
     tool_kit: ToolKit::Ask,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::SYSTEM;
+
+    #[test]
+    fn prompts_forbid_self_declared_confidence() {
+        assert!(SYSTEM.contains("never state a percentage of your own"));
+    }
+}

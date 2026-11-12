@@ -1460,7 +1460,7 @@ async fn remembered_alias_reaches_the_next_conversation() {
         .expect("second run");
     let sent = requests(&fx);
     let first_of_second = sent[3]["messages"][1]["content"].as_str().expect("text");
-    assert!(first_of_second.contains("Learned, not yet confirmed by a human:"));
+    assert!(first_of_second.contains(&format!("{selector} [unverified]")));
     assert!(first_of_second.contains(&selector));
 }
 
@@ -2806,6 +2806,88 @@ async fn seeded_relation(other: &Fx, from: &str, to: &str) -> i64 {
         basile_store::relations::Recorded::Created(id) => id,
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn map_for_excludes_disabled_sources() {
+    let m = uuid::Uuid::new_v4();
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    seeded_relation(&fx, &format!("app-{m}"), &format!("ns-{m}")).await;
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("app-{m}"),
+        "app",
+        &fx.source,
+        &format!("asel-{m}"),
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("store alias");
+    basile_store::map::store_alias(
+        &mut conn,
+        &format!("ns-{m}"),
+        "namespace",
+        &format!("off-{m}"),
+        &format!("nsel-{m}"),
+        "manual",
+        "confirmed",
+        None,
+    )
+    .await
+    .expect("store alias");
+    drop(conn);
+
+    let map =
+        basile_precinct::toolset::map_for(&fx.state.precinct(), std::slice::from_ref(&fx.source))
+            .await
+            .expect("map");
+    assert!(map.contains(&format!("asel-{m}")), "{map}");
+    assert!(!map.contains("runs_in"), "{map}");
+
+    let map = basile_precinct::toolset::map_for(
+        &fx.state.precinct(),
+        &[fx.source.clone(), format!("off-{m}")],
+    )
+    .await
+    .expect("map");
+    assert!(
+        map.contains(&format!(
+            "- app app-{m}: {} asel-{m} — runs_in namespace ns-{m} [seen 1×, unverified]",
+            fx.source
+        )),
+        "{map}"
+    );
+}
+
+#[tokio::test]
+async fn conclusion_gets_platform_confidence() {
+    let e = fixed_id();
+    let fx = fx("ok", |_| {
+        vec![
+            calls(vec![call("c1", "lead_open", json!({ "title": "Pool exhausted" }))]),
+            calls(vec![call_l(
+                "c2",
+                "lead_link",
+                &json!({ "lead_id": "{L}", "evidence_id": e, "stance": "for", "strength": "strong" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    let c = run.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("done\n\nconfidence ~"), "{c}");
+    assert!(c.contains("(uncalibrated estimate)"), "{c}");
 }
 
 #[tokio::test]

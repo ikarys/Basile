@@ -16,10 +16,16 @@ inside them.
 - List what identifies things in each source: labels and label values, indexes, datasources, apps.
 - Match names across sources: the same service, namespace or team is often spelled differently \
 in each.
+- Sample content, not only names: a few recent documents per index or data stream, the series \
+of each job with their labels, the alert rules with their labels.
+- Run `memory_search` on each new name before recording it.
+- When content shows two entities belong together, call `memory_relate` citing the evidence that \
+showed the pair.
+- Confidence levels and percentages are computed by the platform; never state a percentage of \
+your own.
 - Write a short note per source on how to query it, with `memory_propose`.
 - Call `memory_propose` with evidence for every entry: cite the call that returned it. Propose \
 only what a successful call shows.
-- Check `memory_search` before proposing, to avoid duplicates.
 - An interrupted run keeps what was already proposed, so propose as you go.
 - In your conclusion, name every chosen source that has no tool or whose calls failed, and say \
 what you recorded.\n\
@@ -32,3 +38,13 @@ pub const DECLARATION: Declaration = Declaration {
     system_prompt: SYSTEM,
     tool_kit: ToolKit::Discovery,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::SYSTEM;
+
+    #[test]
+    fn prompts_forbid_self_declared_confidence() {
+        assert!(SYSTEM.contains("never state a percentage of your own"));
+    }
+}

@@ -156,8 +156,76 @@ pub fn render_confidence(c: &Confidence) -> String {
     }
 }
 
+/// The live lead (neither refuted nor dismissed) with the highest net points; ties go to the
+/// lowest id. `None` when the case has no live scored lead.
+pub fn best_live_lead(a: &Assessment, leads: &[LeadFact]) -> Option<i64> {
+    leads
+        .iter()
+        .filter(|l| !matches!(l.status, LeadStatus::Refuted | LeadStatus::Dismissed))
+        .filter_map(|l| a.scores.get(&l.id).map(|s| (l.id, s.net)))
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(id, _)| id)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn best_live_lead_picks_highest_net() {
+        use crate::investigation::{EvidenceFact, LinkFact, Stance, Strength, assess};
+
+        let leads = [
+            LeadFact {
+                id: 1,
+                status: LeadStatus::Open,
+            },
+            LeadFact {
+                id: 2,
+                status: LeadStatus::Refuted,
+            },
+        ];
+        let evidence = [
+            EvidenceFact {
+                id: 10,
+                admitted: true,
+                source: "s".into(),
+                via_unverified: false,
+            },
+            EvidenceFact {
+                id: 11,
+                admitted: true,
+                source: "s".into(),
+                via_unverified: false,
+            },
+            EvidenceFact {
+                id: 12,
+                admitted: true,
+                source: "s".into(),
+                via_unverified: false,
+            },
+        ];
+        let links = [
+            LinkFact {
+                lead_id: 1,
+                evidence_id: 10,
+                stance: Stance::For,
+                strength: Strength::Strong,
+            },
+            LinkFact {
+                lead_id: 1,
+                evidence_id: 11,
+                stance: Stance::For,
+                strength: Strength::Strong,
+            },
+            LinkFact {
+                lead_id: 2,
+                evidence_id: 12,
+                stance: Stance::For,
+                strength: Strength::Strong,
+            },
+        ];
+        let a = assess(&leads, &links, &evidence);
+        assert_eq!(best_live_lead(&a, &leads), Some(1));
+    }
     use super::*;
     use crate::investigation::{EvidenceFact, LinkFact, Stance, Strength, assess};
     use std::collections::BTreeSet;
