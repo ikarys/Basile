@@ -88,9 +88,29 @@ pub fn compact(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// The JSON value in `raw`: the whole text when it parses, otherwise the first `{` or `[` from
+/// which a complete object or array parses, with only whitespace after it. `None` when there is
+/// none. Tries at most `MAX_STARTS` start positions, so hostile text costs a bounded number of
+/// parses.
+pub fn embedded_json(raw: &str) -> Option<serde_json::Value> {
+    const MAX_STARTS: usize = 8;
+    let structured = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .filter(|v| v.is_object() || v.is_array())
+    };
+    structured(raw.trim()).or_else(|| {
+        raw.char_indices()
+            .filter(|(_, c)| matches!(c, '{' | '['))
+            .take(MAX_STARTS)
+            .find_map(|(i, _)| structured(raw[i..].trim_end()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn redacts_each_kind() {
@@ -262,5 +282,27 @@ mod tests {
         assert_eq!(compact("a   b\n\n\n\nc", 100), "a b\nc");
         let out = compact(&"x".repeat(50), 10);
         assert_eq!(out, format!("{}\n[… 40 more chars]", "x".repeat(10)));
+    }
+
+    #[test]
+    fn embedded_json_after_prose() {
+        let raw = "Found 395 indices:\n[{\"index\":\"a\",\"docs.count\":60},{\"index\":\"b\"}]";
+        assert_eq!(
+            embedded_json(raw),
+            Some(json!([{"index": "a", "docs.count": 60}, {"index": "b"}]))
+        );
+        assert_eq!(embedded_json("{\"a\":1}"), Some(json!({"a": 1})));
+        assert_eq!(embedded_json("count {approx}: [1,2]"), Some(json!([1, 2])));
+        assert_eq!(
+            embedded_json("Résultat : {\"é\":true}"),
+            Some(json!({"é": true}))
+        );
+    }
+
+    #[test]
+    fn embedded_json_refuses_scalars_and_trailing_text() {
+        for raw in ["42", "\"text\"", "no json here", "[1,2] and more"] {
+            assert_eq!(embedded_json(raw), None, "{raw}");
+        }
     }
 }

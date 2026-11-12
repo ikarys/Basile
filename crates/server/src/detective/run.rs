@@ -879,8 +879,9 @@ impl Ctx<'_> {
 }
 
 /// One page of the lines of `raw` that contain `query` (all lines when absent), numbered from 1.
-/// JSON is pretty-printed first so a one-line answer still has lines. The query is a literal,
-/// never compiled; the result stays within `max` characters, header included.
+/// JSON, even after a line of prose, is pretty-printed first so a one-line answer still has
+/// lines. The query is a literal, never compiled; the result stays within `max` characters,
+/// header included.
 fn search_page(
     raw: &str,
     query: Option<&str>,
@@ -889,9 +890,7 @@ fn search_page(
     lines: usize,
     max: usize,
 ) -> String {
-    let pretty = serde_json::from_str::<Value>(raw)
-        .ok()
-        .filter(|v| v.is_object() || v.is_array())
+    let pretty = alert_sleuth_forensics::embedded_json(raw)
         .and_then(|v| serde_json::to_string_pretty(&v).ok());
     let text = pretty.as_deref().unwrap_or(raw);
     let needle = query.map(str::to_lowercase);
@@ -1077,6 +1076,14 @@ mod tests {
         let out = search_page(r#"{"a":{"b":"needle"}}"#, Some("needle"), 0, 1, 30, 3000);
         assert!(out.contains("1 matching lines of 5"), "{out}");
         assert!(out.ends_with("\n3:     \"b\": \"needle\""), "{out}");
+    }
+
+    #[test]
+    fn search_pretty_prints_json_after_prose() {
+        let raw = "Found 2 indices:\n[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]";
+        let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
+        assert!(out.contains("1 matching lines of 8"), "{out}");
+        assert!(out.ends_with("\"index\": \"app-b\""), "{out}");
     }
 
     #[test]
