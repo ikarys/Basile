@@ -31,7 +31,7 @@ pub const DEFS: [SettingDef; 10] = [
     d("discovery_max_tool_calls", 60, 1, 200),
     d("source_cache_closed_seconds", 10_800, 600, 86_400),
     d("source_cache_open_seconds", 120, 60, 300),
-    d("source_cache_listing_seconds", 3_600, 300, 21_600),
+    d("source_cache_listing_seconds", 300, 300, 21_600),
 ];
 
 /// The definition of `key`, if it is a known setting.

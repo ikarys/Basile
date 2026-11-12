@@ -2559,6 +2559,16 @@ async fn cache_hit_after_permission_removal_is_refused() {
     run::execute(&fx.state.precinct(), first)
         .await
         .expect("first");
+    {
+        let mut conn = fx.state.pool.acquire().await.expect("connection");
+        assert_eq!(
+            source_cache::count_for_source(&mut conn, &fx.source)
+                .await
+                .expect("count"),
+            1,
+            "case A must have cached the answer"
+        );
+    }
 
     let off = Layer {
         switches: Switches {
