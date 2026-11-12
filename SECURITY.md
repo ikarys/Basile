@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities through GitHub private vulnerability reporting: "Report a vulnerability" in the Security tab of github.com/ikarys/alert-sleuth. When a report arrives, the maintainer acknowledges it within 7 days. Do not open a public issue for a vulnerability.
+Report vulnerabilities through GitHub private vulnerability reporting: "Report a vulnerability" in the Security tab of github.com/ikarys/Basile. When a report arrives, the maintainer acknowledges it within 7 days. Do not open a public issue for a vulnerability.
 
 ## What this software protects, and what it does not
 

@@ -1,6 +1,6 @@
 # Basile
 
-[![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/alert-sleuth/main/audit/status.json)](VIBECODING.md)
+[![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/Basile/main/audit/status.json)](VIBECODING.md)
 
 A shared platform of tools for SRE and ops teams. Each tool exists to cut time spent on run work: incident troubleshooting, alert noise, Jira RUN tickets, and finding the right runbook.
 
