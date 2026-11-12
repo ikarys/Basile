@@ -1,0 +1,5 @@
+{"took":3,"hits":{"total":{"value":3},"hits":[
+{"_index":"logs-app-2026.01.01","_source":{"kubernetes":{"cluster":{"name":"apis-front"},"namespace":"payments"},"message":"started"}},
+{"_index":"logs-app-2026.01.01","_source":{"kubernetes":{"cluster":{"name":"apis-front"},"namespace":"payments"},"message":"ready"}},
+{"_index":"logs-app-2026.01.01","_source":{"kubernetes":{"cluster":{"name":"apis-back"},"namespace":"billing"},"message":"ready"}}
+]}}

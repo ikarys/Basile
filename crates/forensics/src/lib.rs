@@ -1,8 +1,10 @@
 //! Hostile-text hygiene for tool output: redaction, capping and compaction (no IO).
 
+mod cooccur;
 mod digest;
 mod similar;
 
+pub use cooccur::{Pair, Role, cooccur, render_cooccur};
 pub use similar::{SIMILAR_CANDIDATE, SIMILAR_MIN, similar};
 
 use regex::Regex;
