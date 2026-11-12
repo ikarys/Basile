@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post, put};
+use basile_domain::confidence::Confidence;
 use basile_domain::policy::{self, Action, Scope};
 use basile_domain::run::RunStatus;
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
@@ -425,6 +426,18 @@ async fn run_view(conn: &mut PgConnection, run: &Run) -> ApiResult<Value> {
     }))
 }
 
+/// The lead badge: `value` is null when not estimable; `reasons`/`raise` list the caps.
+fn confidence_view(c: Option<&Confidence>) -> Value {
+    match c {
+        Some(Confidence::Percent { value, caps }) => json!({
+            "value": value,
+            "reasons": caps.iter().map(|c| c.reason()).collect::<Vec<_>>(),
+            "raise": caps.iter().map(|c| c.raise()).collect::<Vec<_>>(),
+        }),
+        _ => json!({ "value": null, "reasons": [], "raise": [] }),
+    }
+}
+
 async fn detail(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -441,14 +454,15 @@ async fn detail(
         .iter()
         .map(EvidenceView::try_from)
         .collect::<ApiResult<Vec<_>>>()?;
-    let (lead_rows, link_rows, assessment) =
-        snapshot(&mut conn, id).await.map_err(ApiError::Internal)?;
-    let lead_views: Vec<Value> = lead_rows
+    let snap = snapshot(&mut conn, id).await.map_err(ApiError::Internal)?;
+    let lead_views: Vec<Value> = snap
+        .leads
         .iter()
         .map(|lead| {
             let lead_id = lead.id.0.unwrap_or_default();
-            let score = assessment.scores.get(&lead_id);
-            let links: Vec<Value> = link_rows
+            let score = snap.assessment.scores.get(&lead_id);
+            let links: Vec<Value> = snap
+                .links
                 .iter()
                 .filter(|k| k.lead_id.0 == lead_id)
                 .map(|k| {
@@ -468,6 +482,7 @@ async fn detail(
                 "level": score.map(|s| s.level.as_str()),
                 "net": score.map(|s| s.net),
                 "links": links,
+                "confidence": confidence_view(snap.confidence.get(&lead_id)),
             })
         })
         .collect();
@@ -500,7 +515,7 @@ async fn detail(
         "runs": runs,
         "evidence": evidence,
         "leads": lead_views,
-        "ambiguous": assessment.ambiguous.map(|(a, b)| [a, b]),
+        "ambiguous": snap.assessment.ambiguous.map(|(a, b)| [a, b]),
         "rights": rights,
     })))
 }

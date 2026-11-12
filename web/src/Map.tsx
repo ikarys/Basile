@@ -9,9 +9,11 @@ import {
   startDiscovery,
   updateAlias,
   updateNote,
+  updateRelation,
   type DiscoverySummary,
   type MapAlias,
   type MapOverview,
+  type MapRelation,
   type Me,
 } from "./api";
 import { StatusBadge } from "./Conversation";
@@ -23,6 +25,7 @@ const ALERT = "rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px]
 const BUTTON = "rounded-md border border-rule px-3 py-1 text-[13px] text-fog hover:bg-deck disabled:opacity-50";
 const PRIMARY = "rounded-md bg-signal px-4 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50";
 const MISS_LIMIT = 3;
+const RELATION_KINDS = ["runs_in", "named_by", "ships_to", "targets"] as const;
 const STATUS_TONE: Record<string, string> = {
   confirmed: "border-up/40 text-up",
   rejected: "border-down/40 text-down",
@@ -138,6 +141,89 @@ function AliasRow({
             </button>
           )}
         </div>
+      </td>
+    </tr>
+  );
+}
+
+function RelationRow({
+  relation,
+  busy,
+  onAct,
+}: {
+  relation: MapRelation;
+  busy: boolean;
+  onAct: (body: Parameters<typeof updateRelation>[2]) => Promise<boolean>;
+}) {
+  const { t } = useI18n();
+  const m = t.map;
+  const [kind, setKind] = useState<string | null>(null);
+
+  return (
+    <tr className="border-t border-rule align-top">
+      <td className="px-4 py-2 break-all text-fog">{relation.from_kind} {relation.from_name}</td>
+      <td className="px-4 py-2">{label(m.relationKinds, relation.kind)}</td>
+      <td className="px-4 py-2 break-all text-fog">{relation.to_kind} {relation.to_name}</td>
+      <td className="px-4 py-2">{label(m.relationSignals, relation.signal)}</td>
+      <td className="px-4 py-2">{relation.support}</td>
+      <td className="px-4 py-2 text-drift">{relation.evidence_id === null ? "—" : `E-${relation.evidence_id}`}</td>
+      <td className="px-4 py-2">
+        <span
+          className={`inline-block rounded-full border px-2 py-0.5 text-xs ${STATUS_TONE[relation.status] ?? "border-rule text-drift"}`}
+        >
+          {label(m.statuses, relation.status)}
+        </span>
+        {relation.status === "proposed" && (
+          <span className="ml-2 rounded-full border border-rule px-2 py-0.5 text-xs text-drift">
+            {m.relationUnverified}
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-2">
+        {relation.status !== "rejected" && (
+          <div className="flex flex-wrap gap-2">
+            {relation.status !== "confirmed" && (
+              <button type="button" disabled={busy} onClick={() => void onAct({ action: "confirm" })} className={BUTTON}>
+                {m.confirm}
+              </button>
+            )}
+            {kind === null ? (
+              <button type="button" disabled={busy} onClick={() => setKind(relation.kind)} className={BUTTON}>
+                {m.correct}
+              </button>
+            ) : (
+              <form
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (await onAct({ action: "correct", kind })) setKind(null);
+                }}
+                className="flex gap-2"
+              >
+                <select
+                  aria-label={`${m.kind}: ${relation.from_name}`}
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value)}
+                  className={SELECT}
+                >
+                  {RELATION_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {m.relationKinds[k]}
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" disabled={busy} className={BUTTON}>
+                  {m.save}
+                </button>
+                <button type="button" onClick={() => setKind(null)} className={BUTTON}>
+                  {m.cancel}
+                </button>
+              </form>
+            )}
+            <button type="button" disabled={busy} onClick={() => void onAct({ action: "reject" })} className={BUTTON}>
+              {m.reject}
+            </button>
+          </div>
+        )}
       </td>
     </tr>
   );
@@ -510,6 +596,41 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
               {m.add}
             </button>
           </form>
+
+          <h2 className="mb-2 mt-8 font-display text-lg">{m.relationsTitle}</h2>
+          <div className="mt-4 overflow-x-auto rounded-xl border border-rule">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-deck/40 text-[13px] text-drift">
+                <tr>
+                  {[m.relationFrom, m.kind, m.relationTo, m.relationSignal, m.relationSupport, m.relationEvidence, m.status].map(
+                    (title) => (
+                      <th key={title} className="px-4 py-2 font-normal">
+                        {title}
+                      </th>
+                    ),
+                  )}
+                  <th className="px-4 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {overview.relations.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-6 text-center text-drift">
+                      {m.relationEmpty}
+                    </td>
+                  </tr>
+                )}
+                {overview.relations.map((relation) => (
+                  <RelationRow
+                    key={relation.id}
+                    relation={relation}
+                    busy={busy}
+                    onAct={(body) => mutate(() => updateRelation(me.csrf_token, relation.id, body))}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </div>

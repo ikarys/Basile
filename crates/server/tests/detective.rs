@@ -3305,3 +3305,62 @@ async fn tool_error_step_records_source() {
     assert!(!tool_errors.is_empty());
     assert_eq!(tool_errors[0]["source"], json!(fx.source));
 }
+
+/// GET `path` as an operator of the fixture's team; returns the JSON answer.
+async fn get_as_operator(fx: &Fx, path: &str) -> Value {
+    let access = basile_domain::Access {
+        platform_admin: false,
+        memberships: vec![basile_domain::Membership {
+            team_id: fx.team,
+            role: basile_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("cookie", cookie)
+        .header("x-csrf-token", csrf)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    body_json(response).await
+}
+
+#[tokio::test]
+async fn lead_carries_confidence_with_reasons() {
+    let e = fixed_id();
+    let fx = fx("ok", |_| {
+        vec![
+            calls(vec![call("c1", "lead_open", json!({ "title": "Pool exhausted" }))]),
+            calls(vec![call_l(
+                "c2",
+                "lead_link",
+                &json!({ "lead_id": "{L}", "evidence_id": e, "stance": "for", "strength": "strong" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let case_id: Uuid = sqlx::query_scalar("SELECT case_id FROM run WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("case id");
+    let body = get_as_operator(&fx, &format!("/api/cases/{case_id}")).await;
+    let lead = &body["leads"][0];
+    let value = lead["confidence"]["value"]
+        .as_i64()
+        .expect("confidence value");
+    assert!((10..=90).contains(&value), "{value}");
+    let reasons = lead["confidence"]["reasons"].as_array().expect("reasons");
+    let raise = lead["confidence"]["raise"].as_array().expect("raise");
+    assert_eq!(reasons.len(), raise.len());
+}

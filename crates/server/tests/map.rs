@@ -878,3 +878,136 @@ async fn a_line_break_in_a_selector_is_refused() {
         (StatusCode::BAD_REQUEST, Some("invalid_input"))
     );
 }
+
+async fn put_relation(fx: &Fx, who: &Who, id: i64, body: Value) -> (StatusCode, Value) {
+    send(
+        fx,
+        who,
+        Method::PUT,
+        &format!("/api/map/relations/{id}"),
+        Some(body),
+    )
+    .await
+}
+
+async fn seed_relation(fx: &Fx) -> i64 {
+    let marker = Uuid::new_v4().simple().to_string();
+    let from = format!("from-{marker}");
+    let to = format!("to-{marker}");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let new = basile_store::relations::NewRelation {
+        from: (&from, basile_domain::memory::EntityKind::App),
+        kind: basile_domain::memory::RelationKind::RunsIn,
+        to: (&to, basile_domain::memory::EntityKind::Namespace),
+        signal: basile_domain::memory::Signal::Human,
+        support: 1,
+        evidence_id: None,
+        origin: "learned",
+    };
+    match basile_store::relations::record(&mut conn, new)
+        .await
+        .expect("record")
+    {
+        basile_store::relations::Recorded::Created(id) => id,
+        _ => panic!("expected created relation"),
+    }
+}
+
+#[tokio::test]
+async fn overview_lists_relations() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let id = seed_relation(&fx).await;
+    let admin = admin(&fx).await;
+    let (status, body) = send(&fx, &admin, Method::GET, "/api/map", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let relations = body["relations"].as_array().expect("relations");
+    let relation = relations
+        .iter()
+        .find(|r| r["id"].as_i64() == Some(id))
+        .expect("relation");
+    assert_eq!(relation["kind"], "runs_in");
+    assert_eq!(relation["status"], "proposed");
+    assert_eq!(relation["signal"], "human");
+}
+
+#[tokio::test]
+async fn relation_update_requires_manage_platform() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let id = seed_relation(&fx).await;
+    let (user, _) = member(&fx, TeamRole::Operator).await;
+    let (status, _) = put_relation(&fx, &user, id, json!({ "action": "confirm" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn relation_confirm_reject_correct_audited() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let id = seed_relation(&fx).await;
+    let admin = admin(&fx).await;
+    let (status, _) = put_relation(&fx, &admin, id, json!({ "action": "confirm" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, kind, origin): (String, String, String) =
+        sqlx::query_as("SELECT status, kind, origin FROM entity_relation WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fx.state.pool)
+            .await
+            .expect("relation");
+    assert_eq!(
+        (status, kind, origin),
+        ("confirmed".into(), "runs_in".into(), "learned".into())
+    );
+
+    let (status, _) = put_relation(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "kind": "named_by" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, kind, origin): (String, String, String) =
+        sqlx::query_as("SELECT status, kind, origin FROM entity_relation WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fx.state.pool)
+            .await
+            .expect("relation");
+    assert_eq!(
+        (status, kind, origin),
+        ("confirmed".into(), "named_by".into(), "manual".into())
+    );
+
+    let (status, _) = put_relation(
+        &fx,
+        &admin,
+        id,
+        json!({ "action": "correct", "kind": "bogus" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = put_relation(&fx, &admin, id, json!({ "action": "reject" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status: String = sqlx::query_scalar("SELECT status FROM entity_relation WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("relation");
+    assert_eq!(status, "rejected");
+
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_event WHERE action = 'map.relation_updated' AND target = $1",
+    )
+    .bind(id.to_string())
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("audit count");
+    assert_eq!(audited, 3);
+}
+
+#[tokio::test]
+async fn relation_update_unknown_id_404() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let (status, _) = put_relation(&fx, &admin, i64::MAX, json!({ "action": "confirm" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
