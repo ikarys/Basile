@@ -482,11 +482,94 @@ async fn budget_stops_with_partial_conclusion() {
     assert_eq!(of_kind(&all, "conclusion").len(), 1);
     let sent = requests(&fx);
     assert_eq!(sent.len(), 2);
-    assert!(
-        sent[1]
-            .get("tools")
-            .is_none_or(|t| t.as_array().is_some_and(Vec::is_empty))
+    assert_eq!(sent[1]["tools"], sent[0]["tools"]);
+}
+
+#[tokio::test]
+async fn two_cases_of_one_team_send_the_same_prefix() {
+    let fx = fx("p99 is 4.2 s", |_| vec![say("ok"), say("ok")]).await;
+    for _ in 0..2 {
+        let run_id = open(&fx).await;
+        run::execute(&fx.state.precinct(), run_id)
+            .await
+            .expect("execute");
+    }
+    let sent = requests(&fx);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["tools"].to_string(), sent[1]["tools"].to_string());
+    assert_eq!(
+        sent[0]["messages"][0].to_string(),
+        sent[1]["messages"][0].to_string()
     );
+}
+
+#[tokio::test]
+async fn final_budget_call_keeps_the_prefix() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__search"),
+                json!({ "q": "a" }),
+            )]),
+            say("Partial"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    let budget = Budget {
+        max_tool_calls: 1,
+        ..Budget::DEFAULT
+    };
+    set_budget(&fx, run_id, &budget).await;
+
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let sent = requests(&fx);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["tools"].to_string(), sent[0]["tools"].to_string());
+    let first = serde_json::to_string(&sent[0]["messages"]).unwrap();
+    assert!(
+        serde_json::to_string(&sent[1]["messages"])
+            .unwrap()
+            .starts_with(first.trim_end_matches(']'))
+    );
+}
+
+#[tokio::test]
+async fn tool_calls_in_the_final_budget_call_are_not_run() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        let search = format!("{src}__search");
+        vec![
+            calls(vec![call("c1", &search, json!({ "q": "a" }))]),
+            json!({
+                "content": "Partial",
+                "tool_calls": [call("c2", &search, json!({ "q": "b" }))],
+            }),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    let budget = Budget {
+        max_tool_calls: 1,
+        ..Budget::DEFAULT
+    };
+    set_budget(&fx, run_id, &budget).await;
+
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "budget_exhausted");
+    assert_eq!(
+        run.conclusion.as_ref().map(|c| c.0.as_str()),
+        Some("Partial")
+    );
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(of_kind(&steps(&fx, run_id).await, "tool_result").len(), 1);
 }
 
 #[tokio::test]
