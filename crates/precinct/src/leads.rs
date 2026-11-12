@@ -4,7 +4,9 @@
 //! and the case may have changed (closed, lead dismissed, evidence rejected) since the last turn.
 //! Titles, reasons and question text are never logged.
 
-use basile_domain::confidence::{best_live_lead, confidence, render_confidence};
+use std::collections::HashMap;
+
+use basile_domain::confidence::{Confidence, best_live_lead, confidence, render_confidence};
 use basile_domain::investigation::{
     Assessment, EvidenceFact, LeadFact, LeadLine, LeadStatus, LinkFact, MAX_LEADS, MAX_LINKS,
     Origin, Stance, Strength, assess, check_reason, check_title, render_lead, render_leads,
@@ -109,14 +111,35 @@ impl Loaded {
     }
 }
 
+/// Leads, links, assessment and per-lead platform confidence of a case, for the case view.
+pub struct Snapshot {
+    pub leads: Vec<Lead>,
+    pub links: Vec<LeadLink>,
+    pub assessment: Assessment,
+    /// Keyed by lead id; every lead of the case has an entry.
+    pub confidence: HashMap<i64, Confidence>,
+}
+
 /// Leads, their links and the computed confidence of a case.
-pub async fn snapshot(
-    conn: &mut PgConnection,
-    case_id: Uuid,
-) -> anyhow::Result<(Vec<Lead>, Vec<LeadLink>, Assessment)> {
+pub async fn snapshot(conn: &mut PgConnection, case_id: Uuid) -> anyhow::Result<Snapshot> {
     let loaded = load(conn, case_id).await?;
     let assessment = loaded.assessment();
-    Ok((loaded.leads, loaded.links, assessment))
+    let facts: Vec<LeadFact> = loaded.leads.iter().map(fact).collect();
+    let confidence = facts
+        .iter()
+        .map(|f| {
+            (
+                f.id,
+                confidence(f.id, &assessment, &facts, &loaded.failed_sources),
+            )
+        })
+        .collect();
+    Ok(Snapshot {
+        leads: loaded.leads,
+        links: loaded.links,
+        assessment,
+        confidence,
+    })
 }
 
 /// The lead section of the next turn message; empty for a case with no leads and no rejected

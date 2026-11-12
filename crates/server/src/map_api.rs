@@ -10,14 +10,14 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
 use basile_domain::memory::{
-    ENTITY_MAX_CHARS, QUERY_MAX_CHARS, SELECTOR_MAX_CHARS, check_entry, check_note,
+    ENTITY_MAX_CHARS, QUERY_MAX_CHARS, RelationKind, SELECTOR_MAX_CHARS, check_entry, check_note,
 };
 use basile_domain::policy::{Action, Scope};
 use basile_forensics::redact;
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::cases::{self, CaseSummary};
 use basile_store::{Error as StoreError, PgConnection, jobs};
-use basile_store::{map, settings};
+use basile_store::{map, relations, settings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/map", get(overview))
         .route("/api/map/aliases", post(add_alias))
         .route("/api/map/aliases/{id}", put(update_alias))
+        .route("/api/map/relations/{id}", put(update_relation))
         .route("/api/map/notes/{source}", put(update_note))
 }
 
@@ -169,13 +170,14 @@ async fn overview(
     )
     .await?;
     let notes = map::all_notes(&mut conn).await?;
+    let relations = relations::list(&mut conn).await?;
     let sources: Vec<Value> = state
         .mcp
         .iter()
         .map(|s| json!({ "id": s.id, "name": s.name }))
         .collect();
     Ok(Json(
-        json!({ "aliases": aliases, "notes": notes, "sources": sources }),
+        json!({ "aliases": aliases, "notes": notes, "relations": relations, "sources": sources }),
     ))
 }
 
@@ -302,6 +304,50 @@ async fn update_alias(
         AuditAction::MapAliasUpdated,
         &id.to_string(),
         json!({ "alias_id": id, "action": action }),
+    )
+    .await?;
+    basile_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Confirm, reject or correct the kind of a relation.
+async fn update_relation(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult<StatusCode> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let action = body["action"].as_str().unwrap_or_default();
+    let mut tx = basile_store::begin(&state.pool).await?;
+    let found = match action {
+        "confirm" => relations::set_status(&mut tx, id, "confirmed").await?,
+        "reject" => relations::set_status(&mut tx, id, "rejected").await?,
+        "correct" => {
+            let kind = body["kind"]
+                .as_str()
+                .and_then(RelationKind::parse)
+                .ok_or(ApiError::BadRequest("invalid_input"))?;
+            match relations::set_kind(&mut tx, id, kind).await {
+                Ok(found) => found,
+                Err(StoreError::UniqueViolation { .. }) => {
+                    return Err(ApiError::Conflict("already_exists"));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        _ => return Err(ApiError::BadRequest("invalid_input")),
+    };
+    if !found {
+        return Err(ApiError::NotFound);
+    }
+    audit_change(
+        &mut tx,
+        &user,
+        AuditAction::MapRelationUpdated,
+        &id.to_string(),
+        json!({ "relation_id": id, "action": action }),
     )
     .await?;
     basile_store::commit(tx).await?;

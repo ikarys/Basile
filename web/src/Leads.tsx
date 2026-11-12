@@ -34,8 +34,8 @@ const BUTTON = "rounded-md border border-rule px-2 py-0.5 text-[13px] text-fog h
 const INPUT = "w-full rounded-md border border-rule bg-harbor px-2 py-1 text-[13px] text-fog focus:border-signal";
 const ALERT = "text-[13px] text-down";
 
-const Badge = ({ tone, children }: { tone: string; children: string }) => (
-  <span className={`inline-block rounded-full border px-2 py-0.5 text-xs ${tone}`}>{children}</span>
+const Badge = ({ tone, title, children }: { tone: string; title?: string; children: string }) => (
+  <span title={title} className={`inline-block rounded-full border px-2 py-0.5 text-xs ${tone}`}>{children}</span>
 );
 
 /** Runs a mutation, then refreshes the case; a failure shows as a translated message. */
@@ -163,6 +163,15 @@ function Lead({
   const forCount = lead.links.filter((k) => k.stance === "for").length;
   const againstCount = lead.links.length - forCount;
   const number = (id: number) => detail.evidence.findIndex((e) => e.id === id) + 1;
+  const confidenceLines = [
+    ...(lead.confidence.reasons.length > 0
+      ? [`${l.confidenceCapped} ${lead.confidence.reasons.join(", ")}`]
+      : []),
+    ...(lead.confidence.raise.length > 0
+      ? [`${l.confidenceWouldRise} ${lead.confidence.raise.join("; ")}`]
+      : []),
+    l.confidenceUncalibrated,
+  ];
   return (
     <details className="border-t border-rule py-2 first:border-t-0">
       <summary className="cursor-pointer list-none text-[13px]">
@@ -170,6 +179,12 @@ function Lead({
         <span className="mt-1 flex flex-wrap items-center gap-1">
           <Badge tone={STATUS_TONE[lead.status]}>{l.statuses[lead.status]}</Badge>
           {lead.level !== null && <Badge tone={LEVEL_TONE[lead.level]}>{l.levels[lead.level]}</Badge>}
+          <Badge
+            tone="border-rule text-drift"
+            title={confidenceLines.join("\n")}
+          >
+            {typeof lead.confidence.value === "number" ? `~${lead.confidence.value}%` : l.confidenceNotEstimable}
+          </Badge>
           {lead.origin === "human" && lead.status === "open" && <Badge tone="border-rule text-drift">{l.humanLead}</Badge>}
           <span className="text-drift">{l.forAgainst(forCount, againstCount)}</span>
         </span>

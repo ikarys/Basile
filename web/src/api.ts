@@ -441,6 +441,7 @@ export interface LeadView {
   reason: string | null;
   level: "hypothesis" | "low" | "medium" | "high" | null;
   net: number | null;
+  confidence: { value: number | null; reasons: string[]; raise: string[] };
   links: { evidence_id: number; stance: "for" | "against"; strength: "weak" | "moderate" | "strong" }[];
 }
 
@@ -518,6 +519,24 @@ export interface MapAlias {
   last_used_at: string | null;
 }
 
+export interface MapRelation {
+  id: number;
+  from_id: number;
+  from_name: string;
+  from_kind: string;
+  kind: string;
+  to_id: number;
+  to_name: string;
+  to_kind: string;
+  signal: "content" | "name" | "human";
+  support: number;
+  evidence_id: number | null;
+  origin: string;
+  status: "proposed" | "confirmed" | "rejected";
+  misses_in_a_row: number;
+  last_seen_at: string;
+}
+
 export interface MapNote {
   source: string;
   body: string;
@@ -528,6 +547,7 @@ export interface MapNote {
 
 export interface MapOverview {
   aliases: MapAlias[];
+  relations: MapRelation[];
   notes: MapNote[];
   sources: McpSource[];
 }
@@ -557,6 +577,11 @@ export const updateAlias = (
   id: number,
   body: { action: "confirm" | "reject" } | { action: "correct"; selector: string },
 ) => send("PUT", `/api/map/aliases/${id}`, csrf, body);
+export const updateRelation = (
+  csrf: string,
+  id: number,
+  body: { action: "confirm" | "reject" } | { action: "correct"; kind: string },
+) => send("PUT", `/api/map/relations/${id}`, csrf, body);
 export const updateNote = (
   csrf: string,
   source: string,
