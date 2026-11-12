@@ -677,6 +677,7 @@ impl Ctx<'_> {
                 raw_chars,
                 truncated,
                 admission: "admitted".to_string(),
+                via_unverified: false,
             },
         )
         .await?;

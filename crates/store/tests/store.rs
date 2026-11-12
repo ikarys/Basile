@@ -744,6 +744,7 @@ fn new_evidence(case_id: Uuid, run_id: Uuid, admission: &str) -> cases::NewEvide
         truncated: false,
         compact: "raw".into(),
         admission: admission.into(),
+        via_unverified: false,
     }
 }
 
