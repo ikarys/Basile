@@ -11,8 +11,8 @@ use axum::http::{Request, StatusCode};
 use basile_domain::run::{Budget, RunStatus};
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_domain::{Access, Membership, TeamRole};
+use basile_precinct::run;
 use basile_server::AppState;
-use basile_server::detective::run;
 use basile_store::cases::{self, NewEvidence};
 use basile_store::{teams, tool_policy};
 use common::*;
@@ -637,7 +637,9 @@ async fn opening_without_connectors_sends_no_tools() {
     .await
     .expect("run id");
 
-    run::execute(&fx.state, run_id).await.expect("execute");
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
 
     let sent = fx.llm.lock().expect("requests lock").clone();
     assert!(!sent.is_empty());
@@ -735,7 +737,9 @@ async fn detail_of(fx: &Connectors, case: Uuid) -> Value {
 async fn follow_up_runs_a_second_turn() {
     let fx = connectors().await;
     let (case, first) = open_first_turn(&fx, json!([fx.source])).await;
-    run::execute(&fx.state, first).await.expect("first turn");
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("first turn");
 
     let response = follow_up(&fx, case, json!([fx.source])).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -744,7 +748,9 @@ async fn follow_up_runs_a_second_turn() {
         .expect("run id")
         .parse()
         .expect("uuid");
-    run::execute(&fx.state, second).await.expect("second turn");
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("second turn");
 
     let detail = detail_of(&fx, case).await;
     let runs = detail["runs"].as_array().expect("runs");
@@ -835,7 +841,9 @@ async fn follow_up_on_another_teams_case_is_forbidden() {
 async fn follow_up_with_a_connector_the_team_lost() {
     let fx = connectors().await;
     let (case, first) = open_first_turn(&fx, json!([fx.source])).await;
-    run::execute(&fx.state, first).await.expect("first turn");
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("first turn");
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     tool_policy::delete_layer(&mut conn, fx.team, &fx.source)
         .await

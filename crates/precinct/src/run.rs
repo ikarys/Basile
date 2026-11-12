@@ -25,10 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::leads;
-use super::prompt::{self, BUDGET_NOTICE};
-use crate::AppState;
-use basile_precinct::toolset::ToolSpec;
+use crate::Precinct;
+use crate::leads;
+use crate::prompt::{self, BUDGET_NOTICE};
+use crate::toolset::ToolSpec;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;
@@ -62,7 +62,7 @@ struct Call {
 }
 
 struct Ctx<'a> {
-    state: &'a AppState,
+    p: &'a Precinct,
     run_id: Uuid,
     case_id: Uuid,
     actor: String,
@@ -81,8 +81,8 @@ struct Ctx<'a> {
 
 /// Drive a run to a terminal state. Returns `Ok` when the run ended or was already ended; an
 /// `Err` is an infrastructure failure after which the job may be retried (the log resumes it).
-pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
-    let mut conn = basile_store::acquire(&state.pool).await?;
+pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
+    let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(run) = cases::get_run(&mut conn, run_id).await? else {
         anyhow::bail!("run not found");
     };
@@ -114,15 +114,14 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
 
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
-        state,
+        p,
         run_id,
         case_id,
         actor,
-        system: if &*case.kind == "discovery" {
-            prompt::DISCOVERY_SYSTEM
-        } else {
-            prompt::SYSTEM
-        },
+        system: p
+            .declaration(&case.kind)
+            .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?
+            .system_prompt,
         toolset: serde_json::from_value(run.toolset.0.clone())?,
         history,
         settings,
@@ -139,7 +138,7 @@ pub async fn execute(state: &AppState, run_id: Uuid) -> anyhow::Result<()> {
 
 impl Ctx<'_> {
     async fn conn(&self) -> anyhow::Result<impl std::ops::DerefMut<Target = PgConnection>> {
-        Ok(basile_store::acquire(&self.state.pool).await?)
+        Ok(basile_store::acquire(&self.p.pool).await?)
     }
 
     /// Persist status and usage; false when the run is already terminal.
@@ -270,7 +269,7 @@ impl Ctx<'_> {
         &mut self,
         steps: &[(String, Value)],
     ) -> anyhow::Result<Option<anyhow::Result<()>>> {
-        let Some(llm) = self.state.llm.clone() else {
+        let Some(llm) = self.p.llm.clone() else {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
         let messages = self.request_messages(steps).await?;
@@ -430,7 +429,7 @@ impl Ctx<'_> {
                 .await?;
         }
         let steps = self.steps().await?;
-        let answer = match self.state.llm.clone() {
+        let answer = match self.p.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
                 match llm.chat(self.system, messages, json!([])).await {
@@ -536,7 +535,7 @@ impl Ctx<'_> {
 
         self.used.tool_calls += 1;
         let args = arguments.as_object().cloned().unwrap_or_default();
-        let outcome = match self.state.mcp.iter().find(|s| s.id == spec.source) {
+        let outcome = match self.p.mcp.iter().find(|s| s.id == spec.source) {
             Some(server) => server.call_tool(&spec.tool, args).await,
             None => Err(anyhow::anyhow!("unknown source")),
         };
@@ -656,7 +655,7 @@ impl Ctx<'_> {
 
     /// A lead tool in its own transaction, so it holds the case lock until the write is committed.
     async fn lead_tool(&self, tool: &str, args: &Value) -> anyhow::Result<String> {
-        let mut tx = basile_store::begin(&self.state.pool).await?;
+        let mut tx = basile_store::begin(&self.p.pool).await?;
         let answer = leads::tool(&mut tx, self.case_id, tool, args).await?;
         basile_store::commit(tx).await?;
         Ok(answer)
@@ -820,7 +819,7 @@ impl Ctx<'_> {
         let entity = cases::scrub(str_arg(entry, "entity").trim());
         let selector = cases::scrub(str_arg(entry, "selector").trim());
         let source = str_arg(entry, "source");
-        let configured: Vec<String> = self.state.mcp.iter().map(|s| s.id.clone()).collect();
+        let configured: Vec<String> = self.p.mcp.iter().map(|s| s.id.clone()).collect();
         let kind = check_entry(
             &entity,
             str_arg(entry, "kind"),

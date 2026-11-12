@@ -26,13 +26,15 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{leads, worker};
+use super::leads;
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
+use basile_precinct::leads::{snapshot, turn_section};
 use basile_precinct::toolset::{
-    ToolKit, available_connectors, map_for, snapshot_toolset, with_memory_tools,
+    available_connectors, map_for, snapshot_toolset, with_memory_tools,
 };
+use basile_precinct::worker;
 
 const QUESTION_MAX_CHARS: usize = 4_000;
 const LIST_LIMIT: i64 = 100;
@@ -147,7 +149,11 @@ async fn open(
     let toolset = snapshot_toolset(&state.precinct(), body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
-    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
+    let toolset = with_memory_tools(
+        toolset,
+        &connectors,
+        basile_investigator::DECLARATION.tool_kit,
+    );
 
     let map = map_for(&state.precinct(), &connectors)
         .await
@@ -219,13 +225,17 @@ async fn follow_up(
     let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
-    let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
+    let toolset = with_memory_tools(
+        toolset,
+        &connectors,
+        basile_investigator::DECLARATION.tool_kit,
+    );
 
     let map = map_for(&state.precinct(), &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
-    let leads = leads::turn_section(&mut tx, id)
+    let leads = turn_section(&mut tx, id)
         .await
         .map_err(ApiError::Internal)?;
     let budget = settings::load(&mut tx).await?.budget();
@@ -431,9 +441,8 @@ async fn detail(
         .iter()
         .map(EvidenceView::try_from)
         .collect::<ApiResult<Vec<_>>>()?;
-    let (lead_rows, link_rows, assessment) = leads::snapshot(&mut conn, id)
-        .await
-        .map_err(ApiError::Internal)?;
+    let (lead_rows, link_rows, assessment) =
+        snapshot(&mut conn, id).await.map_err(ApiError::Internal)?;
     let lead_views: Vec<Value> = lead_rows
         .iter()
         .map(|lead| {
