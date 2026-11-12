@@ -25,10 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::ToolSpec;
 use super::leads;
 use super::prompt::{self, BUDGET_NOTICE};
 use crate::AppState;
+use basile_precinct::toolset::ToolSpec;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;

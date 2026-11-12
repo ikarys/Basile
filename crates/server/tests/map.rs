@@ -9,9 +9,10 @@ use basile_connectors::llm::LlmConfig;
 use basile_domain::memory::Refusal;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_domain::{Access, Membership, TeamRole};
+use basile_precinct::toolset::discovery_toolset;
 use basile_server::AppState;
 use basile_server::detective::prompt::DISCOVERY_SYSTEM;
-use basile_server::detective::{discovery_toolset, run};
+use basile_server::detective::run;
 use basile_store::cases::{self, NewEvidence};
 use basile_store::{map, teams, tool_policy};
 use common::*;
@@ -366,9 +367,10 @@ async fn discovery_names_an_unreachable_source() {
 #[tokio::test]
 async fn discovery_toolset_is_read_only() {
     let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
-    let (toolset, unreachable) = discovery_toolset(&fx.state, std::slice::from_ref(&fx.source))
-        .await
-        .expect("toolset");
+    let (toolset, unreachable) =
+        discovery_toolset(&fx.state.precinct(), std::slice::from_ref(&fx.source))
+            .await
+            .expect("toolset");
     assert!(unreachable.is_empty());
     let names: Vec<&str> = toolset.iter().map(|t| t.name.as_str()).collect();
     assert!(names.contains(&format!("{}__query", fx.source).as_str()));

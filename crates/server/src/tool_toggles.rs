@@ -13,7 +13,7 @@ use axum::response::Json;
 use axum::routing::{get, put};
 use basile_connectors::mcp::McpServer;
 use basile_domain::policy::{self, Action, Scope};
-use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
+use basile_domain::tools::{self, Layer, Switches, ToolCategory};
 use basile_store::audit::{AuditAction, NewAuditEvent, Outcome};
 use basile_store::tool_policy::{self, ToolRow};
 use basile_store::{PgConnection, audit, teams};
@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
+use basile_precinct::toolset::{closed, info};
 
 /// Longest tool name stored; the column is 255 bytes and names come from a hostile server.
 const MAX_TOOL_NAME_BYTES: usize = 255;
@@ -36,44 +37,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mcp/{source}/tools", get(list_tools))
         .route("/api/mcp/{source}/policy", get(get_policy).put(put_policy))
         .route("/api/mcp/{source}/tools/{name}", put(put_tool))
-}
-
-/// Names of the tools usable under the given layers, for the agent runtime.
-///
-/// Unlisted tools are never usable. A `None` team means the source is not shared with it.
-pub fn effective_set(
-    catalog: &[ToolRow],
-    ceiling: &Layer,
-    team: Option<&Layer>,
-    playbook: Option<&[ToolCategory]>,
-    read_only: bool,
-) -> Vec<String> {
-    catalog
-        .iter()
-        .filter(|row| row.listed)
-        .filter(|row| tools::effective(&info(row), ceiling, team, playbook, read_only))
-        .map(|row| row.name.clone())
-        .collect()
-}
-
-fn info(row: &ToolRow) -> ToolInfo {
-    ToolInfo {
-        name: row.name.clone(),
-        category: row.category(),
-        reviewed: row.reviewed,
-    }
-}
-
-/// With no ceiling stored nothing is allowed: a source is dark until a platform admin opens it.
-pub(crate) fn closed() -> Layer {
-    Layer {
-        switches: Switches {
-            read: false,
-            write: false,
-            destructive: false,
-        },
-        overrides: BTreeMap::new(),
-    }
 }
 
 fn invalid() -> ApiError {

@@ -9,8 +9,10 @@ use basile_domain::investigation::{CaseStatus, LeadStatus, Stance, Strength};
 use basile_domain::memory::Refusal;
 use basile_domain::run::Budget;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
+use basile_precinct::Precinct;
+use basile_precinct::toolset::snapshot_toolset;
 use basile_server::AppState;
-use basile_server::detective::{self, run, worker};
+use basile_server::detective::{run, worker};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::leads;
 use basile_store::{jobs, teams, tool_policy, users};
@@ -148,9 +150,13 @@ async fn fx_inner(
 
 /// Open a case with the live toolset snapshot and the default budget; returns the run id.
 async fn open(fx: &Fx) -> Uuid {
-    let toolset = detective::snapshot_toolset(&fx.state, fx.team, std::slice::from_ref(&fx.source))
-        .await
-        .expect("snapshot");
+    let toolset = snapshot_toolset(
+        &fx.state.precinct(),
+        fx.team,
+        std::slice::from_ref(&fx.source),
+    )
+    .await
+    .expect("snapshot");
     assert_eq!(toolset.len(), 1, "the fake source shares one tool");
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     let (_, run) = cases::create(
@@ -1936,7 +1942,7 @@ async fn lead_with(fx: &Fx, case_id: Uuid, title: &str, status: LeadStatus) -> i
 
 async fn lead_tool(fx: &Fx, case_id: Uuid, tool: &str, args: Value) -> String {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
-    detective::leads::tool(&mut conn, case_id, tool, &args)
+    basile_server::detective::leads::tool(&mut conn, case_id, tool, &args)
         .await
         .expect("lead tool")
 }
@@ -2224,4 +2230,84 @@ async fn follow_up_on_closed_case_is_409() {
     let response = common::request(fx.state.clone(), request).await;
     assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
     assert_eq!(body_json(response).await["error"], "case_closed");
+}
+
+#[tokio::test]
+async fn snapshot_toolset_honours_read_only_mode() {
+    let fx = fx("rows", |_| vec![say("done")]).await;
+    let source = format!("s{}", Uuid::new_v4().simple());
+    let tools = json!([
+        { "name": "query", "description": "Query", "inputSchema": { "type": "object" },
+          "annotations": { "readOnlyHint": true } },
+        { "name": "change", "description": "Change", "inputSchema": { "type": "object" },
+          "annotations": { "readOnlyHint": false } },
+    ]);
+    let (url, _) = start_fake_mcp(tools, HashMap::new()).await;
+    let servers = basile_connectors::mcp::from_yaml(
+        &format!("servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n"),
+        |_| None,
+    )
+    .expect("servers");
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    tool_policy::sync_catalog(
+        &mut conn,
+        &source,
+        &[
+            ("query".into(), ToolCategory::Read),
+            ("change".into(), ToolCategory::Write),
+        ],
+    )
+    .await
+    .expect("catalog");
+    tool_policy::set_tool(&mut conn, &source, "change", None, true)
+        .await
+        .expect("review");
+    let open = Layer {
+        switches: Switches {
+            read: true,
+            write: true,
+            destructive: true,
+        },
+        overrides: BTreeMap::new(),
+    };
+    tool_policy::set_layer(&mut conn, None, &source, &open)
+        .await
+        .expect("ceiling");
+    tool_policy::set_layer(&mut conn, Some(fx.team), &source, &open)
+        .await
+        .expect("team layer");
+    drop(conn);
+
+    let base = Precinct {
+        mcp: Arc::new(servers),
+        ..fx.state.precinct()
+    };
+    let names = |specs: Vec<basile_precinct::toolset::ToolSpec>| -> Vec<String> {
+        specs.into_iter().map(|t| t.name).collect()
+    };
+    let connectors = [source.clone()];
+    let read_only = Precinct {
+        read_only_mode: true,
+        ..base.clone()
+    };
+    let locked = names(
+        snapshot_toolset(&read_only, fx.team, &connectors)
+            .await
+            .expect("snapshot"),
+    );
+    assert!(locked.contains(&format!("{source}__query")), "{locked:?}");
+    assert!(!locked.contains(&format!("{source}__change")), "{locked:?}");
+    let writable = Precinct {
+        read_only_mode: false,
+        ..base
+    };
+    let open_names = names(
+        snapshot_toolset(&writable, fx.team, &connectors)
+            .await
+            .expect("snapshot"),
+    );
+    assert!(
+        open_names.contains(&format!("{source}__change")),
+        "{open_names:?}"
+    );
 }

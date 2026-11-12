@@ -12,6 +12,7 @@ basile-domain = { path = "../domain" }
 basile-forensics = { path = "../forensics" }
 basile-connectors = { path = "../connectors" }
 basile-store = { path = "../store" }
+basile-precinct = { path = "../precinct" }
 anyhow.workspace = true
 argon2 = "0.6.0"
 axum.workspace = true

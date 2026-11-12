@@ -49,6 +49,18 @@ pub struct AppState {
     pub mcp: Arc<Vec<basile_connectors::mcp::McpServer>>,
 }
 
+impl AppState {
+    /// The engine's view of this state.
+    pub fn precinct(&self) -> basile_precinct::Precinct {
+        basile_precinct::Precinct {
+            pool: self.pool.clone(),
+            llm: self.llm.clone(),
+            mcp: self.mcp.clone(),
+            read_only_mode: self.config.read_only_mode,
+        }
+    }
+}
+
 /// Build the HTTP application.
 pub fn app(state: AppState) -> Router {
     let web_dir = state.config.web_dir.clone();
