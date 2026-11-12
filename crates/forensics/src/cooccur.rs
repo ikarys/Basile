@@ -1,6 +1,6 @@
 use crate::{cap, embedded_json, redact};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Input beyond this many characters is cut before parsing.
 const RAW_MAX_CHARS: usize = 2_000_000;
@@ -87,24 +87,15 @@ fn role_of(path: &str) -> Option<Role> {
     })
 }
 
-/// The records of a result: the elements of the first array found breadth-first, or the whole
-/// value when it holds none.
-fn units(root: &Value) -> Vec<&Value> {
-    let mut queue = VecDeque::from([(root, 0)]);
-    while let Some((v, depth)) = queue.pop_front() {
-        match v {
-            Value::Array(items) => return items.iter().collect(),
-            Value::Object(map) if depth < MAX_DEPTH => {
-                queue.extend(map.values().map(|c| (c, depth + 1)));
-            }
-            _ => {}
-        }
-    }
-    vec![root]
-}
-
-/// Collect the identifiers of one unit. Array indices are not part of the path.
-fn collect(v: &Value, path: &str, depth: usize, ids: &mut BTreeSet<Id>) {
+/// Record the identifiers of `v` into `ids`, descending through nested objects and arrays of
+/// scalars; arrays holding objects are set aside in `children`, since each element is its own record.
+fn gather<'a>(
+    v: &'a Value,
+    path: &str,
+    depth: usize,
+    ids: &mut BTreeSet<Id>,
+    children: &mut Vec<&'a Value>,
+) {
     if depth > MAX_DEPTH || ids.len() >= MAX_IDS_PER_UNIT {
         return;
     }
@@ -116,13 +107,44 @@ fn collect(v: &Value, path: &str, depth: usize, ids: &mut BTreeSet<Id>) {
                 } else {
                     format!("{path}.{k}")
                 };
-                collect(child, &p, depth + 1, ids);
+                gather(child, &p, depth + 1, ids, children);
             }
         }
-        Value::Array(items) => items.iter().for_each(|c| collect(c, path, depth + 1, ids)),
+        Value::Array(items) if items.iter().any(Value::is_object) => {
+            children.extend(items.iter().filter(|c| c.is_object()));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|c| gather(c, path, depth + 1, ids, children)),
         Value::String(s) if !s.is_empty() => {
             if let Some(role) = role_of(path) {
                 ids.insert((role, cap(&redact(s), VALUE_MAX_CHARS).0));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Emit the innermost records under `v` into `units`. An object holding arrays of objects is not
+/// a record itself: each element is, and inherits the identifiers of the objects enclosing it.
+fn walk(v: &Value, depth: usize, inherited: &BTreeSet<Id>, units: &mut Vec<BTreeSet<Id>>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    match v {
+        Value::Array(items) => items
+            .iter()
+            .for_each(|c| walk(c, depth + 1, inherited, units)),
+        Value::Object(_) => {
+            let mut ids = inherited.clone();
+            let mut children = Vec::new();
+            gather(v, "", depth, &mut ids, &mut children);
+            if children.is_empty() {
+                units.push(ids);
+            } else {
+                children
+                    .into_iter()
+                    .for_each(|c| walk(c, depth + 1, &ids, units));
             }
         }
         _ => {}
@@ -143,9 +165,9 @@ pub fn cooccur(raw: &str) -> Vec<Pair> {
     };
     let root = mcp_payload(&root).unwrap_or(root);
     let mut counts: BTreeMap<(Id, Id), u32> = BTreeMap::new();
-    for unit in units(&root) {
-        let mut ids = BTreeSet::new();
-        collect(unit, "", 0, &mut ids);
+    let mut units = Vec::new();
+    walk(&root, 0, &BTreeSet::new(), &mut units);
+    for ids in units {
         let ids: Vec<_> = ids.into_iter().collect();
         for (i, a) in ids.iter().enumerate() {
             for b in &ids[i + 1..] {
@@ -243,6 +265,32 @@ mod tests {
                 (Role::Job, "checkout"),
                 1
             )]
+        );
+    }
+
+    #[test]
+    fn records_of_one_group_do_not_merge() {
+        let raw = r#"{"data":{"groups":[{"name":"g","rules":[
+            {"labels":{"job":"a","namespace":"x"}},
+            {"labels":{"job":"b","namespace":"y"}}]}]}}"#;
+        let pairs = cooccur(raw);
+        assert_eq!(pairs.len(), 2);
+        assert!(pairs.contains(&pair((Role::Namespace, "x"), (Role::Job, "a"), 1)));
+        assert!(pairs.contains(&pair((Role::Namespace, "y"), (Role::Job, "b"), 1)));
+    }
+
+    #[test]
+    fn enclosing_identifiers_are_inherited_by_records() {
+        let raw = r#"{"cluster":"c","items":[{"app":"a"},{"app":"b"}]}"#;
+        assert_eq!(cooccur(raw).len(), 2);
+    }
+
+    #[test]
+    fn scalar_arrays_do_not_split_a_record() {
+        let pairs = cooccur(r#"{"tags":["a"],"cluster":"x","namespace":"y"}"#);
+        assert_eq!(
+            pairs,
+            vec![pair((Role::Cluster, "x"), (Role::Namespace, "y"), 1)]
         );
     }
 
