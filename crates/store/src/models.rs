@@ -301,7 +301,7 @@ pub struct EntityAlias {
 
 /// A learned link between two entities. The entity ids and `evidence_id` are BIGINT foreign keys
 /// that rango's `ForeignKey` (UUID only) cannot express, and (from_entity_id, kind,
-/// to_entity_id) is unique; the migration carries all of that, plus the evidence rule.
+/// to_entity_id) is unique; the migration carries all of that (evidence_id cascades) plus the evidence rule.
 #[derive(Model, Clone, Debug)]
 #[model(table = "entity_relation")]
 pub struct EntityRelation {

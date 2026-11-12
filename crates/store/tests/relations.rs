@@ -63,6 +63,13 @@ async fn find(conn: &mut PgConnection, id: i64) -> relations::Relation {
         .unwrap()
 }
 
+fn created(recorded: relations::Recorded) -> i64 {
+    match recorded {
+        relations::Recorded::Created(id) => id,
+        other => panic!("expected Created, got {other:?}"),
+    }
+}
+
 async fn record_relation(
     conn: &mut PgConnection,
     from: &str,
@@ -97,10 +104,7 @@ async fn learned_relation_is_usable_at_once() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     let relation = find(&mut conn, id).await;
     assert_eq!(relation.status, "proposed");
@@ -119,10 +123,7 @@ async fn three_misses_take_it_out_of_use() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     sqlx::query("UPDATE entity_relation SET misses_in_a_row = 3 WHERE id = $1")
         .bind(id)
@@ -147,10 +148,7 @@ async fn rejected_fingerprint_is_not_relearned() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     assert!(
         relations::set_status(&mut conn, id, "rejected")
@@ -175,10 +173,7 @@ async fn seen_again_grows_support_and_resets_misses() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 2).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     sqlx::query("UPDATE entity_relation SET misses_in_a_row = 2 WHERE id = $1")
         .bind(id)
@@ -208,10 +203,7 @@ async fn name_signal_is_never_auto_confirmed() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Name, Some(evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     for _ in 0..4 {
         let recorded =
@@ -236,10 +228,7 @@ async fn content_corroborates_name() {
 
     let recorded =
         record_relation(&mut conn, &from, &to, Signal::Name, Some(name_evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     let recorded = record_relation(
         &mut conn,
@@ -267,10 +256,7 @@ async fn relation_dies_with_its_entity() {
     let to = format!("db-{}", Uuid::new_v4());
 
     let recorded = record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await;
-    let id = match recorded {
-        relations::Recorded::Created(id) => id,
-        other => panic!("expected Created, got {other:?}"),
-    };
+    let id = created(recorded);
 
     sqlx::query("DELETE FROM entity WHERE name = $1")
         .bind(&from)
@@ -376,4 +362,130 @@ async fn failed_sources_lists_tool_error_sources() {
 
     let sources = cases::failed_sources(&mut conn, case.id.0).await.unwrap();
     assert_eq!(sources, vec!["logs", "metrics"]);
+}
+
+async fn new_content_relation(conn: &mut PgConnection) -> (i64, String, String, i64) {
+    let (_t, _u, case, run) = fresh_case(conn).await;
+    let evidence = evidence_id(conn, &case, &run).await;
+    let from = format!("svc-{}", Uuid::new_v4());
+    let to = format!("db-{}", Uuid::new_v4());
+    let id = created(record_relation(conn, &from, &to, Signal::Content, Some(evidence), 1).await);
+    (id, from, to, evidence)
+}
+
+#[tokio::test]
+async fn relation_dies_with_its_target_entity() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (id, _from, to, _ev) = new_content_relation(&mut conn).await;
+
+    sqlx::query("DELETE FROM entity WHERE name = $1")
+        .bind(&to)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let all = relations::list(&mut conn).await.unwrap();
+    assert!(all.iter().all(|r| r.id != id));
+}
+
+#[tokio::test]
+async fn relation_dies_with_its_evidence() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (id, _from, _to, evidence) = new_content_relation(&mut conn).await;
+
+    sqlx::query("DELETE FROM evidence WHERE id = $1")
+        .bind(evidence)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let all = relations::list(&mut conn).await.unwrap();
+    assert!(all.iter().all(|r| r.id != id));
+}
+
+#[tokio::test]
+async fn forgetting_a_confirmed_relation_only_misses_until_it_leaves_use() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (id, ..) = new_content_relation(&mut conn).await;
+    assert!(
+        relations::set_status(&mut conn, id, "confirmed")
+            .await
+            .unwrap()
+    );
+
+    for expected in 1..=3 {
+        assert_eq!(
+            relations::forget(&mut conn, id).await.unwrap(),
+            basile_store::map::Forgot::Missed
+        );
+        assert_eq!(find(&mut conn, id).await.misses_in_a_row, expected);
+    }
+
+    let usable = relations::usable(&mut conn).await.unwrap();
+    assert!(usable.iter().all(|r| r.id != id));
+    assert_eq!(find(&mut conn, id).await.status, "confirmed");
+}
+
+#[tokio::test]
+async fn forgetting_a_proposed_relation_rejects_its_fingerprint() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_t, _u, case, run) = fresh_case(&mut conn).await;
+    let evidence = evidence_id(&mut conn, &case, &run).await;
+    let from = format!("svc-{}", Uuid::new_v4());
+    let to = format!("db-{}", Uuid::new_v4());
+    let id =
+        created(record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await);
+
+    assert_eq!(
+        relations::forget(&mut conn, id).await.unwrap(),
+        basile_store::map::Forgot::Rejected
+    );
+    assert_eq!(
+        relations::forget(&mut conn, id).await.unwrap(),
+        basile_store::map::Forgot::Unknown
+    );
+    assert_eq!(
+        record_relation(&mut conn, &from, &to, Signal::Content, Some(evidence), 1).await,
+        relations::Recorded::Rejected
+    );
+}
+
+#[tokio::test]
+async fn set_status_and_set_kind_are_human_decisions() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (id, ..) = new_content_relation(&mut conn).await;
+
+    assert!(
+        relations::set_status(&mut conn, id, "rejected")
+            .await
+            .unwrap()
+    );
+    assert_eq!(find(&mut conn, id).await.status, "rejected");
+
+    assert!(
+        relations::set_kind(&mut conn, id, RelationKind::Targets)
+            .await
+            .unwrap()
+    );
+    let corrected = find(&mut conn, id).await;
+    assert_eq!(corrected.kind, "targets");
+    assert_eq!(corrected.status, "confirmed");
+    assert_eq!(corrected.origin, "manual");
+    assert_eq!(corrected.misses_in_a_row, 0);
+
+    assert!(
+        !relations::set_status(&mut conn, i64::MAX, "confirmed")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !relations::set_kind(&mut conn, i64::MAX, RelationKind::RunsIn)
+            .await
+            .unwrap()
+    );
 }

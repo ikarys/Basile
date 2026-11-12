@@ -158,7 +158,7 @@ impl Refusal {
             }
             Self::NoteLength => "The note must be 1 to 2000 characters.",
             Self::UnknownKind => {
-                "Unknown kind: use service, namespace, app, team, host, database or other."
+                "Unknown kind: use service, namespace, app, team, host, database, cluster, job, index, alert_rule or other."
             }
             Self::UnknownSource => "Unknown source: use one of the configured source ids.",
             Self::EvidenceNotFound => {
