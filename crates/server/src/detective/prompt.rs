@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::ToolSpec;
+use basile_precinct::toolset::ToolSpec;
 
 /// Stored as a `notice` step when a run hits its budget; see [`earlier_turn`].
 pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far.";

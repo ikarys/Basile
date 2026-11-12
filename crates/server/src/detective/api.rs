@@ -26,12 +26,13 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{
-    ToolKit, available_connectors, leads, map_for, snapshot_toolset, with_memory_tools, worker,
-};
+use super::{leads, worker};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
+use basile_precinct::toolset::{
+    ToolKit, available_connectors, map_for, snapshot_toolset, with_memory_tools,
+};
 
 const QUESTION_MAX_CHARS: usize = 4_000;
 const LIST_LIMIT: i64 = 100;
@@ -106,7 +107,7 @@ async fn connectors(
 ) -> ApiResult<Json<Vec<Value>>> {
     user.require(&state, Action::RunTool, Scope::Team(team_id))
         .await?;
-    let available = available_connectors(&state, team_id)
+    let available = available_connectors(&state.precinct(), team_id)
         .await
         .map_err(ApiError::Internal)?;
     Ok(Json(
@@ -139,16 +140,16 @@ async fn open(
             return Err(ApiError::NotFound);
         }
     }
-    let available = available_connectors(&state, body.team_id)
+    let available = available_connectors(&state.precinct(), body.team_id)
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
-    let toolset = snapshot_toolset(&state, body.team_id, &connectors)
+    let toolset = snapshot_toolset(&state.precinct(), body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
-    let map = map_for(&state, &connectors)
+    let map = map_for(&state.precinct(), &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
@@ -211,16 +212,16 @@ async fn follow_up(
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
-    let available = available_connectors(&state, team_id)
+    let available = available_connectors(&state.precinct(), team_id)
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
-    let toolset = snapshot_toolset(&state, team_id, &connectors)
+    let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let toolset = with_memory_tools(toolset, &connectors, ToolKit::Ask);
 
-    let map = map_for(&state, &connectors)
+    let map = map_for(&state.precinct(), &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;

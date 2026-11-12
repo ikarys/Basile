@@ -234,6 +234,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "basile-precinct"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "basile-connectors",
+ "basile-domain",
+ "basile-store",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "basile-server"
 version = "0.0.0"
 dependencies = [
@@ -245,6 +259,7 @@ dependencies = [
  "basile-connectors",
  "basile-domain",
  "basile-forensics",
+ "basile-precinct",
  "basile-store",
  "chrono",
  "futures-util",

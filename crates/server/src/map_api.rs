@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::CurrentUser;
-use crate::detective::{discovery_toolset, worker};
+use crate::detective::worker;
 use crate::error::{ApiError, ApiResult};
+use basile_precinct::toolset::discovery_toolset;
 
 /// Map routes.
 pub fn routes() -> Router<AppState> {
@@ -63,7 +64,7 @@ async fn start(
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
-    let (toolset, unreachable) = discovery_toolset(&state, &connectors)
+    let (toolset, unreachable) = discovery_toolset(&state.precinct(), &connectors)
         .await
         .map_err(ApiError::Internal)?;
     let mut question = format!(
