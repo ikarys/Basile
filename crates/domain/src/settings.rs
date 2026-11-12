@@ -26,7 +26,7 @@ pub const DEFS: [SettingDef; 8] = [
     d("search_page_lines", 30, 10, 100),
     d("search_max_chars", 3000, 1000, 6000),
     d("run_max_steps", 30, 5, 100),
-    d("run_max_tool_calls", 20, 1, 100),
+    d("run_max_tool_calls", 40, 1, 100),
     d("run_max_tokens", 200_000, 20_000, 2_000_000),
     d("run_max_seconds", 600, 60, 3600),
     d("discovery_max_tool_calls", 60, 1, 200),

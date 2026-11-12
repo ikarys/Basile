@@ -366,6 +366,9 @@ export const fr: Messages = {
     turnSummary: (calls: string, seconds: string, tokens: string) =>
       `${calls} · ${seconds} s · ${tokens} tokens`,
     noCalls: "Aucun outil appelé",
+    budgetHit: (limit: string) =>
+      `Ce tour a atteint sa limite ${limit} : la réponse ci-dessus est partielle. Un administrateur peut relever la limite dans Avancé.`,
+    budgetLimits: { tool_calls: "d'appels d'outils", steps: "d'étapes", tokens: "de tokens", seconds: "de durée" },
     turnEnded: {
       failed: "Ce tour a échoué.",
       cancelled: "Ce tour a été arrêté.",
