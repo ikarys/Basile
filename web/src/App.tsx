@@ -119,15 +119,6 @@ function ChatIcon() {
   );
 }
 
-function InfoIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.25" />
-      <path d="M8 7.2v3.6M8 5.2v.1" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function ClockIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -332,7 +323,6 @@ function Shell({
             ]
           : []),
         { label: t.nav.tools, href: "/", icon: <GridIcon /> },
-        { label: t.nav.about, href: "/about", icon: <InfoIcon /> },
       ],
     },
     {
@@ -479,9 +469,9 @@ function Shell({
             className="flex items-center gap-2"
             aria-label={`Basile ${t.nav.homeAriaLabel}`}
           >
-            <BrandMark size={24} />
-            <span className="hidden whitespace-nowrap font-display text-[15px] tracking-tight sm:inline">
-              basile
+            <BrandMark size={26} />
+            <span className="hidden whitespace-nowrap font-display text-[17px] tracking-tight sm:inline">
+              Basile
             </span>
           </button>
 
@@ -502,14 +492,28 @@ function Shell({
       </header>
 
       <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col border-r border-rule bg-deck/40 md:flex">
-        <div className="flex items-center gap-2 px-4 py-5">
-          <BrandMark />
-          <span className="font-display text-[15px] tracking-tight">
-            basile
+        <div className="flex items-center gap-3 px-4 py-5">
+          <BrandMark size={36} />
+          <span className="font-display text-xl tracking-tight">
+            Basile
           </span>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
+
+        <div className="border-t border-rule px-3 py-2 text-xs">
+          <a
+            href="/about"
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate("/about");
+            }}
+            className="text-drift hover:text-fog"
+          >
+            {t.nav.about}
+          </a>
+          <p className="mt-1 text-drift">{t.about.version(me.version)}</p>
+        </div>
 
         <div className="px-2 pb-4">
           <UserButton
