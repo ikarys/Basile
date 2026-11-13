@@ -27,7 +27,8 @@ const TIME_KEYS: [&str; 3] = ["@timestamp", "timestamp", "time"];
 /// Reduce `raw` (already redacted) to at most `max_chars` characters. A result that fits after
 /// whitespace collapse is returned as `compact` would; otherwise the first line is a header
 /// generated here, never copied from `raw`, followed by templates, series or records.
-/// `truncated` says the capture cut `raw`, so JSON parsing is skipped and the header says so.
+/// `truncated` says the capture cut `raw`: JSON is then read up to its last complete value, and
+/// the header says so.
 pub fn digest(raw: &str, truncated: bool, max_chars: usize) -> String {
     let whole = compact(raw, usize::MAX);
     if whole.chars().count() <= max_chars {
@@ -39,9 +40,9 @@ pub fn digest(raw: &str, truncated: bool, max_chars: usize) -> String {
         max: max_chars,
     };
     let shaped = if truncated {
-        None
+        crate::truncated_json(raw).and_then(|v| shape(Parsed::One(v), &ctx))
     } else {
-        json_shape(raw, &ctx)
+        parse(raw).and_then(|p| shape(p, &ctx))
     };
     let out = shaped.unwrap_or_else(|| text_shape(raw, &ctx));
     cap(&out, max_chars).0
@@ -176,8 +177,7 @@ fn largest<'a>(v: &'a Value, depth: usize, best: &mut Option<&'a [Value]>) {
     }
 }
 
-fn json_shape(raw: &str, ctx: &Ctx) -> Option<String> {
-    let parsed = parse(raw)?;
+fn shape(parsed: Parsed, ctx: &Ctx) -> Option<String> {
     let items: &[Value] = match &parsed {
         Parsed::Lines(v) => v,
         Parsed::One(v) => {
@@ -530,6 +530,7 @@ struct Series {
     stats: [f64; 4],
     change: f64,
     change_at: String,
+    runs: Vec<String>,
 }
 
 fn num(f: f64) -> String {
@@ -538,6 +539,45 @@ fn num(f: f64) -> String {
     }
     let s = format!("{f:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn iso(t: &str) -> String {
+    fn civil_from_days(z: i64) -> (i64, u32, u32) {
+        let z = z + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+    }
+
+    let Some(v) = t.parse::<f64>().ok() else {
+        return t.to_string();
+    };
+    let secs = if (1e9..1e11).contains(&v) {
+        v.floor()
+    } else if (1e12..1e14).contains(&v) {
+        (v / 1000.0).floor()
+    } else {
+        return t.to_string();
+    };
+    // In range by the checks above.
+    let secs = secs as i64;
+
+    let day = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(day);
+    let hour = rem / 3600;
+    let minute = (rem / 60) % 60;
+    let second = rem % 60;
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, hour, minute, second
+    )
 }
 
 fn series(items: &[Value], ctx: &Ctx) -> String {
@@ -561,6 +601,33 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
                 (0.0, first.0.clone()),
                 |best, c| if c.0 > best.0 { c } else { best },
             );
+
+        let distinct: BTreeSet<u64> = pts.iter().map(|p| p.1.to_bits()).collect();
+        let mut runs = Vec::new();
+        if distinct.len() <= 6 {
+            let mut start = 0;
+            for i in 1..=pts.len() {
+                if i == pts.len() || pts[i].1 != pts[start].1 {
+                    runs.push(format!(
+                        "{}@{}..{}",
+                        num(pts[start].1),
+                        iso(&pts[start].0),
+                        iso(&pts[i - 1].0)
+                    ));
+                    start = i;
+                }
+            }
+            if runs.len() > 10 {
+                let more = runs.len() - 9;
+                let first = runs.drain(0..5).collect::<Vec<_>>();
+                let last = runs.drain(runs.len() - 4..).collect::<Vec<_>>();
+                let mut shown = first;
+                shown.push(format!("… {more} more"));
+                shown.extend(last);
+                runs = shown;
+            }
+        }
+
         all.push(Series {
             labels: render_labels(&labels(el)),
             points: pts.len(),
@@ -569,6 +636,7 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
             stats: [min, max, mean, last.1],
             change,
             change_at,
+            runs,
         });
     }
     let rel = |s: &Series| s.change / s.stats[2].abs().max(1e-12);
@@ -583,15 +651,18 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
         .iter()
         .map(|s| {
             let [min, max, mean, last] = s.stats.map(num);
-            let line = format!(
+            let mut line = format!(
                 "{{{}}} n={} t={}..{} min={min} max={max} mean={mean} last={last} maxchg={}@{}",
                 s.labels,
                 s.points,
-                s.first,
-                s.last,
+                iso(&s.first),
+                iso(&s.last),
                 num(s.change),
-                s.change_at
+                iso(&s.change_at)
             );
+            if !s.runs.is_empty() {
+                line.push_str(&format!(" runs={}", s.runs.join(", ")));
+            }
             (cap(&line, EXAMPLE_CHARS * 2).0, 0)
         })
         .collect();
@@ -832,11 +903,18 @@ mod tests {
     }
 
     #[test]
-    fn truncated_json_falls_back_to_text() {
+    fn truncated_json_keeps_its_shape() {
         let raw = alerts();
         let out = digest(&raw[..2000], true, 1500);
         assert!(first_line(&out).contains("truncated at capture"), "{out}");
-        assert!(first_line(&out).starts_with("[digest] text:"), "{out}");
+        assert!(!first_line(&out).starts_with("[digest] text:"), "{out}");
+    }
+
+    #[test]
+    fn truncated_text_keeps_the_text_shapes() {
+        let out = digest(&text_logs(200), true, 1500);
+        assert!(first_line(&out).contains("truncated at capture"), "{out}");
+        assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
     }
 
     #[test]
@@ -973,5 +1051,47 @@ mod tests {
             out.contains("disk almost full") && out.contains("cache warmed"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn iso_renders_epoch_seconds_and_milliseconds() {
+        assert_eq!(iso("1700000000"), "2023-11-14T22:13:20Z");
+        assert_eq!(iso("1700000000000"), "2023-11-14T22:13:20Z");
+        assert_eq!(iso("abc"), "abc");
+    }
+
+    #[test]
+    fn series_runs_show_level_switches() {
+        let values: Vec<Value> = (0..30)
+            .map(|i| {
+                let v = if i < 10 {
+                    "1"
+                } else if i < 20 {
+                    "0"
+                } else {
+                    "1"
+                };
+                json!([1700000000 + i * 60, v])
+            })
+            .collect();
+        let raw =
+            json!({"status":"success","data":{"resultType":"matrix","result":[{"values":values}]}})
+                .to_string();
+        let out = digest(&raw, false, 400);
+        assert!(first_line(&out).starts_with("[digest] series:"), "{out}");
+        assert!(out.contains("runs=1@2023-11-14T22:13:20Z.."), "{out}");
+        assert!(out.contains(", 0@"), "{out}");
+        assert!(out.contains("t=2023-11-14T22:13:20Z.."), "{out}");
+    }
+
+    #[test]
+    fn continuous_series_has_no_runs() {
+        let values: Vec<Value> = (0..100)
+            .map(|i| json!([1700000000 + i * 60, i as f64]))
+            .collect();
+        let raw = json!({"result":[{"values":values}]}).to_string();
+        let out = digest(&raw, false, 1500);
+        assert!(first_line(&out).starts_with("[digest] series:"), "{out}");
+        assert!(!out.contains("runs="), "{out}");
     }
 }

@@ -234,6 +234,33 @@ fn unsupported(run: &basile_store::cases::Run) -> Value {
 }
 
 #[tokio::test]
+async fn a_cut_answer_is_asked_again_then_marked() {
+    let cut = || json!({ "content": "Partial", "finish_reason": "length" });
+    let fx = fx("unused", |_| vec![cut(), cut()]).await;
+    let run_id = open(&fx).await;
+
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    let conclusion = run
+        .conclusion
+        .as_ref()
+        .map(|c| c.0.clone())
+        .unwrap_or_default();
+    assert!(
+        conclusion.starts_with("Partial\n\n_[Answer cut"),
+        "{conclusion}"
+    );
+    let all = steps(&fx, run_id).await;
+    let kinds: Vec<&str> = all.iter().map(|(_, k, _)| k.as_str()).collect();
+    assert_eq!(kinds, ["question", "assistant", "notice", "conclusion"]);
+    assert_eq!(requests(&fx).len(), 2);
+}
+
+#[tokio::test]
 async fn answers_with_cited_evidence() {
     let fx = fx("p99 is 4.2 s", |src| {
         vec![

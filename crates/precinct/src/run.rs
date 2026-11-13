@@ -45,6 +45,14 @@ const SEARCH_LINE_CHARS: usize = 300;
 const SEARCH_QUERY_MAX_CHARS: usize = 128;
 const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
+const CUT_NOTICE: &str = "Your answer was cut by the output limit. Write the complete final answer again, shorter, without long reasoning.";
+/// Appended to an answer still cut after the retry, so the reader knows it is incomplete.
+const CUT_MARK: &str = "\n\n_[Answer cut by the model output limit.]_";
+
+/// The OpenAI finish reason of a reply stopped by `max_tokens`.
+fn was_cut(completion: &basile_connectors::llm::Completion) -> bool {
+    completion.finish_reason == "length"
+}
 
 /// Raised when the run reached a terminal state under us (cancelled elsewhere, or finished by
 /// another worker); the loop stops without treating it as a failure.
@@ -314,7 +322,9 @@ impl Ctx<'_> {
             })
             .collect();
         if calls.is_empty() {
-            return self.conclude(steps, &completion.content).await;
+            return self
+                .conclude(steps, &completion.content, was_cut(&completion))
+                .await;
         }
         let listed: Vec<Value> = calls
             .iter()
@@ -384,7 +394,24 @@ impl Ctx<'_> {
         &mut self,
         steps: &[(String, Value)],
         text: &str,
+        cut: bool,
     ) -> anyhow::Result<Option<anyhow::Result<()>>> {
+        let mut text = text.to_string();
+        if cut {
+            let asked = steps
+                .iter()
+                .any(|(kind, p)| kind == "notice" && p["text"] == CUT_NOTICE);
+            if !asked {
+                self.step("assistant", json!({ "content": text, "tool_calls": [] }))
+                    .await?;
+                self.step("notice", json!({ "text": CUT_NOTICE })).await?;
+                return Ok(None);
+            }
+            if !text.trim().is_empty() {
+                text.push_str(CUT_MARK);
+            }
+        }
+        let text = text.as_str();
         if text.trim().is_empty() {
             let asked = steps
                 .iter()
@@ -467,7 +494,11 @@ impl Ctx<'_> {
                 {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
-                        Some(completion.content)
+                        let mut text = completion.content.clone();
+                        if was_cut(&completion) && !text.trim().is_empty() {
+                            text.push_str(CUT_MARK);
+                        }
+                        Some(text)
                     }
                     Err(error) => {
                         self.log_model_error(&error);
@@ -1184,8 +1215,8 @@ impl Ctx<'_> {
 }
 
 /// One page of the lines of `raw` that contain `query` (all lines when absent), numbered from 1.
-/// JSON, even after a line of prose, is pretty-printed first so a one-line answer still has
-/// lines. The query is a literal, never compiled; the result stays within `max` characters,
+/// JSON, even after a line of prose or cut at capture, is pretty-printed first so a one-line
+/// answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
 /// header included.
 fn search_page(
     raw: &str,
@@ -1195,8 +1226,9 @@ fn search_page(
     lines: usize,
     max: usize,
 ) -> String {
-    let pretty =
-        basile_forensics::embedded_json(raw).and_then(|v| serde_json::to_string_pretty(&v).ok());
+    let pretty = basile_forensics::embedded_json(raw)
+        .or_else(|| basile_forensics::truncated_json(raw))
+        .and_then(|v| serde_json::to_string_pretty(&v).ok());
     let text = pretty.as_deref().unwrap_or(raw);
     let needle = query.map(str::to_lowercase);
     let total = text.lines().count();
@@ -1426,6 +1458,13 @@ mod tests {
         let raw = "Found 2 indices:\n[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]";
         let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
         assert!(out.contains("1 matching lines of 8"), "{out}");
+        assert!(out.ends_with("\"index\": \"app-b\""), "{out}");
+    }
+
+    #[test]
+    fn search_pretty_prints_json_cut_at_capture() {
+        let raw = r#"[{"index":"app-a"},{"index":"app-b"},{"ind"#;
+        let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
         assert!(out.ends_with("\"index\": \"app-b\""), "{out}");
     }
 

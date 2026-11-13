@@ -408,8 +408,9 @@ pub async fn start_scripted_llm(
                     .replace("{E}", newest_evidence.as_deref().unwrap_or("0")),
                 "tool_calls": tool_calls,
             }}]});
+            let reason = scripted["finish_reason"].as_str().unwrap_or("stop");
             let finish =
-                json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+                json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }] });
             // A response may carry its own `usage` to script token counts.
             let usage = json!({ "choices": [], "usage": if scripted["usage"].is_object() {
                 scripted["usage"].clone()
