@@ -1,6 +1,6 @@
 # In-app MCP servers with API key and OAuth
 
-Status: draft, pending review.
+Status: slice 1 (database servers and API keys, sections 3, 4 and 7 admin part) implemented; OAuth and per-user credentials (sections 5 and 6) not started.
 
 ## 1. Purpose
 

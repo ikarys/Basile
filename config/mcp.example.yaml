@@ -6,6 +6,8 @@
 #   token_env      optional; name of the env var holding a bearer token (never the token itself)
 #   allowed_tools  optional allowlist; when set, every other tool is hidden and refused
 # Give each server a read-only account on the system behind it.
+# Servers can also be added from the app (MCP servers page); ids declared here are reserved and
+# read only there.
 servers:
   # Started by `just sim-up` (dev/compose.yaml), read-only (--disable-write).
   - id: grafana
