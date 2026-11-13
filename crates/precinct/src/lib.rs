@@ -8,7 +8,7 @@ pub mod toolset;
 pub mod worker;
 
 use basile_connectors::llm::Llm;
-use basile_connectors::mcp::McpServer;
+use basile_connectors::mcp::Registry;
 use basile_store::PgPool;
 use std::sync::Arc;
 use toolset::ToolKit;
@@ -19,7 +19,7 @@ use toolset::ToolKit;
 pub struct Precinct {
     pub pool: PgPool,
     pub llm: Option<Arc<Llm>>,
-    pub mcp: Arc<Vec<McpServer>>,
+    pub mcp: Arc<Registry>,
     pub read_only_mode: bool,
     /// The components this host wires, one per case kind.
     pub components: &'static [Declaration],

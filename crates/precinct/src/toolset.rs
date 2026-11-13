@@ -165,7 +165,7 @@ pub async fn available_connectors(
     team_id: Uuid,
 ) -> anyhow::Result<Vec<(String, String)>> {
     let mut found = Vec::new();
-    for server in p.mcp.iter() {
+    for server in p.mcp.snapshot().iter() {
         if effective_tools(p, team_id, &server.id).await?.is_some() {
             found.push((server.id.clone(), server.name.clone()));
         }
@@ -185,7 +185,12 @@ pub async fn snapshot_toolset(
     connectors: &[String],
 ) -> anyhow::Result<Vec<ToolSpec>> {
     let mut specs = Vec::new();
-    for server in p.mcp.iter().filter(|s| connectors.contains(&s.id)) {
+    for server in p
+        .mcp
+        .snapshot()
+        .iter()
+        .filter(|s| connectors.contains(&s.id))
+    {
         let Some(allowed) = effective_tools(p, team_id, &server.id).await? else {
             continue;
         };
@@ -210,7 +215,12 @@ pub async fn discovery_toolset(
 ) -> anyhow::Result<(Vec<ToolSpec>, Vec<String>)> {
     let mut specs = Vec::new();
     let mut unreachable = Vec::new();
-    for server in p.mcp.iter().filter(|s| connectors.contains(&s.id)) {
+    for server in p
+        .mcp
+        .snapshot()
+        .iter()
+        .filter(|s| connectors.contains(&s.id))
+    {
         let allowed = {
             let mut conn = basile_store::acquire(&p.pool).await?;
             let ceiling = tool_policy::layer(&mut conn, None, &server.id)

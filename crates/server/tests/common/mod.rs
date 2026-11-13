@@ -36,6 +36,12 @@ pub fn test_config(database_url: String) -> Config {
         web_dir: None,
         llm: None,
         mcp_file: None,
+        secrets: Some(
+            basile_store::secret_box::SecretBox::from_base64(
+                "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+            )
+            .expect("test key"),
+        ),
         agent_workers: 0,
     }
 }
@@ -63,7 +69,7 @@ pub async fn state_with(
         oidc: None,
         tools: Arc::new(Registry::new(Vec::new()).expect("empty registry")),
         llm: None,
-        mcp: Arc::new(Vec::new()),
+        mcp: Arc::new(basile_connectors::mcp::Registry::new(Vec::new())),
     };
     mutate_state(&mut state);
 
@@ -84,7 +90,7 @@ pub async fn state_with_llm_mcp(llm: Option<LlmConfig>, mcp: Vec<McpServer>) -> 
         |config| config.llm = config_llm,
         move |state| {
             state.llm = llm.map(|llm_config| Arc::new(Llm::new(llm_config)));
-            state.mcp = Arc::new(mcp);
+            state.mcp = Arc::new(basile_connectors::mcp::Registry::new(mcp));
         },
     )
     .await

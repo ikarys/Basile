@@ -910,7 +910,7 @@ async fn failing_source_is_a_step() {
     })
     .await;
     let run_id = open(&fx).await;
-    fx.state.mcp = Arc::new(
+    fx.state.mcp = Arc::new(basile_connectors::mcp::Registry::new(
         basile_connectors::mcp::from_yaml(
             &format!(
                 "servers:\n  - id: {}\n    name: Down\n    url: http://127.0.0.1:9/mcp\n",
@@ -919,7 +919,7 @@ async fn failing_source_is_a_step() {
             |_| None,
         )
         .expect("servers"),
-    );
+    ));
 
     run::execute(&fx.state.precinct(), run_id)
         .await
@@ -2484,7 +2484,7 @@ async fn snapshot_toolset_honours_read_only_mode() {
     drop(conn);
 
     let base = Precinct {
-        mcp: Arc::new(servers),
+        mcp: Arc::new(basile_connectors::mcp::Registry::new(servers)),
         ..fx.state.precinct()
     };
     let names = |specs: Vec<basile_precinct::toolset::ToolSpec>| -> Vec<String> {

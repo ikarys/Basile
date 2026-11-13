@@ -43,11 +43,13 @@ fn invalid() -> ApiError {
     ApiError::BadRequest("invalid_input")
 }
 
-fn source<'a>(state: &'a AppState, id: &str) -> ApiResult<&'a McpServer> {
+fn source(state: &AppState, id: &str) -> ApiResult<McpServer> {
     state
         .mcp
+        .snapshot()
         .iter()
         .find(|server| server.id == id)
+        .cloned()
         .ok_or(ApiError::NotFound)
 }
 
@@ -101,6 +103,7 @@ async fn sources(
     Ok(Json(
         state
             .mcp
+            .snapshot()
             .iter()
             .map(|server| SourceView {
                 id: server.id.clone(),

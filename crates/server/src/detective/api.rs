@@ -146,7 +146,7 @@ async fn open(
     let available = available_connectors(&state.precinct(), body.team_id)
         .await
         .map_err(ApiError::Internal)?;
-    let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
+    let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
     let toolset = snapshot_toolset(&state.precinct(), body.team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;
@@ -222,7 +222,7 @@ async fn follow_up(
     let available = available_connectors(&state.precinct(), team_id)
         .await
         .map_err(ApiError::Internal)?;
-    let connectors = checked_connectors(&available, body.connectors, state.mcp.len())?;
+    let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
     let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors)
         .await
         .map_err(ApiError::Internal)?;

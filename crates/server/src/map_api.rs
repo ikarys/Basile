@@ -58,7 +58,7 @@ async fn start(
     if connectors.is_empty()
         || !connectors
             .iter()
-            .all(|id| state.mcp.iter().any(|server| &server.id == id))
+            .all(|id| state.mcp.snapshot().iter().any(|server| &server.id == id))
     {
         return Err(ApiError::BadRequest("invalid_input"));
     }
@@ -148,7 +148,8 @@ async fn overview(
     let known = |value: &Option<String>, allowed: &[&str]| {
         value.as_deref().is_none_or(|v| allowed.contains(&v))
     };
-    let ids: Vec<&str> = state.mcp.iter().map(|s| s.id.as_str()).collect();
+    let servers = state.mcp.snapshot();
+    let ids: Vec<&str> = servers.iter().map(|s| s.id.as_str()).collect();
     if !known(&filter.source, &ids)
         || !known(&filter.origin, &ORIGINS)
         || !known(&filter.status, &STATUSES)
@@ -173,6 +174,7 @@ async fn overview(
     let relations = relations::list(&mut conn).await?;
     let sources: Vec<Value> = state
         .mcp
+        .snapshot()
         .iter()
         .map(|s| json!({ "id": s.id, "name": s.name }))
         .collect();
@@ -224,7 +226,7 @@ async fn add_alias(
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
     let text = |key: &str| body[key].as_str().unwrap_or_default();
-    let configured: Vec<String> = state.mcp.iter().map(|s| s.id.clone()).collect();
+    let configured: Vec<String> = state.mcp.snapshot().iter().map(|s| s.id.clone()).collect();
     let entity = cases::scrub(text("entity").trim());
     let selector = cases::scrub(text("selector").trim());
     let invalid = || ApiError::BadRequest("invalid_input");
@@ -363,7 +365,7 @@ async fn update_note(
 ) -> ApiResult<StatusCode> {
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
-    if !state.mcp.iter().any(|s| s.id == source) {
+    if !state.mcp.snapshot().iter().any(|s| s.id == source) {
         return Err(ApiError::NotFound);
     }
     let invalid = || ApiError::BadRequest("invalid_input");

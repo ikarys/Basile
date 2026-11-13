@@ -25,6 +25,9 @@ pub struct Config {
     pub llm: Option<basile_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
+    /// Key sealing the API keys of database MCP servers (`SECRETS_KEY`, 32 bytes base64); without
+    /// it, servers that need a key cannot be saved.
+    pub secrets: Option<basile_store::secret_box::SecretBox>,
     /// Detective workers in this process (`AGENT_WORKERS`, default 2); 0 serves HTTP only.
     pub agent_workers: usize,
 }
@@ -179,6 +182,11 @@ impl Config {
             })?,
         };
 
+        let secrets = non_empty_var(&get, "SECRETS_KEY")
+            .map(|key| basile_store::secret_box::SecretBox::from_base64(key.trim()))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
         Ok(Config {
             database_url,
             bind_addr,
@@ -196,6 +204,7 @@ impl Config {
             web_dir: non_empty_var(&get, "WEB_DIR"),
             llm,
             mcp_file: non_empty_var(&get, "MCP_FILE"),
+            secrets,
             agent_workers,
         })
     }
@@ -279,6 +288,7 @@ mod tests {
         assert!(config.tools_file.is_none());
         assert!(config.web_dir.is_none());
         assert!(config.mcp_file.is_none());
+        assert!(config.secrets.is_none());
         assert!(config.platform_admin_groups.is_empty());
         assert_eq!(
             config.auth_sources,
@@ -516,5 +526,31 @@ mod tests {
         let debug = format!("{:?}", config.oidc.expect("oidc is configured"));
         assert!(!debug.contains("s3cr3t"));
         assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn secrets_key_loads_when_valid() {
+        let config = Config::from_lookup(lookup(&[
+            ("DATABASE_URL", "postgres://test"),
+            ("PUBLIC_URL", "http://localhost"),
+            (
+                "SECRETS_KEY",
+                "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+            ),
+        ]))
+        .unwrap();
+        assert!(config.secrets.is_some());
+    }
+
+    #[test]
+    fn invalid_secrets_key_errors_without_echoing_it() {
+        let error = Config::from_lookup(lookup(&[
+            ("DATABASE_URL", "postgres://test"),
+            ("PUBLIC_URL", "http://localhost"),
+            ("SECRETS_KEY", "not-a-key"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.to_string(), "SECRETS_KEY must be 32 bytes in base64");
+        assert!(!error.to_string().contains("not-a-key"));
     }
 }

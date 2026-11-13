@@ -10,6 +10,7 @@ pub mod detective;
 pub mod error;
 pub mod local_auth;
 mod map_api;
+pub mod mcp_reload;
 pub mod oidc;
 mod settings_api;
 pub mod tool_toggles;
@@ -47,7 +48,7 @@ pub struct AppState {
     pub oidc: Option<Arc<Oidc>>,
     pub tools: Arc<tools::Registry>,
     pub llm: Option<Arc<basile_connectors::llm::Llm>>,
-    pub mcp: Arc<Vec<basile_connectors::mcp::McpServer>>,
+    pub mcp: Arc<basile_connectors::mcp::Registry>,
 }
 
 /// The components this server runs; each case kind needs exactly one.
