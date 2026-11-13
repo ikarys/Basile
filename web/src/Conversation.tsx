@@ -514,9 +514,14 @@ export default function Conversation({
     setTab(initialTab(id));
     void refresh().then((first) => {
       const last = first?.runs[first.runs.length - 1];
-      setSelected(last ? (questionStep(last.steps)?.connectors ?? []) : []);
+      if (last) setSelected(questionStep(last.steps)?.connectors ?? []);
     });
   }, [id, refresh]);
+
+  // A new question starts with every source the team has; a follow-up keeps the previous choice.
+  useEffect(() => {
+    if (id === null && available !== null) setSelected(available.map((a) => a.id));
+  }, [id, available]);
 
   useEffect(() => {
     if (streamRun === null || id === null) return;
