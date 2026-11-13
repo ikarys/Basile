@@ -112,6 +112,64 @@ pub fn embedded_json(raw: &str) -> Option<serde_json::Value> {
     })
 }
 
+/// The JSON value a cut text starts with, closed at its last complete value.
+///
+/// `raw` is scanned from the first `{` or `[`; the prefix up to the last container closed inside
+/// an outer one gets its open brackets closed and is parsed. A complete JSON value is returned as
+/// is; mismatched brackets give `None`. One linear pass, whatever the nesting.
+pub fn truncated_json(raw: &str) -> Option<serde_json::Value> {
+    let start = raw
+        .char_indices()
+        .find(|(_, c)| matches!(c, '{' | '['))
+        .map(|(i, _)| i)?;
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    // The open brackets below the last close are still `stack[..depth]` at the end: popping
+    // under that depth is itself a close that moves `last`.
+    let mut last: Option<(usize, usize)> = None;
+    let mut complete_end: Option<usize> = None;
+    for (i, c) in raw[start..].char_indices() {
+        let pos = start + i;
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' | '[' => stack.push(c),
+            '}' | ']' => {
+                let expected = if c == '}' { '{' } else { '[' };
+                if stack.pop() != Some(expected) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    complete_end = Some(pos + 1);
+                    break;
+                }
+                last = Some((pos + 1, stack.len()));
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(end) = complete_end {
+        return serde_json::from_str::<serde_json::Value>(&raw[start..end]).ok();
+    }
+    let (pos, depth) = last?;
+    let mut closed = raw[start..pos].to_string();
+    for open in stack[..depth].iter().rev() {
+        closed.push(if *open == '{' { '}' } else { ']' });
+    }
+    serde_json::from_str::<serde_json::Value>(&closed).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +367,34 @@ mod tests {
         for raw in ["42", "\"text\"", "no json here", "[1,2] and more"] {
             assert_eq!(embedded_json(raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn truncated_json_closes_at_last_complete_value() {
+        assert_eq!(
+            truncated_json(r#"{"a":[{"b":1},{"b":2},{"b":""#),
+            Some(json!({"a": [{"b": 1}, {"b": 2}]}))
+        );
+    }
+
+    #[test]
+    fn truncated_json_handles_brackets_and_escaped_quotes_in_strings() {
+        let raw = r#"{"a":[{"s":"x]y}z\""},{"b":1},{"c":""#;
+        assert_eq!(
+            truncated_json(raw),
+            Some(json!({"a": [{"s": "x]y}z\""}, {"b": 1}]}))
+        );
+    }
+
+    #[test]
+    fn truncated_json_returns_none_when_no_complete_value() {
+        assert_eq!(truncated_json("no json here"), None);
+        assert_eq!(truncated_json(r#"{"a":""#), None);
+    }
+
+    #[test]
+    fn truncated_json_keeps_outer_brackets_after_a_deeper_open() {
+        assert_eq!(truncated_json(r#"{"a":[[1],[2"#), Some(json!({"a": [[1]]})));
+        assert_eq!(truncated_json(r#"{"a":[1}"#), None);
     }
 }

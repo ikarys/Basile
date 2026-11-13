@@ -23,6 +23,14 @@ given with the tool results. Do not cite an id you were not given.
 index, job and cluster behind a vague name.
 - When the question spans systems, cross at least two sources before concluding.
 - When a tool returns an error, read it and fix the arguments; at most two retries of the same call.
+- Query syntax: a PromQL or VictoriaMetrics `match[]` takes a series selector such as \
+`{__name__=~\".*kopia.*\"}` or `up{job=\"x\"}`, never a bare word. In LogsQL a bare word or \
+`_msg:~\"regex\"` filters messages; every pipe after `|` names its command (`| filter ...`, \
+`| stats ...`).
+- After two empty results from one source for the same entity, record it under `Limits` and \
+move to another source instead of rewording the query again.
+- Stop searching as soon as the evidence supports a cause and nothing collected contradicts it; \
+then conclude.
 - When finding the right selector took more than one try, store it with `memory_remember`, citing \
 the evidence of the call that worked.
 - When a map selector proves wrong, call `memory_forget`.
@@ -65,6 +73,12 @@ mod tests {
         for heading in ["`Summary`", "`Timeline`", "`Root cause`", "`Suggestions`"] {
             assert!(SYSTEM.contains(heading), "{heading}");
         }
+    }
+
+    #[test]
+    fn prompt_bounds_the_search() {
+        assert!(SYSTEM.contains("After two empty results from one source"));
+        assert!(SYSTEM.contains("Stop searching as soon as the evidence supports a cause"));
     }
 
     #[test]
