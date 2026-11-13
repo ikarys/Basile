@@ -16,6 +16,18 @@ const PRIMARY_BUTTON =
   "rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-harbor hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal disabled:opacity-50";
 const SECONDARY_BUTTON = "rounded-md px-2 py-1 text-[13px] text-drift hover:text-fog";
 const ERROR_BOX = "rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog";
+const ICON_BUTTON = "rounded-md p-1.5 text-drift hover:bg-white/5 hover:text-fog";
+
+function ActionIcon({ d }: { d: string }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d={d} stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const PENCIL = "M10.5 2.5l3 3L6 13H3v-3l7.5-7.5Z";
+const TRASH = "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4";
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -91,11 +103,23 @@ function ServerCard({
             </button>
             {server.source === "database" && (
               <>
-                <button type="button" onClick={onEdit} className={SECONDARY_BUTTON}>
-                  {t.mcpServers.edit}
+                <button
+                  type="button"
+                  onClick={onEdit}
+                  className={ICON_BUTTON}
+                  title={t.mcpServers.edit}
+                  aria-label={t.mcpServers.edit}
+                >
+                  <ActionIcon d={PENCIL} />
                 </button>
-                <button type="button" onClick={onDelete} className={SECONDARY_BUTTON}>
-                  {t.mcpServers.delete}
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  className={`${ICON_BUTTON} hover:text-down`}
+                  title={t.mcpServers.delete}
+                  aria-label={t.mcpServers.delete}
+                >
+                  <ActionIcon d={TRASH} />
                 </button>
               </>
             )}
