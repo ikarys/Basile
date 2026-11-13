@@ -17,6 +17,7 @@ function plural(locale: "fr", n: number, choices: PluralChoices): string {
 
 export const fr: Messages = {
   nav: {
+    about: "À propos",
     loading: "Chargement…",
     serverDidNotAnswer:
       "Le serveur n'a pas répondu. Vérifiez qu'il est en cours d'exécution, puis rechargez.",
@@ -596,6 +597,10 @@ export const fr: Messages = {
   },
   rail: {
     close: "Fermer le panneau",
+  },
+  about: {
+    tagline: "Un enquêteur IA pour les équipes SRE et ops.",
+    version: (v: string) => `Version ${v}`,
   },
   answer: {
     unsupported: "Citation non étayée : cette affirmation n’est pas soutenue par la source citée",

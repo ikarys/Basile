@@ -6,6 +6,8 @@ export interface Me {
   memberships: { team_id: string; team_name: string; role: string }[];
   csrf_token: string;
   locale: string | null;
+  /** The server build, from its Cargo manifest. */
+  version: string;
 }
 
 export interface Tool {
