@@ -66,8 +66,10 @@ fn default_true() -> bool {
     true
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
+/// Ids are `[a-z0-9-]+`, at most 64 characters (the database column width).
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && !id.is_empty()
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -201,6 +203,16 @@ impl McpServer {
             token,
             allowed_tools,
         }
+    }
+
+    /// Whether a token is sent; the token itself never leaves this type.
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    /// The tool allowlist, `None` when every tool is allowed.
+    pub fn allowed_tools(&self) -> Option<&[String]> {
+        self.allowed_tools.as_deref()
     }
 
     /// Whether a tool name passes the allowlist.

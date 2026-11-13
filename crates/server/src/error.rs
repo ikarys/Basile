@@ -11,7 +11,8 @@ use serde_json::json;
 /// it and nothing server-side leaks: `unauthenticated`, `forbidden`, `internal`,
 /// `llm_not_configured`, `login_failed`, `invalid_login_state`, `invalid_locale`,
 /// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
-/// `password_too_long`, `invalid_input`, `already_exists`, `local_auth_disabled`, `not_found`, `exceeds_ceiling`,
+/// `password_too_long`, `invalid_input`, `secrets_key_missing`, `already_exists`,
+/// `local_auth_disabled`, `not_found`, `exceeds_ceiling`,
 /// `cannot_delete_self`, `account_has_cases`, `connector_not_allowed`, `run_in_progress`.
 #[derive(Debug)]
 pub enum ApiError {
@@ -21,9 +22,11 @@ pub enum ApiError {
     InvalidCredentials,
     TooManyAttempts,
     NotFound,
-    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`, `cannot_delete_self`, `account_has_cases`, `run_in_progress` or `case_closed`.
+    /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`,
+    /// `cannot_delete_self`, `account_has_cases`, `run_in_progress`, `declared_in_file` or `case_closed`.
     Conflict(&'static str),
-    /// Holds one of the codes above, e.g. `invalid_input` or `connector_not_allowed`.
+    /// Holds one of the codes above, e.g. `invalid_input`, `secrets_key_missing` or
+    /// `connector_not_allowed`.
     BadRequest(&'static str),
     Internal(anyhow::Error),
 }
