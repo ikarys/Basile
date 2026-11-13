@@ -373,6 +373,7 @@ export const en = {
     toolCalls: (n: number) => (n === 1 ? "1 tool call" : `${n} tool calls`),
     turnSummary: (calls: string, seconds: string, tokens: string) =>
       `${calls} · ${seconds} s · ${tokens} tokens`,
+    downloadReport: "Download the report",
     noCalls: "No tool called",
     budgetHit: (limit: string) =>
       `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
@@ -589,6 +590,16 @@ export const en = {
   answer: {
     unsupported: "Unsupported citation: this claim is not backed by the cited source",
     source: (n: number) => `Source ${n}`,
+    sections: {
+      summary: "Summary",
+      timeline: "Timeline",
+      rootCause: "Root cause",
+      retainedLead: "Retained lead",
+      rejectedLeads: "Rejected leads",
+      limits: "Limits",
+      suggestions: "Suggested improvements",
+      commands: "Commands to run",
+    },
   },
 };
 

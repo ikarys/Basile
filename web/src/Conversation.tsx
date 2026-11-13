@@ -110,6 +110,21 @@ const TimelineIcon = () => (
   </Icon>
 );
 
+/** The answer of a finished turn as a standalone Markdown report, citations numbered like on screen. */
+function downloadReport(question: string, run: RunView, evidence: EvidenceView[], c: Messages["caseView"]) {
+  const number = (id: number) => evidence.findIndex((e) => e.id === id) + 1;
+  const body = (run.conclusion ?? "").replace(/\[E-(\d+)\]/g, (_, raw: string) => `[${number(Number(raw)) || `E-${raw}`}]`);
+  const sources = evidence.map(
+    (e, i) => `${i + 1}. ${e.source} · ${e.tool} · ${e.collected_at} · \`${JSON.stringify(e.arguments)}\``,
+  );
+  const text = [`# ${question}`, "", `${run.created_at}`, "", body, "", `## ${c.sources}`, "", ...sources, ""].join("\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+  link.download = `basile-report-${run.id.slice(0, 8)}.md`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
 /** One tool call of a turn with what became of it, matched through the shared call id. */
 function CallLine({ call, result }: { call: { name: string; arguments: unknown }; result: StepView | undefined }) {
   const { t, formatNumber } = useI18n();
@@ -180,6 +195,15 @@ function Turn({
                 unsupported={run.unsupported_citations ?? []}
                 onCite={onCite}
               />
+            )}
+            {run.conclusion !== null && (
+              <button
+                type="button"
+                onClick={() => downloadReport(questionStep(steps)?.text ?? "", run, evidence, c)}
+                className="mt-3 rounded-md border border-rule px-3 py-1 text-[13px] text-fog hover:bg-deck"
+              >
+                {c.downloadReport}
+              </button>
             )}
             {turnEnd !== null && (
               <p className="mt-2 flex items-center gap-2 text-sm text-drift">
@@ -723,12 +747,16 @@ export default function Conversation({
         timeline.length === 0 ? (
           <p className="text-sm text-drift">{t.caseView.noTimeline}</p>
         ) : (
-          <ol className="space-y-2">
+          <ol className="ml-1.5 border-l border-rule">
             {timeline.map((entry) => (
-              <li key={entry.key} className="text-[13px]">
-                <span className="text-drift">
+              <li key={entry.key} className="relative pb-3 pl-5 text-[13px] last:pb-0">
+                <span
+                  aria-hidden="true"
+                  className="absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-harbor bg-signal"
+                />
+                <time className="block text-xs text-drift">
                   {formatDate(entry.at, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                </span>{" "}
+                </time>
                 {entry.label}
               </li>
             ))}
