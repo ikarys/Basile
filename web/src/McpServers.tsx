@@ -1,0 +1,613 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { McpServerForm, McpServerTest, McpServerView, Me } from "./api";
+import {
+  createMcpServer,
+  deleteMcpServer,
+  fetchMcpServers,
+  testMcpServer,
+  updateMcpServer,
+  HttpError,
+} from "./api";
+import { useI18n } from "./i18n";
+
+const FIELD =
+  "w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal";
+const PRIMARY_BUTTON =
+  "rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-harbor hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal disabled:opacity-50";
+const SECONDARY_BUTTON = "rounded-md px-2 py-1 text-[13px] text-drift hover:text-fog";
+const ERROR_BOX = "rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog";
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+type FormMode = { mode: "create" } | { mode: "edit"; server: McpServerView };
+type KeyMode = "keep" | "replace" | "remove";
+
+function parseAllowedTools(value: string): string[] | null {
+  const lines = value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  return lines.length === 0 ? null : lines;
+}
+
+function ServerCard({
+  server,
+  testResult,
+  onTest,
+  onEdit,
+  onDelete,
+}: {
+  server: McpServerView;
+  testResult: McpServerTest | "running" | undefined;
+  onTest: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <div className="rounded-xl border border-rule bg-deck/40 p-5">
+      <div className="flex items-start gap-3">
+        <div className="flex h-9 w-9 items-center justify-center rounded-md border border-rule bg-harbor font-display text-signal">
+          {server.name.charAt(0)}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-medium text-fog">{server.name}</p>
+            <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
+              {server.source === "file" ? t.mcpServers.sourceFile : t.mcpServers.sourceDatabase}
+            </span>
+            {!server.enabled && (
+              <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
+                {t.mcpServers.disabled}
+              </span>
+            )}
+            {server.api_key_configured && (
+              <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
+                {t.mcpServers.keyConfigured}
+              </span>
+            )}
+          </div>
+          <p className="truncate text-[13px] text-drift">{server.url}</p>
+          {server.allowed_tools !== null && (
+            <p className="mt-1 text-[13px] text-drift">
+              {t.mcpServers.allowedCount(server.allowed_tools.length)}
+            </p>
+          )}
+          {server.source === "file" && (
+            <p className="mt-2 text-[13px] text-drift">{t.mcpServers.fileReadOnly}</p>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onTest}
+              disabled={!server.enabled || testResult === "running"}
+              className={SECONDARY_BUTTON}
+            >
+              {testResult === "running" ? t.mcpServers.testing : t.mcpServers.test}
+            </button>
+            {server.source === "database" && (
+              <>
+                <button type="button" onClick={onEdit} className={SECONDARY_BUTTON}>
+                  {t.mcpServers.edit}
+                </button>
+                <button type="button" onClick={onDelete} className={SECONDARY_BUTTON}>
+                  {t.mcpServers.delete}
+                </button>
+              </>
+            )}
+          </div>
+
+          {testResult && testResult !== "running" && (
+            <div className="mt-3">
+              {testResult.ok ? (
+                <div>
+                  <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
+                    {t.mcpServers.testOk(testResult.tools.length)}
+                  </span>
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-[13px] text-drift hover:text-fog">
+                      {t.mcpServers.test}
+                    </summary>
+                    {testResult.tools.length === 0 ? (
+                      <p className="pt-2 text-[13px] text-drift">{t.mcpServers.empty}</p>
+                    ) : (
+                      <ul className="max-h-48 overflow-auto pt-2">
+                        {testResult.tools.map((tool, index) => (
+                          <li key={`${tool}-${index}`} className="py-1 text-[13px] text-fog">
+                            {tool}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </details>
+                </div>
+              ) : (
+                <p className="text-[13px] text-down">
+                  {t.mcpServers.testFailed}: {testResult.error ?? t.mcpServers.requestFailed}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Admin page for managing MCP servers. */
+export default function McpServers({ me }: { me: Me }) {
+  const { t, errorMessage } = useI18n();
+  const [servers, setServers] = useState<McpServerView[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
+  const [form, setForm] = useState<FormMode | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, McpServerTest | "running">>({});
+
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [allowedTools, setAllowedTools] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [keyMode, setKeyMode] = useState<KeyMode>("keep");
+
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formTestRunning, setFormTestRunning] = useState(false);
+  const [formTestResult, setFormTestResult] = useState<McpServerTest | null>(null);
+
+  const controllerRef = useRef<AbortController | null>(null);
+
+  const loadServers = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setLoading(true);
+    setListError(null);
+
+    try {
+      const data = await fetchMcpServers(controller.signal);
+      setServers(data);
+      setTestResults({});
+    } catch (error) {
+      if (!isAbortError(error)) {
+        setListError(t.mcpServers.loadError);
+      }
+    } finally {
+      if (controllerRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }, [t.mcpServers.loadError]);
+
+  useEffect(() => {
+    loadServers();
+
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, [loadServers]);
+
+  const openCreate = () => {
+    setId("");
+    setName("");
+    setUrl("");
+    setEnabled(true);
+    setAllowedTools("");
+    setApiKey("");
+    setKeyMode("keep");
+    setFormError(null);
+    setFormTestResult(null);
+    setForm({ mode: "create" });
+  };
+
+  const openEdit = (server: McpServerView) => {
+    setId(server.id);
+    setName(server.name);
+    setUrl(server.url);
+    setEnabled(server.enabled);
+    setAllowedTools(server.allowed_tools?.join("\n") ?? "");
+    setApiKey("");
+    setKeyMode("keep");
+    setFormError(null);
+    setFormTestResult(null);
+    setForm({ mode: "edit", server });
+  };
+
+  const handleTestServer = async (server: McpServerView) => {
+    setTestResults((previous) => ({ ...previous, [server.id]: "running" }));
+
+    try {
+      const result = await testMcpServer(me.csrf_token, { id: server.id });
+      setTestResults((previous) => ({ ...previous, [server.id]: result }));
+    } catch (error) {
+      const message =
+        error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed;
+      setTestResults((previous) => ({
+        ...previous,
+        [server.id]: { ok: false, tools: [], error: message },
+      }));
+    }
+  };
+
+  const handleDelete = async (server: McpServerView) => {
+    if (!window.confirm(t.mcpServers.confirmDelete(server.name))) {
+      return;
+    }
+
+    try {
+      await deleteMcpServer(me.csrf_token, server.id);
+      await loadServers();
+    } catch (error) {
+      setListError(
+        error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed,
+      );
+    }
+  };
+
+  const buildForm = (): McpServerForm => {
+    const payload: McpServerForm = {
+      name: name.trim(),
+      url: url.trim(),
+      enabled,
+      allowed_tools: parseAllowedTools(allowedTools),
+    };
+
+    if (form && form.mode === "edit" && form.server.api_key_configured) {
+      if (keyMode === "keep") {
+        return payload;
+      }
+      if (keyMode === "remove") {
+        return { ...payload, api_key: "" };
+      }
+      if (apiKey.trim().length > 0) {
+        return { ...payload, api_key: apiKey.trim() };
+      }
+      return payload;
+    }
+
+    if (apiKey.trim().length > 0) {
+      return { ...payload, api_key: apiKey.trim() };
+    }
+    return payload;
+  };
+
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!form) {
+      return;
+    }
+
+    setSaving(true);
+    setFormError(null);
+    const payload = buildForm();
+
+    try {
+      if (form.mode === "create") {
+        await createMcpServer(me.csrf_token, { id: id.trim(), ...payload });
+      } else {
+        await updateMcpServer(me.csrf_token, id, payload);
+      }
+      setForm(null);
+      await loadServers();
+    } catch (error) {
+      setFormError(
+        error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestForm = async () => {
+    if (!form) {
+      return;
+    }
+
+    setFormTestRunning(true);
+    setFormTestResult(null);
+    setFormError(null);
+
+    const trimmedUrl = url.trim();
+    const trimmedKey = apiKey.trim();
+    let target: { id: string } | { url: string; api_key?: string };
+
+    if (form.mode === "edit" && form.server.api_key_configured && trimmedKey.length === 0) {
+      target = trimmedUrl === form.server.url ? { id: form.server.id } : { url: trimmedUrl };
+    } else if (trimmedKey.length > 0) {
+      target = { url: trimmedUrl, api_key: trimmedKey };
+    } else {
+      target = { url: trimmedUrl };
+    }
+
+    try {
+      const result = await testMcpServer(me.csrf_token, target);
+      setFormTestResult(result);
+    } catch (error) {
+      setFormError(
+        error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed,
+      );
+    } finally {
+      setFormTestRunning(false);
+    }
+  };
+
+  return (
+    <div>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-[28px] leading-[1.1] tracking-tight">
+            {t.mcpServers.title}
+          </h1>
+          <p className="mt-1 text-sm text-drift">{t.mcpServers.description}</p>
+        </div>
+        {!form && (
+          <button
+            type="button"
+            onClick={openCreate}
+            disabled={loading}
+            className={PRIMARY_BUTTON}
+          >
+            {t.mcpServers.add}
+          </button>
+        )}
+      </header>
+
+      {listError && <div className={`mt-4 ${ERROR_BOX}`}>{listError}</div>}
+
+      {form && (
+        <form
+          onSubmit={handleSave}
+          className="mt-4 rounded-xl border border-rule bg-deck/40 p-5"
+        >
+          <h2 className="mb-4 font-display text-lg">
+            {form.mode === "create" ? t.mcpServers.formCreate : t.mcpServers.formEdit}
+          </h2>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              {form.mode === "create" ? (
+                <>
+                  <label htmlFor="mcp-server-id" className="text-[13px] text-drift">
+                    {t.mcpServers.id}
+                  </label>
+                  <input
+                    id="mcp-server-id"
+                    name="id"
+                    value={id}
+                    onChange={(event) => setId(event.target.value)}
+                    pattern="[a-z0-9-]+"
+                    maxLength={64}
+                    required
+                    className={`mt-1 ${FIELD}`}
+                  />
+                  <p className="mt-1 text-[13px] text-drift">{t.mcpServers.idHint}</p>
+                </>
+              ) : (
+                <>
+                  <label htmlFor="mcp-server-id" className="text-[13px] text-drift">
+                    {t.mcpServers.id}
+                  </label>
+                  <input
+                    id="mcp-server-id"
+                    name="id"
+                    value={id}
+                    readOnly
+                    className={`mt-1 ${FIELD} opacity-70`}
+                  />
+                </>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="mcp-server-name" className="text-[13px] text-drift">
+                {t.mcpServers.name}
+              </label>
+              <input
+                id="mcp-server-name"
+                name="name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+                className={`mt-1 ${FIELD}`}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-url" className="text-[13px] text-drift">
+                {t.mcpServers.url}
+              </label>
+              <input
+                id="mcp-server-url"
+                name="url"
+                type="url"
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                required
+                className={`mt-1 ${FIELD}`}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-enabled" className="text-[13px] text-drift">
+                {t.mcpServers.enabled}
+              </label>
+              <input
+                id="mcp-server-enabled"
+                name="enabled"
+                type="checkbox"
+                checked={enabled}
+                onChange={(event) => setEnabled(event.target.checked)}
+                className="mt-1 h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-allowed-tools" className="text-[13px] text-drift">
+                {t.mcpServers.allowedTools}
+              </label>
+              <textarea
+                id="mcp-server-allowed-tools"
+                name="allowed_tools"
+                value={allowedTools}
+                onChange={(event) => setAllowedTools(event.target.value)}
+                rows={4}
+                className={`mt-1 ${FIELD}`}
+              />
+              <p className="mt-1 text-[13px] text-drift">
+                {t.mcpServers.allowedToolsHint}
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
+              {form.mode === "edit" && form.server.api_key_configured ? (
+                <div>
+                  <p className="text-[13px] text-drift">{t.mcpServers.keyStored}</p>
+                  <div className="mt-2 space-y-2">
+                    <label className="flex items-center gap-2 text-[13px] text-fog">
+                      <input
+                        type="radio"
+                        name="key_mode"
+                        value="keep"
+                        checked={keyMode === "keep"}
+                        onChange={() => setKeyMode("keep")}
+                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
+                      />
+                      {t.mcpServers.keyKeep}
+                    </label>
+                    <label className="flex items-center gap-2 text-[13px] text-fog">
+                      <input
+                        type="radio"
+                        name="key_mode"
+                        value="replace"
+                        checked={keyMode === "replace"}
+                        onChange={() => setKeyMode("replace")}
+                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
+                      />
+                      {t.mcpServers.keyReplace}
+                    </label>
+                    {keyMode === "replace" && (
+                      <div className="pl-6">
+                        <input
+                          id="mcp-server-api-key"
+                          name="api_key"
+                          type="password"
+                          autoComplete="new-password"
+                          value={apiKey}
+                          onChange={(event) => setApiKey(event.target.value)}
+                          className={FIELD}
+                        />
+                        <p className="mt-1 text-[13px] text-drift">
+                          {t.mcpServers.apiKeyHint}
+                        </p>
+                      </div>
+                    )}
+                    <label className="flex items-center gap-2 text-[13px] text-fog">
+                      <input
+                        type="radio"
+                        name="key_mode"
+                        value="remove"
+                        checked={keyMode === "remove"}
+                        onChange={() => setKeyMode("remove")}
+                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
+                      />
+                      {t.mcpServers.keyRemove}
+                    </label>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="mcp-server-api-key" className="text-[13px] text-drift">
+                    {t.mcpServers.apiKey}
+                  </label>
+                  <input
+                    id="mcp-server-api-key"
+                    name="api_key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    className={`mt-1 ${FIELD}`}
+                  />
+                  <p className="mt-1 text-[13px] text-drift">{t.mcpServers.apiKeyHint}</p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {formError && <div className={`mt-4 ${ERROR_BOX}`}>{formError}</div>}
+
+          {formTestResult && (
+            <div className="mt-4">
+              {formTestResult.ok ? (
+                <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
+                  {t.mcpServers.testOk(formTestResult.tools.length)}
+                </span>
+              ) : (
+                <p className="text-[13px] text-down">
+                  {t.mcpServers.testFailed}: {formTestResult.error ?? t.mcpServers.requestFailed}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <button type="submit" disabled={saving} className={PRIMARY_BUTTON}>
+              {saving ? t.mcpServers.saving : t.mcpServers.save}
+            </button>
+            <button
+              type="button"
+              onClick={handleTestForm}
+              disabled={formTestRunning}
+              className={SECONDARY_BUTTON}
+            >
+              {formTestRunning ? t.mcpServers.testing : t.mcpServers.testForm}
+            </button>
+            <button
+              type="button"
+              onClick={() => setForm(null)}
+              className={SECONDARY_BUTTON}
+            >
+              {t.mcpServers.cancel}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <section className="mt-4">
+        {loading && !servers ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="h-24 animate-pulse rounded-xl bg-deck-2" />
+            <div className="h-24 animate-pulse rounded-xl bg-deck-2" />
+          </div>
+        ) : servers ? (
+          servers.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-rule p-6">
+              <p className="text-sm text-fog">{t.mcpServers.empty}</p>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {servers.map((server) => (
+                <ServerCard
+                  key={server.id}
+                  server={server}
+                  testResult={testResults[server.id]}
+                  onTest={() => handleTestServer(server)}
+                  onEdit={() => openEdit(server)}
+                  onDelete={() => handleDelete(server)}
+                />
+              ))}
+            </div>
+          )
+        ) : (
+          <p className="text-sm text-drift">{t.mcpServers.empty}</p>
+        )}
+      </section>
+    </div>
+  );
+}

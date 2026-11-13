@@ -374,6 +374,55 @@ export const putMcpTool = (
 ) =>
   send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
 
+/** Admin view of an MCP server; `source` determines whether the card is editable. */
+export interface McpServerView {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  allowed_tools: string[] | null;
+  api_key_configured: boolean;
+  source: "file" | "database";
+}
+
+/** `api_key` omitted keeps the stored key, `""` removes it, text replaces it. */
+export interface McpServerForm {
+  name: string;
+  url: string;
+  enabled: boolean;
+  allowed_tools: string[] | null;
+  api_key?: string;
+}
+
+/** Connection test result; `tools` is only meaningful when `ok` is true. */
+export interface McpServerTest {
+  ok: boolean;
+  tools: string[];
+  error?: string;
+}
+
+/** Reads the MCP server list; the signal aborts the request on unmount. */
+export const fetchMcpServers = (signal?: AbortSignal) =>
+  getJson<McpServerView[]>("/api/mcp-servers", signal);
+
+/** Creates a database server; `id` must be unique. */
+export const createMcpServer = (csrf: string, form: McpServerForm & { id: string }) =>
+  send<McpServerView>("POST", "/api/mcp-servers", csrf, form);
+
+/** Updates a database server; `api_key` follows the form contract. */
+export const updateMcpServer = (csrf: string, id: string, form: McpServerForm) =>
+  send("PUT", `/api/mcp-servers/${encodeURIComponent(id)}`, csrf, form);
+
+/** Deletes a database server; file servers are rejected by the API. */
+export const deleteMcpServer = (csrf: string, id: string) =>
+  send("DELETE", `/api/mcp-servers/${encodeURIComponent(id)}`, csrf);
+
+/** Tests a saved server by `id` or an unsaved form by `url`. */
+export const testMcpServer = (
+  csrf: string,
+  target: { id: string } | { url: string; api_key?: string },
+) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
+
 export interface CaseSummary {
   id: string;
   team_id: string;
