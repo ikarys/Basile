@@ -372,7 +372,7 @@ export const en = {
     querying: (name: string) => `Querying ${name}…`,
     toolCalls: (n: number) => (n === 1 ? "1 tool call" : `${n} tool calls`),
     turnSummary: (calls: string, seconds: string, tokens: string) =>
-      `Steps · ${calls} · ${seconds} s · ${tokens} tokens`,
+      `${calls} · ${seconds} s · ${tokens} tokens`,
     noCalls: "No tool called",
     budgetHit: (limit: string) =>
       `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
