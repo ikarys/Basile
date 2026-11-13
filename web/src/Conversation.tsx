@@ -22,6 +22,7 @@ import type { Messages } from "./i18n/en";
 import { RailSection, SideRail } from "./SideRail";
 
 const MAX_CHARS = 4000;
+const STEPS_KEY = "basile.showSteps";
 const TERMINAL = ["succeeded", "failed", "cancelled", "budget_exhausted"];
 
 // Below Tailwind's lg breakpoint the panel overlays the composer, so it must not open by itself.
@@ -111,7 +112,15 @@ const TimelineIcon = () => (
 );
 
 /** One tool call of a turn with what became of it, matched through the shared call id. */
-function CallLine({ call, result }: { call: { name: string; arguments: unknown }; result: StepView | undefined }) {
+function CallLine({
+  call,
+  result,
+  current = false,
+}: {
+  call: { name: string; arguments: unknown };
+  result: StepView | undefined;
+  current?: boolean;
+}) {
   const { t, formatNumber } = useI18n();
   const c = t.caseView;
   let outcome: string = c.outcomePending;
@@ -121,8 +130,8 @@ function CallLine({ call, result }: { call: { name: string; arguments: unknown }
   else if (result?.kind === "tool_error") outcome = c.outcomeError(result.message ?? "");
   else if (result?.kind === "memory") outcome = memorySummary(result, c);
   return (
-    <li className="py-1 text-[13px]">
-      <span className="font-medium text-fog">{call.name}</span>{" "}
+    <li className={`py-1 text-[13px] ${current ? "border-l-2 border-signal pl-2" : ""}`}>
+      <span className={`font-medium ${current ? "text-signal" : "text-fog"}`}>{call.name}</span>{" "}
       <code className="break-all text-drift">{JSON.stringify(call.arguments)}</code>
       <span className="block text-drift">{outcome}</span>
     </li>
@@ -148,6 +157,8 @@ function Turn({
     steps.filter((s) => RESULT_KINDS.includes(s.kind) && s.call_id !== undefined).map((s) => [s.call_id, s]),
   );
   const pending = calls.filter((call) => !results.has(call.id));
+  // One preference for every turn, so the steps stay visible on the next question once opened.
+  const [showSteps, setShowSteps] = useState(() => localStorage.getItem(STEPS_KEY) === "1");
   // `used.seconds` is the budget clock, read before each model call, so it misses the final answer.
   const lastStep = steps.length > 0 ? steps[steps.length - 1].created_at : run.created_at;
   const seconds = Math.max(0, Math.round((Date.parse(lastStep) - Date.parse(run.created_at)) / 1000));
@@ -189,7 +200,15 @@ function Turn({
             )}
           </>
         )}
-        <details className="mt-3 border-t border-rule pt-2">
+        <details
+          open={showSteps}
+          onToggle={(e) => {
+            const open = e.currentTarget.open;
+            setShowSteps(open);
+            localStorage.setItem(STEPS_KEY, open ? "1" : "0");
+          }}
+          className="mt-3 border-t border-rule pt-2"
+        >
           <summary className="cursor-pointer text-[13px] text-drift">
             {c.turnSummary(
               c.toolCalls(calls.length),
@@ -202,7 +221,12 @@ function Turn({
           ) : (
             <ul className="mt-1">
               {calls.map((call) => (
-                <CallLine key={call.id} call={call} result={results.get(call.id)} />
+                <CallLine
+                  key={call.id}
+                  call={call}
+                  result={results.get(call.id)}
+                  current={running && !results.has(call.id)}
+                />
               ))}
             </ul>
           )}
