@@ -30,7 +30,7 @@ export const en = {
     auditAdminOnly: "The audit log is visible to administrators only.",
     connectionsAdminOnly: "Connections are visible to administrators only.",
     homeAriaLabel: "home",
-    everyone: "Everyone",
+    everyone: "Workspace",
     platform: "Platform",
     mcpTools: "MCP tools",
     teams: "Teams",
@@ -378,6 +378,7 @@ export const en = {
     noCalls: "No tool called",
     budgetHit: (limit: string) =>
       `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
+    mapEmpty: `The environment map knows no name for the sources of this turn: the investigator has to discover them, which costs tool calls. An administrator can run a discovery in Map.`,
     budgetLimits: { tool_calls: "tool call", tokens: "token", seconds: "time" },
     turnEnded: {
       failed: "This turn failed.",

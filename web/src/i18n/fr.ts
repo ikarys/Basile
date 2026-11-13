@@ -34,7 +34,7 @@ export const fr: Messages = {
     connectionsAdminOnly:
       "Les connexions sont visibles par les administrateurs uniquement.",
     homeAriaLabel: "accueil",
-    everyone: "Tout le monde",
+    everyone: "Bureau",
     platform: "Plateforme",
     mcpTools: "Outils MCP",
     teams: "Équipes",
@@ -386,6 +386,7 @@ export const fr: Messages = {
     noCalls: "Aucun outil appelé",
     budgetHit: (limit: string) =>
       `Ce tour a atteint sa limite ${limit} : la réponse ci-dessus est partielle. Un administrateur peut relever la limite dans Avancé.`,
+    mapEmpty: `La carte de l'environnement ne connaît aucun nom pour les sources de ce tour : l'enquêteur doit les découvrir, ce qui consomme des appels d'outils. Un administrateur peut lancer une découverte dans Carte.`,
     budgetLimits: { tool_calls: "d'appels d'outils", tokens: "de tokens", seconds: "de durée" },
     turnEnded: {
       failed: "Ce tour a échoué.",
