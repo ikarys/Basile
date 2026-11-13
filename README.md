@@ -2,7 +2,13 @@
 
 [![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/Basile/main/audit/status.json)](VIBECODING.md)
 
-A shared platform of tools for SRE and ops teams. Each tool exists to cut time spent on run work: incident troubleshooting, alert noise, Jira RUN tickets, and finding the right runbook.
+**An AI investigator for SRE and ops teams.**
+
+Basile works an incident like a detective. It gathers evidence across your systems (alerts, metrics, logs, Kubernetes, cloud resources) and connects what belongs together, even when each tool names things differently. It challenges its own hypotheses and names the most probable root cause, then proposes how to fix it. Every conclusion in its report points to the evidence behind it.
+
+Over time it learns your environment: it spots recurring failures and systemic weaknesses. It also suggests improvements, such as labels, tags or alert-rule fixes, that make the next incident faster to solve.
+
+Basile only reads. Its infrastructure credentials are read-only, and every change it suggests is applied by a human.
 
 Status: rewrite in progress (Rust). The previous Python prototype is in the git history before this branch.
 
