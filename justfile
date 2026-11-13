@@ -30,6 +30,11 @@ dev: migrate web-install
   export TOOLS_FILE="${TOOLS_FILE:-config/tools.example.yaml}"
   export MCP_FILE="${MCP_FILE:-config/mcp.example.yaml}"
   export RUST_LOG="${RUST_LOG:-info}"
+  # Persisted in .env: a key regenerated per run would make stored MCP API keys unreadable.
+  if [ -z "${SECRETS_KEY:-}" ]; then
+    export SECRETS_KEY="$(openssl rand -base64 32)"
+    echo "SECRETS_KEY=$SECRETS_KEY" >> .env
+  fi
   trap 'kill 0' EXIT
   cargo run -p basile-server --features dev-auth &
   (cd web && BACKEND_URL="http://$BIND_ADDR" npm run dev) &
