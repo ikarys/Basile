@@ -142,6 +142,24 @@ pub struct McpTool {
     pub first_seen: FieldDateTime,
 }
 
+/// An MCP server added from the UI; file-declared servers are not stored. `api_key` is a
+/// `secret_box` ciphertext bound to `id`.
+#[derive(Model, Clone, Debug)]
+#[model(table = "mcp_server")]
+pub struct McpServer {
+    #[field(primary_key)]
+    pub id: FieldVarchar<1, 64>,
+    pub name: FieldVarchar<1, 255>,
+    pub url: FieldVarchar<1, 2048>,
+    #[field(default = "true")]
+    pub enabled: FieldBool,
+    pub allowed_tools: Option<FieldJson>,
+    pub api_key: Option<FieldBytes>,
+    pub created_by: Option<FieldUuid>,
+    pub created_at: FieldDateTime,
+    pub updated_at: FieldDateTime,
+}
+
 #[derive(Model, Clone, Debug)]
 #[model(table = "tool_policy")]
 pub struct ToolPolicy {
