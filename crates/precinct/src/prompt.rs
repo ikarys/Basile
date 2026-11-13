@@ -44,7 +44,8 @@ fn tool_message(payload: &Value, content: String) -> Value {
 
 /// The user message of a turn: the question plus the sources enabled for it. The per-turn fact
 /// lives here, not in the system prompt, so changing it never invalidates the cached prefix.
-/// Runs stored before `connectors` existed read as having none.
+/// Runs stored before `connectors` existed read as having none. `asked_at` is frozen at insert so
+/// the model can resolve "last night" without a volatile clock breaking the cache.
 pub fn question_text(payload: &Value) -> String {
     let ids: Vec<&str> = payload["connectors"]
         .as_array()
@@ -56,6 +57,9 @@ pub fn question_text(payload: &Value) -> String {
         format!("Sources enabled for this turn: {}.", ids.join(", "))
     };
     let mut out = format!("{}\n\n{sources}", text(payload, "text"));
+    if let Some(at) = payload["asked_at"].as_str() {
+        out.push_str(&format!(" Asked at {at} (UTC)."));
+    }
     for key in ["map", "leads"] {
         if let Some(section) = payload[key].as_str().filter(|s| !s.is_empty()) {
             out.push_str("\n\n");
@@ -336,6 +340,16 @@ mod tests {
         assert_eq!(
             question_text(&plain),
             "q\n\nSources enabled for this turn: a.\n\nEnvironment map:\n- x"
+        );
+    }
+
+    #[test]
+    fn question_carries_the_time_it_was_asked() {
+        let payload =
+            json!({ "text": "q", "connectors": ["a"], "asked_at": "2026-11-13T05:40:19Z" });
+        assert_eq!(
+            question_text(&payload),
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-13T05:40:19Z (UTC)."
         );
     }
 
