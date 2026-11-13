@@ -501,18 +501,18 @@ function Shell({
 
         <nav className="flex-1 overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
 
-        <div className="border-t border-rule px-3 py-2 text-xs">
+        <div className="mx-2 mb-2 rounded-md border border-rule bg-deck-2/50 px-3 py-2">
           <a
             href="/about"
             onClick={(event) => {
               event.preventDefault();
               onNavigate("/about");
             }}
-            className="text-drift hover:text-fog"
+            className="text-xs font-medium text-fog transition-colors hover:text-signal"
           >
             {t.nav.about}
           </a>
-          <p className="mt-1 text-drift">{t.about.version(me.version)}</p>
+          <p className="mt-0.5 text-[11px] text-drift">{t.about.version(me.version)}</p>
         </div>
 
         <div className="px-2 pb-4">
