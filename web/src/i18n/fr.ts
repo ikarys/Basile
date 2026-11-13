@@ -39,6 +39,9 @@ export const fr: Messages = {
     teams: "Équipes",
     teamsAdminOnly: "Les équipes sont gérées par les administrateurs de la plateforme uniquement.",
     mcpToolsAdminOnly: "Les outils MCP sont visibles par les administrateurs de la plateforme et d'équipe uniquement.",
+    mcpServers: "Serveurs MCP",
+    mcpServersAdminOnly:
+      "Les serveurs MCP sont gérés par les administrateurs de la plateforme uniquement.",
     map: "Carte",
     mapAdminOnly: "La carte de l'environnement est gérée par les administrateurs de la plateforme uniquement.",
     advanced: "Avancé",
@@ -488,6 +491,56 @@ export const fr: Messages = {
     date: "Date",
     question: "Question",
   },
+  mcpServers: {
+    title: "Serveurs MCP",
+    description:
+      "Serveurs MCP externes que la plateforme peut appeler. Les serveurs de fichier sont en lecture seule ici ; les serveurs de base de données peuvent être modifiés.",
+    add: "Ajouter un serveur",
+    loadError: "Impossible de charger les serveurs MCP. Réessayez.",
+    requestFailed: "La requête a échoué. Réessayez.",
+    empty: "Aucun serveur MCP pour l'instant.",
+    sourceFile: "fichier",
+    sourceDatabase: "base de données",
+    disabled: "désactivé",
+    keyConfigured: "clé API",
+    allowedCount: (n: number) =>
+      plural("fr", n, {
+        one: "1 outil autorisé",
+        other: "{n} outils autorisés",
+      }),
+    fileReadOnly: "Déclaré dans le fichier de configuration ; modifiez-le là-bas.",
+    test: "Tester",
+    testing: "Test en cours…",
+    testOk: (n: number) =>
+      plural("fr", n, {
+        one: "En ligne, 1 outil",
+        other: "En ligne, {n} outils",
+      }),
+    testFailed: "Échec du test",
+    edit: "Modifier",
+    delete: "Supprimer",
+    confirmDelete: (name: string) => `Supprimer le serveur MCP « ${name} » ?`,
+    formCreate: "Ajouter un serveur MCP",
+    formEdit: "Modifier le serveur MCP",
+    id: "Identifiant",
+    idHint: "Minuscules, chiffres et tirets. Utilisé dans les noms d'outils.",
+    name: "Nom",
+    url: "URL",
+    enabled: "Activé",
+    allowedTools: "Outils autorisés",
+    allowedToolsHint: "Un outil par ligne. Laissez vide pour autoriser tous les outils.",
+    apiKey: "Clé API",
+    apiKeyHint:
+      "Envoyée comme Authorization: Bearer. Stockée chiffrée ; jamais affichée à nouveau.",
+    keyStored: "Une clé API est stockée.",
+    keyKeep: "Conserver la clé stockée",
+    keyReplace: "Remplacer la clé stockée",
+    keyRemove: "Supprimer la clé stockée",
+    save: "Enregistrer",
+    saving: "Enregistrement…",
+    testForm: "Tester le formulaire",
+    cancel: "Annuler",
+  },
   errors: {
     unauthenticated: "Vous n'êtes pas connecté. Connectez-vous pour continuer.",
     forbidden:
@@ -509,6 +562,10 @@ export const fr: Messages = {
     password_too_long: "Le mot de passe est trop long (256 caractères maximum).",
     invalid_input: "Certaines valeurs ne sont pas valides. Vérifiez-les et réessayez.",
     already_exists: "Ce nom est déjà pris.",
+    declared_in_file:
+      "Ce serveur est déclaré dans le fichier de configuration et ne peut pas être modifié ici.",
+    secrets_key_missing:
+      "Enregistrer une clé d'API nécessite SECRETS_KEY sur le serveur. Demandez à l'exploitant de la définir.",
     local_auth_disabled: "La connexion locale est désactivée sur ce serveur (AUTH_SOURCES) : un lien de mot de passe ne fonctionnerait pas.",
     cannot_delete_self: "Vous ne pouvez pas supprimer votre propre compte.",
     account_has_cases: "Ce compte a ouvert des enquêtes : il est conservé pour l'historique.",
