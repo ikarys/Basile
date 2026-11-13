@@ -28,7 +28,8 @@ dev: migrate web-install
   export BIND_ADDR="${BIND_ADDR:-127.0.0.1:8080}"
   export PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:5180}"
   export TOOLS_FILE="${TOOLS_FILE:-config/tools.example.yaml}"
-  export MCP_FILE="${MCP_FILE:-config/mcp.example.yaml}"
+  # No colon: an empty MCP_FILE in .env means "database servers only".
+  export MCP_FILE="${MCP_FILE-config/mcp.example.yaml}"
   export RUST_LOG="${RUST_LOG:-info}"
   # Persisted in .env: a key regenerated per run would make stored MCP API keys unreadable.
   if [ -z "${SECRETS_KEY:-}" ]; then
