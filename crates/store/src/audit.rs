@@ -45,6 +45,9 @@ pub enum AuditAction {
     EvidenceRejected,
     EvidenceRestored,
     CaseStatusChanged,
+    McpServerCreated,
+    McpServerUpdated,
+    McpServerDeleted,
 }
 
 impl AuditAction {
@@ -78,6 +81,9 @@ impl AuditAction {
             Self::EvidenceRejected => "evidence.rejected",
             Self::EvidenceRestored => "evidence.restored",
             Self::CaseStatusChanged => "case.status_changed",
+            Self::McpServerCreated => "mcp_server.created",
+            Self::McpServerUpdated => "mcp_server.updated",
+            Self::McpServerDeleted => "mcp_server.deleted",
         }
     }
 }
@@ -204,5 +210,8 @@ mod tests {
             AuditAction::CaseStatusChanged.as_str(),
             "case.status_changed"
         );
+        assert_eq!(AuditAction::McpServerCreated.as_str(), "mcp_server.created");
+        assert_eq!(AuditAction::McpServerUpdated.as_str(), "mcp_server.updated");
+        assert_eq!(AuditAction::McpServerDeleted.as_str(), "mcp_server.deleted");
     }
 }

@@ -274,7 +274,7 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn short_error(error: &anyhow::Error) -> String {
+pub(crate) fn short_error(error: &anyhow::Error) -> String {
     let message = error.to_string();
 
     if message.chars().count() > 200 {
