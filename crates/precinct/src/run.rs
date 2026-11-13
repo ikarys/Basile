@@ -580,7 +580,7 @@ impl Ctx<'_> {
 
         self.used.tool_calls += 1;
         let args = arguments.as_object().cloned().unwrap_or_default();
-        let outcome = match self.p.mcp.iter().find(|s| s.id == spec.source) {
+        let outcome = match self.p.mcp.snapshot().iter().find(|s| s.id == spec.source) {
             Some(server) => server.call_tool(&spec.tool, args).await,
             None => Err(anyhow::anyhow!("unknown source")),
         };
@@ -1129,7 +1129,7 @@ impl Ctx<'_> {
         let entity = cases::scrub(str_arg(entry, "entity").trim());
         let selector = cases::scrub(str_arg(entry, "selector").trim());
         let source = str_arg(entry, "source");
-        let configured: Vec<String> = self.p.mcp.iter().map(|s| s.id.clone()).collect();
+        let configured: Vec<String> = self.p.mcp.snapshot().iter().map(|s| s.id.clone()).collect();
         let kind = check_entry(
             &entity,
             str_arg(entry, "kind"),

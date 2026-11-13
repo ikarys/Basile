@@ -80,6 +80,7 @@ pub(crate) async fn status(
 
     let checks: Vec<_> = state
         .mcp
+        .snapshot()
         .iter()
         .cloned()
         .map(|server| tokio::spawn(check_mcp(server)))

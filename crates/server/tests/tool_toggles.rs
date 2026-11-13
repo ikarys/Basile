@@ -93,7 +93,7 @@ async fn setup(read_only_mode: bool, extra: Vec<Value>) -> (AppState, String) {
     .expect("servers");
     let state = state_with(
         |config| config.read_only_mode = read_only_mode,
-        |state| state.mcp = std::sync::Arc::new(servers),
+        |state| state.mcp = std::sync::Arc::new(basile_connectors::mcp::Registry::new(servers)),
     )
     .await;
     (state, id)

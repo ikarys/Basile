@@ -53,11 +53,13 @@ async fn main() -> anyhow::Result<()> {
         .clone()
         .map(|llm_config| Arc::new(Llm::new(llm_config)));
 
-    let mcp = Arc::new(basile_connectors::mcp::load(cfg.mcp_file.as_deref())?);
+    let mcp = Arc::new(basile_connectors::mcp::Registry::new(
+        basile_connectors::mcp::load(cfg.mcp_file.as_deref())?,
+    ));
 
     tracing::info!(
         llm_enabled = llm.is_some(),
-        mcp_servers = mcp.len(),
+        mcp_file_servers = mcp.snapshot().len(),
         "connection configuration loaded"
     );
 
@@ -69,6 +71,11 @@ async fn main() -> anyhow::Result<()> {
         llm,
         mcp,
     };
+
+    if let Err(error) = basile_server::mcp_reload::reload(&state).await {
+        tracing::warn!(%error, "mcp servers reload failed");
+    }
+    basile_server::mcp_reload::spawn(state.clone());
 
     tokio::spawn(purge_expired(state.pool.clone()));
     basile_precinct::worker::spawn(&state.precinct(), state.config.agent_workers);

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::CallToolRequestParams;
@@ -137,7 +138,71 @@ pub fn load(path: Option<&str>) -> anyhow::Result<Vec<McpServer>> {
     }
 }
 
+/// The servers the app uses: those of the file, fixed at startup, then those of the database,
+/// swapped in by `set_db`. Readers take a snapshot, so a reload never changes a list in use.
+pub struct Registry {
+    file: Vec<McpServer>,
+    current: std::sync::RwLock<Arc<Vec<McpServer>>>,
+}
+
+impl Registry {
+    /// A registry holding only the file servers.
+    pub fn new(file: Vec<McpServer>) -> Self {
+        let current = std::sync::RwLock::new(Arc::new(file.clone()));
+        Self { file, current }
+    }
+
+    /// The servers in use now: file servers first, then database servers.
+    pub fn snapshot(&self) -> Arc<Vec<McpServer>> {
+        self.current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replace the database servers. One whose id is a file server's is dropped (with a
+    /// `tracing::warn!(id, "...")`): the file wins, ids stay unique.
+    pub fn set_db(&self, db: Vec<McpServer>) {
+        let file_ids: HashSet<&str> = self.file.iter().map(|s| s.id.as_str()).collect();
+        let mut servers = self.file.clone();
+        for server in db {
+            if file_ids.contains(server.id.as_str()) {
+                tracing::warn!(
+                    id = %server.id,
+                    "database mcp server id collides with a file server"
+                );
+                continue;
+            }
+            servers.push(server);
+        }
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(servers);
+    }
+
+    /// Whether `id` is declared in the file (those cannot be edited from the UI).
+    pub fn is_file(&self, id: &str) -> bool {
+        self.file.iter().any(|s| s.id == id)
+    }
+}
+
 impl McpServer {
+    /// A server from another source than the file (the database). The caller has validated `id`
+    /// and `url`; `token` is sent as `Authorization: Bearer`.
+    pub fn new(
+        id: String,
+        name: String,
+        url: String,
+        token: Option<String>,
+        allowed_tools: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            url,
+            token,
+            allowed_tools,
+        }
+    }
+
     /// Whether a tool name passes the allowlist.
     pub fn allows(&self, tool: &str) -> bool {
         match &self.allowed_tools {
@@ -240,6 +305,51 @@ impl McpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_lists_file_then_database_servers() {
+        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None);
+        let registry = Registry::new(vec![a]);
+        let ids = |r: &Registry| {
+            r.snapshot()
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&registry), vec!["a"]);
+
+        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None);
+        registry.set_db(vec![b]);
+        assert_eq!(ids(&registry), vec!["a", "b"]);
+
+        registry.set_db(Vec::new());
+        assert_eq!(ids(&registry), vec!["a"]);
+        assert!(registry.is_file("a"));
+        assert!(!registry.is_file("b"));
+    }
+
+    #[test]
+    fn registry_drops_a_database_server_that_reuses_a_file_id() {
+        let a = McpServer::new("a".into(), "file".into(), "http://x".into(), None, None);
+        let registry = Registry::new(vec![a]);
+        let a_other = McpServer::new("a".into(), "other".into(), "http://x".into(), None, None);
+        let c = McpServer::new("c".into(), "c".into(), "http://x".into(), None, None);
+        registry.set_db(vec![a_other, c]);
+        let snapshot = registry.snapshot();
+        let ids: Vec<String> = snapshot.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+        assert_eq!(snapshot.iter().find(|s| s.id == "a").unwrap().name, "file");
+    }
+
+    #[test]
+    fn a_snapshot_survives_a_reload() {
+        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None);
+        let registry = Registry::new(vec![a]);
+        let old = registry.snapshot();
+        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None);
+        registry.set_db(vec![b]);
+        assert_eq!(old.len(), 1);
+    }
 
     #[test]
     fn defaults_allow_everything() {
