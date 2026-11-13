@@ -12,5 +12,6 @@ The Secret {{ .Values.existingSecret }} must contain:
 - OIDC_CLIENT_SECRET if the IdP requires it
 - LLM_API_KEY if AI features are enabled
 - any token env vars named by the MCP file
+- SECRETS_KEY (32 random bytes, base64) to store API keys of MCP servers added in the app
 
 MCP server credentials should be read-only where possible.

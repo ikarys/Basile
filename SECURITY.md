@@ -11,7 +11,7 @@ It protects:
 - who may use the platform: a session is required on every route except `/healthz`, `/readyz`, `/auth/sources`, the OIDC login and callback, and the local login and set-password routes.
 - what each role may do.
 - the integrity of the audit trail.
-- the secrets it holds: OIDC client secret, LLM key, MCP tokens.
+- the secrets it holds: OIDC client secret, LLM key, MCP tokens, and the API keys of MCP servers added in the app (encrypted at rest with AES-256-GCM under `SECRETS_KEY`, bound to the server id).
 
 It trusts:
 
@@ -27,6 +27,8 @@ It does not protect against:
 - MCP tool annotations; they are declared by each server and not trusted, so read-only infrastructure credentials are the real guarantee against writes.
 - prompt injection through data read by the agent: it cannot add a tool or widen scope, but it can still mislead the model's conclusion. Citations to evidence and the evidence view let a reader check the answer.
 - off-topic questions: there is no triage yet, so refusal relies on the system prompt.
+- a compromised `SECRETS_KEY` together with a database dump: it opens every stored MCP API key. Rotating the key is manual (re-enter each key).
+- a platform admin who points an MCP server at an internal address: only platform admins add server URLs, and they are trusted with it.
 - a revoked role on an open event stream: the SSE stream checks authorization only at connect, so a user whose role is revoked keeps receiving the steps of an already-open stream for at most 30 minutes, the stream bound (untested).
 - a per-team monthly AI budget: only the per-run budget exists.
 - latency of the step stream: it polls the database (about once a second) instead of being pushed.
@@ -103,6 +105,12 @@ Paths are relative to the repository root; `file::name` is a test function in th
 | Audit events cannot be updated or deleted by the app (a trigger: guards against application bugs, not against the database owner) | `crates/store/tests/store.rs::audit_append_only` |
 | Each AI call is recorded in the usage ledger and the audit log | `crates/server/tests/connections.rs::llm_test_records_usage_and_audit`, `crates/server/tests/connections.rs::llm_test_writes_usage_and_audit_together` |
 | The LLM key and MCP tokens never appear in debug output | `crates/connectors/src/llm.rs::config_debug_redacts_api_key`, `crates/connectors/src/mcp.rs::debug_does_not_contain_token` |
+| Only platform admins list, add, edit, test and delete MCP servers | `crates/server/tests/mcp_servers.rs::non_admin_is_forbidden` |
+| A stored MCP API key is encrypted, bound to its server id, and refused when tampered with or moved | `crates/server/tests/mcp_servers.rs::stored_key_is_sealed`, `crates/store/src/secret_box.rs::tampered_value_is_refused`, `crates/store/src/secret_box.rs::wrong_key_is_refused`, `crates/store/src/secret_box.rs::value_bound_to_another_row_is_refused` |
+| An MCP API key never appears in an API response or an audit row | `crates/server/tests/mcp_servers.rs::admin_creates_lists_updates_and_deletes_a_server`, `crates/server/tests/mcp_servers.rs::audit_never_carries_the_key`; logs: by review of `crates/server/src/mcp_reload.rs` (**untested**) |
+| A saved key is only sent to its saved URL: testing a new URL never reuses it | by review of `crates/server/src/mcp_servers_api.rs::test` (**untested**) |
+| MCP server input is checked: id shape, http(s) URL, no control characters in the URL or key (header injection), length caps; file server ids are reserved | `crates/server/tests/mcp_servers.rs::invalid_input_is_refused`, `crates/server/tests/mcp_servers.rs::file_server_ids_are_reserved` |
+| `SECRETS_KEY` is validated at startup and never echoed | `crates/server/src/config.rs::invalid_secrets_key_errors_without_echoing_it` |
 | An MCP tool outside the allowlist is never called | `crates/connectors/src/mcp.rs::call_tool_outside_allowlist_fails_without_connecting` |
 | Without the `dev-auth` feature there is no login without OIDC | `crates/server/tests/http.rs::login_without_oidc_returns_404`; that the release image is built without the feature is checked by review of the `Dockerfile` (**untested**) |
 | Required configuration is validated at startup | `crates/server/src/config.rs` unit tests |
