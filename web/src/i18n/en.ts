@@ -15,6 +15,7 @@ function plural(locale: "en", n: number, choices: PluralChoices): string {
 
 export const en = {
   nav: {
+    about: "About",
     loading: "Loading…",
     serverDidNotAnswer:
       "The server did not answer. Check that it is running, then reload.",
@@ -586,6 +587,10 @@ export const en = {
   },
   rail: {
     close: "Close panel",
+  },
+  about: {
+    tagline: "An AI investigator for SRE and ops teams.",
+    version: (v: string) => `Version ${v}`,
   },
   answer: {
     unsupported: "Unsupported citation: this claim is not backed by the cited source",

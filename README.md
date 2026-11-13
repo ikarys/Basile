@@ -1,3 +1,5 @@
+<p align="center"><img src="web/public/basile.png" alt="Basile logo" width="200"></p>
+
 # Basile
 
 [![Vibecoding Convention](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ikarys/Basile/main/audit/status.json)](VIBECODING.md)

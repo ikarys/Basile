@@ -9,33 +9,7 @@ interface SignInProps {
 }
 
 function BrandMark() {
-  return (
-    <svg
-      width="28"
-      height="28"
-      viewBox="0 0 28 28"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect
-        x="1"
-        y="1"
-        width="26"
-        height="26"
-        rx="6"
-        fill="#13232b"
-        stroke="#2b434e"
-        strokeWidth="1.5"
-      />
-      <polyline
-        points="4,14 9,14 12,8 16,20 19,14 24,14"
-        stroke="#f4b54a"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <img src="/favicon.png" alt="" width={28} height={28} className="rounded-full" />;
 }
 
 const FIELD =

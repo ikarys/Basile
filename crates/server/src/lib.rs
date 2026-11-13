@@ -167,6 +167,7 @@ struct MeResponse {
     memberships: Vec<MembershipView>,
     csrf_token: String,
     locale: Option<String>,
+    version: &'static str,
 }
 
 async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<MeResponse>> {
@@ -202,6 +203,7 @@ async fn me(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<
         memberships,
         csrf_token: user.csrf_token,
         locale: user.locale,
+        version: env!("CARGO_PKG_VERSION"),
     }))
 }
 

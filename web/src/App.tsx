@@ -19,38 +19,13 @@ import McpServers from "./McpServers";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
 import History from "./History";
+import About from "./About";
 
 type Status =
   "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
 
 function BrandMark({ size = 28 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 28 28"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect
-        x="1"
-        y="1"
-        width="26"
-        height="26"
-        rx="6"
-        fill="#13232b"
-        stroke="#2b434e"
-        strokeWidth="1.5"
-      />
-      <polyline
-        points="4,14 9,14 12,8 16,20 19,14 24,14"
-        stroke="#f4b54a"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <img src="/favicon.png" alt="" width={size} height={size} className="rounded-full" />;
 }
 
 function GridIcon() {
@@ -140,6 +115,15 @@ function ChatIcon() {
         strokeWidth="1.25"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+function InfoIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M8 7.2v3.6M8 5.2v.1" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
     </svg>
   );
 }
@@ -348,6 +332,7 @@ function Shell({
             ]
           : []),
         { label: t.nav.tools, href: "/", icon: <GridIcon /> },
+        { label: t.nav.about, href: "/about", icon: <InfoIcon /> },
       ],
     },
     {
@@ -421,6 +406,8 @@ function Shell({
   const route =
     path === "/ask" || caseId ? (
       <Conversation me={me} id={caseId ?? null} onOpen={onNavigate} />
+    ) : path === "/about" ? (
+      <About me={me} />
     ) : path === "/history" ? (
       <History onOpen={onNavigate} />
     ) : path === "/audit" ? (
