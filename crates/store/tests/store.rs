@@ -1135,9 +1135,16 @@ async fn follow_up_run_is_refused_while_the_latest_run_is_active() {
     let steps = cases::steps_after(&mut conn, second.id.0, -1)
         .await
         .unwrap();
+    let mut payload = steps[0].payload.0.clone();
+    let asked_at = payload["asked_at"].take();
+    assert!(
+        asked_at
+            .as_str()
+            .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+    );
     assert_eq!(
-        steps[0].payload.0,
-        json!({"text": "and now?", "connectors": ["grafana"]})
+        payload,
+        json!({"text": "and now?", "connectors": ["grafana"], "asked_at": null})
     );
 }
 

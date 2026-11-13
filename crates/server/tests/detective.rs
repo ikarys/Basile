@@ -1155,7 +1155,7 @@ async fn follow_up_replays_the_previous_turn() {
     assert!(
         question["content"]
             .as_str()
-            .is_some_and(|c| c.ends_with("No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel."))
+            .is_some_and(|c| c.contains("No source is enabled for this turn: if the question needs data from a system, say so and that sources can be enabled in the Connectors panel. Asked at "))
     );
     assert!(
         sent[2]

@@ -161,7 +161,9 @@ async fn insert_run(
     .into_iter()
     .next()
     .ok_or_else(|| Error::abort("run insert returned no row"))?;
-    let mut payload = serde_json::json!({ "text": question, "connectors": connectors });
+    let asked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut payload =
+        serde_json::json!({ "text": question, "connectors": connectors, "asked_at": asked_at });
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
     }
