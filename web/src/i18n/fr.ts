@@ -620,6 +620,7 @@ export const fr: Messages = {
       retainedLead: "Piste retenue",
       rejectedLeads: "Pistes écartées",
       limits: "Limites",
+      question: "Question pour vous",
       suggestions: "Améliorations suggérées",
       commands: "Commandes à lancer",
     },
