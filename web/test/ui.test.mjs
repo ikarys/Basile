@@ -29,7 +29,7 @@ test("the user-facing section is labelled « Bureau » in both locales", () => {
   assert.doesNotMatch(fr, /"Tout le monde"/, "fr: « Tout le monde » must be gone");
 });
 
-test("the sidebar shows About with the build version above the user box", () => {
+test("the sidebar shows About with the build version in the footer card", () => {
   const aside = app.indexOf('className="fixed inset-y-0 left-0');
   assert.notEqual(aside, -1, "desktop sidebar must exist");
 
@@ -38,8 +38,8 @@ test("the sidebar shows About with the build version above the user box", () => 
 
   const version = app.indexOf("t.about.version", aside);
   assert.ok(
-    version > -1 && version < userBox,
-    "sidebar must render the build version (t.about.version with me.version) above the user box",
+    version > -1 && version > userBox,
+    "sidebar must render the build version (t.about.version with me.version) on the about line below the user row",
   );
   assert.ok(app.includes("me.version"), "version must come from me.version");
 });
