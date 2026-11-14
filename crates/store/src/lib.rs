@@ -1,5 +1,6 @@
 //! Postgres persistence for basile: users, teams, cases, sessions, audit, usage, jobs.
 
+pub mod alerts;
 pub mod audit;
 pub mod cases;
 pub mod jobs;

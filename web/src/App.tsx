@@ -15,6 +15,7 @@ import Teams from "./Teams";
 import Advanced from "./Advanced";
 import MapPage from "./Map";
 import McpTools from "./McpTools";
+import Alerts from "./Alerts";
 import McpServers from "./McpServers";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
@@ -367,6 +368,7 @@ function Shell({
           ? [
               { label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> },
               { label: t.nav.proposals, href: "/proposals", icon: <ListIcon /> },
+              { label: t.nav.alerts, href: "/alerts", icon: <ClockIcon /> },
             ]
           : []),
         ...(admin
@@ -490,6 +492,14 @@ function Shell({
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.mcpToolsAdminOnly}
+        </div>
+      )
+    ) : path === "/alerts" ? (
+      admin || teamAdmin ? (
+        <Alerts me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.alertsAdminOnly}
         </div>
       )
     ) : (

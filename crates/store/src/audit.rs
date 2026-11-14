@@ -49,6 +49,8 @@ pub enum AuditAction {
     McpServerUpdated,
     McpServerDeleted,
     ProposalDecided,
+    AlertWebhookRotated,
+    AlertWebhookDeleted,
 }
 
 impl AuditAction {
@@ -86,6 +88,8 @@ impl AuditAction {
             Self::McpServerUpdated => "mcp_server.updated",
             Self::McpServerDeleted => "mcp_server.deleted",
             Self::ProposalDecided => "proposal.decided",
+            Self::AlertWebhookRotated => "alert_webhook.rotated",
+            Self::AlertWebhookDeleted => "alert_webhook.deleted",
         }
     }
 }
@@ -216,5 +220,13 @@ mod tests {
         assert_eq!(AuditAction::McpServerUpdated.as_str(), "mcp_server.updated");
         assert_eq!(AuditAction::McpServerDeleted.as_str(), "mcp_server.deleted");
         assert_eq!(AuditAction::ProposalDecided.as_str(), "proposal.decided");
+        assert_eq!(
+            AuditAction::AlertWebhookRotated.as_str(),
+            "alert_webhook.rotated"
+        );
+        assert_eq!(
+            AuditAction::AlertWebhookDeleted.as_str(),
+            "alert_webhook.deleted"
+        );
     }
 }

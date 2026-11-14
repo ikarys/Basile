@@ -732,3 +732,31 @@ export const fetchProposals = (filter: { status?: ProposalStatus; caseId?: strin
 
 export const decideProposal = (csrf: string, id: string, decision: "approve" | "reject") =>
   send<void>("PUT", `/api/proposals/${encodeURIComponent(id)}`, csrf, { decision });
+
+export interface AlertWebhook {
+  created_at: string;
+  created_by_name: string;
+}
+
+export async function fetchAlertWebhook(teamId: string, signal?: AbortSignal) {
+  return getJson<{ webhook: AlertWebhook | null }>(
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    signal,
+  );
+}
+
+export async function rotateAlertWebhook(csrf: string, teamId: string) {
+  return send<{ token: string }>(
+    "POST",
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    csrf,
+  );
+}
+
+export async function deleteAlertWebhook(csrf: string, teamId: string) {
+  return send<void>(
+    "DELETE",
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    csrf,
+  );
+}

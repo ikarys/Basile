@@ -179,7 +179,7 @@ pub struct Case {
     pub id: FieldUuid,
     /// NULL only for discovery cases, which belong to no team.
     pub team_id: Option<ForeignKey<Team>>,
-    /// `ask` or `discovery`.
+    /// `ask`, `discovery` or `alert`.
     #[field(default = "'ask'")]
     pub kind: FieldVarchar<1, 16>,
     pub question: FieldText,
@@ -194,6 +194,8 @@ pub struct Case {
     #[field(on_delete = "set_null")]
     pub closed_by: Option<ForeignKey<AppUser>>,
     pub closed_at: Option<FieldDateTime>,
+    /// Alertmanager group key; set exactly on `alert` cases.
+    pub alert_group: Option<FieldText>,
 }
 
 #[derive(Model, Clone, Debug)]

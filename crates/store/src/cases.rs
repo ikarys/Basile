@@ -734,3 +734,101 @@ pub async fn archive_stale(
 
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
+/// Input of [`open_alert`].
+pub struct NewAlertCase<'a> {
+    pub team_id: Uuid,
+    pub group_key: &'a str,
+    pub question: &'a str,
+    pub connectors: &'a [String],
+    pub created_by: Uuid,
+    pub toolset: Value,
+    pub budget: Value,
+    pub map: &'a str,
+}
+
+/// Result of [`open_alert`].
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // a short-lived return value; boxing would only burden callers
+pub enum AlertCase {
+    /// A new case and its first run.
+    Opened(Case, Run),
+    /// The group's open case got a new run.
+    FollowUp(Uuid, Run),
+    /// The group's open case is still running; the alerts are only recorded.
+    Busy(Uuid),
+}
+
+/// Open the group's alert case, or queue a run on the open one. Runs in the caller's
+/// transaction; the partial unique index on open alert groups makes two concurrent
+/// notifications of one group end on the same case.
+pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Result<AlertCase> {
+    let question = scrub(new.question);
+    let group_key = scrub(new.group_key);
+
+    let inserted = raw::<_, Case>(
+        &mut *conn,
+        r#"
+            INSERT INTO "case" (id, team_id, kind, question, alert_group, created_by, created_at)
+            VALUES ($1, $2, 'alert', $3, $4, $5, now())
+            ON CONFLICT ("team_id", "alert_group")
+            WHERE "status" = 'open' AND "alert_group" IS NOT NULL
+            DO NOTHING
+            RETURNING *
+        "#,
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Uuid(new.team_id),
+            SqlValue::Text(question.clone()),
+            SqlValue::Text(group_key.clone()),
+            SqlValue::Uuid(new.created_by),
+        ],
+    )
+    .await?;
+
+    if let Some(case) = inserted.into_iter().next() {
+        let run = insert_run(
+            conn,
+            case.id.0,
+            &question,
+            new.connectors,
+            new.toolset,
+            new.budget,
+            new.map,
+            "",
+        )
+        .await?;
+
+        return Ok(AlertCase::Opened(case, run));
+    }
+
+    let case_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+            SELECT id
+            FROM "case"
+            WHERE team_id = $1 AND alert_group = $2 AND status = 'open'
+        "#,
+    )
+    .bind(new.team_id)
+    .bind(&group_key)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| Error::abort("alert case vanished"))?;
+
+    match add_run(
+        conn,
+        case_id,
+        &question,
+        new.connectors,
+        new.toolset,
+        new.budget,
+        new.map,
+        "",
+    )
+    .await?
+    {
+        AddRun::Added(run) => Ok(AlertCase::FollowUp(case_id, run)),
+        AddRun::Busy => Ok(AlertCase::Busy(case_id)),
+        AddRun::Closed => Err(Error::abort("alert case closed")),
+    }
+}

@@ -102,7 +102,7 @@ lint:
 
 # fail when a component crate depends on a workspace crate other than domain, forensics or precinct
 deps-check:
-  cargo metadata --no-deps --format-version 1 | jq '[.packages[] | select(.name == "basile-investigator" or .name == "basile-discovery") | .name as $p | .dependencies[].name | select(startswith("basile-") and (IN("basile-domain", "basile-forensics", "basile-precinct") | not)) | "forbidden dependency: \($p) -> \(.)\n"] | if length == 0 then empty else (add | halt_error(1)) end'
+  cargo metadata --no-deps --format-version 1 | jq '[.packages[] | select(.name == "basile-investigator" or .name == "basile-discovery" or .name == "basile-analyst") | .name as $p | .dependencies[].name | select(startswith("basile-") and (IN("basile-domain", "basile-forensics", "basile-precinct") | not)) | "forbidden dependency: \($p) -> \(.)\n"] | if length == 0 then empty else (add | halt_error(1)) end'
 
 # format code
 fmt:
