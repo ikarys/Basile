@@ -18,6 +18,7 @@ import McpTools from "./McpTools";
 import McpServers from "./McpServers";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
+import Archives from "./Archives";
 import History from "./History";
 import About from "./About";
 
@@ -346,6 +347,7 @@ function Shell({
           ? [
               { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
               { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
+              { label: t.nav.archives, href: "/archives", icon: <ListIcon /> },
             ]
           : []),
         { label: t.nav.tools, href: "/", icon: <GridIcon /> },
@@ -426,6 +428,8 @@ function Shell({
       <About me={me} />
     ) : path === "/history" ? (
       <History onOpen={onNavigate} />
+    ) : path === "/archives" ? (
+      <Archives onOpen={onNavigate} />
     ) : path === "/audit" ? (
       admin ? (
         <Audit me={me} />

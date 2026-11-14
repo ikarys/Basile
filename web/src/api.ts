@@ -524,7 +524,7 @@ export interface CaseRights {
   close: boolean;
 }
 
-export type CaseStatus = "open" | "solved" | "unsolved" | "cold";
+export type CaseStatus = "open" | "solved" | "unsolved" | "cold" | "archived";
 
 export interface CaseDetail {
   case: {
@@ -545,6 +545,25 @@ export interface CaseDetail {
 }
 
 export const fetchCases = (signal?: AbortSignal) => getJson<CaseSummary[]>("/api/cases", signal);
+export interface ArchiveFilter {
+  q: string;
+  since: string;
+  until: string;
+}
+export interface ArchivedCase {
+  id: string;
+  team_id: string;
+  team_name: string;
+  question: string;
+  closed_at: string | null;
+  retained_lead: string | null;
+}
+export const fetchArchives = (filter: ArchiveFilter, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ q: filter.q });
+  if (filter.since) params.set("since", filter.since);
+  if (filter.until) params.set("until", filter.until);
+  return getJson<ArchivedCase[]>(`/api/archives?${params}`, signal);
+};
 export const fetchCase = (id: string, signal?: AbortSignal) =>
   getJson<CaseDetail>(`/api/cases/${id}`, signal);
 export const fetchEvidence = (id: number, signal?: AbortSignal) =>

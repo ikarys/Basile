@@ -4307,3 +4307,294 @@ async fn generic_call_outside_the_schema_is_refused() {
     }
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn archived_case_refuses_reopen_and_writes() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+
+    let access = basile_domain::Access {
+        platform_admin: true,
+        memberships: vec![],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Cold,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+    drop(conn);
+
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/api/cases/{case}/status"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({ "status": "open" }).to_string(),
+        ))
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error").and_then(serde_json::Value::as_str),
+        Some("invalid_transition")
+    );
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/cases/{case}/leads"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(json!({ "title": "x" }).to_string()))
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error").and_then(serde_json::Value::as_str),
+        Some("case_closed")
+    );
+}
+
+#[tokio::test]
+async fn archiving_keeps_the_closing_record() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Unsolved,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+
+    let before = basile_store::cases::get(&mut conn, case)
+        .await
+        .expect("get")
+        .expect("case");
+    let before_closed_at = format!("{:?}", before.closed_at);
+
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+
+    let after = basile_store::cases::get(&mut conn, case)
+        .await
+        .expect("get")
+        .expect("case");
+
+    assert_eq!(&*after.status, "archived");
+    assert_eq!(format!("{:?}", after.closed_at), before_closed_at);
+    drop(conn);
+}
+
+#[tokio::test]
+async fn archives_search_finds_only_archived_cases_of_visible_teams() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let case_id = case.to_string();
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Cold,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+
+    drop(conn);
+
+    let access = basile_domain::Access {
+        platform_admin: false,
+        memberships: vec![basile_domain::Membership {
+            team_id: fx.team,
+            role: basile_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/archives?q=")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(contains);
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/cases")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(!contains);
+
+    let access = basile_domain::Access {
+        platform_admin: false,
+        memberships: vec![],
+    };
+    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/archives")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    if response.status() == axum::http::StatusCode::FORBIDDEN {
+        return;
+    }
+
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(!contains);
+}
+
+#[tokio::test]
+async fn retention_archives_only_cases_closed_long_ago() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let old = case_of(&fx, open(&fx).await).await;
+    let recent = case_of(&fx, open(&fx).await).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    for case in [old, recent] {
+        basile_store::cases::set_status(&mut conn, case, CaseStatus::Cold, None, Some(fx.user))
+            .await
+            .expect("close");
+    }
+    sqlx::query("UPDATE \"case\" SET closed_at = now() - interval '40 days' WHERE id = $1")
+        .bind(old)
+        .execute(&mut *conn)
+        .await
+        .expect("age the case");
+    // A cutoff in the past leaves the cases other tests close right now alone.
+    let archived = basile_store::cases::archive_stale(
+        &mut conn,
+        chrono::Utc::now() - chrono::Duration::days(30),
+    )
+    .await
+    .expect("archive");
+    assert!(archived.contains(&old));
+    assert!(!archived.contains(&recent));
+    let row = basile_store::cases::get(&mut conn, old)
+        .await
+        .expect("get")
+        .expect("case");
+    assert_eq!(&*row.status, "archived");
+    assert!(row.closed_by.is_some(), "the closing record is kept");
+}
+
+async fn archived_case_with_lead(fx: &Fx, title: &str) -> Uuid {
+    let case = case_of(fx, open(fx).await).await;
+    lead_with(fx, case, title, LeadStatus::Open).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    for status in [CaseStatus::Cold, CaseStatus::Archived] {
+        cases::set_status(&mut conn, case, status, None, Some(fx.user))
+            .await
+            .expect("status");
+    }
+    case
+}
+
+#[tokio::test]
+async fn memory_search_returns_archived_cases_of_the_team_only() {
+    let marker = format!("zz{}", Uuid::new_v4().simple());
+    let q = marker.clone();
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![call("m1", "memory_search", json!({ "query": q }))]),
+            say("done"),
+        ]
+    })
+    .await;
+    let other = self::fx("unused", |_| vec![say("x")]).await;
+    let mine = archived_case_with_lead(&fx, &format!("disk full {marker}")).await;
+    let theirs = archived_case_with_lead(&other, &format!("disk full {marker}")).await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains(&mine.to_string()), "{text}");
+    assert!(text.contains("archived_note"), "{text}");
+    assert!(!text.contains(&theirs.to_string()), "{text}");
+}

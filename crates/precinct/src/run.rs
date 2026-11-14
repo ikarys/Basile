@@ -47,6 +47,9 @@ const ERROR_MAX_CHARS: usize = 1_000;
 const SEARCH_LINE_CHARS: usize = 300;
 /// Longest `evidence_search` query.
 const SEARCH_QUERY_MAX_CHARS: usize = 128;
+/// Archived cases a `memory_search` returns at most.
+const ARCHIVE_HITS: i64 = 5;
+const ARCHIVE_NOTE: &str = "Past cases of your team, closed and not checked against this incident; verify before relying on them.";
 const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
 const CUT_NOTICE: &str = "Your answer was cut by the output limit. Write the complete final answer again, shorter, without long reasoning.";
@@ -99,6 +102,8 @@ struct Ctx<'a> {
     p: &'a Precinct,
     run_id: Uuid,
     case_id: Uuid,
+    /// The case's team; `None` for a discovery case, which has no archives.
+    team_id: Option<Uuid>,
     actor: String,
     /// The system prompt of the case kind followed by the catalog of the run's source tools.
     system: String,
@@ -175,6 +180,7 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let tools = prompt::tools_json(&prompt::native_tools(&toolset));
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
+        team_id: case.team_id.as_ref().map(|t| t.0),
         p,
         run_id,
         case_id,
@@ -1061,8 +1067,19 @@ impl Ctx<'_> {
             .map(|n| json!({ "source": n.source, "body": n.body }))
             .collect::<Vec<_>>();
 
+        let archived = self.archived_hits(conn, &query).await?;
+        let with_archives = |mut result: Value| {
+            if !archived.is_empty() {
+                result["archived_cases"] = Value::from(archived.clone());
+                result["archived_note"] = Value::from(ARCHIVE_NOTE);
+            }
+            result
+        };
+
         if !aliases.is_empty() || !notes.is_empty() {
-            return Ok(json!({ "aliases": aliases_json, "notes": notes_json }));
+            return Ok(with_archives(
+                json!({ "aliases": aliases_json, "notes": notes_json }),
+            ));
         }
 
         // The fuzzy fallback runs only when the exact search found nothing, so a hit is never diluted.
@@ -1090,11 +1107,38 @@ impl Ctx<'_> {
             .map(|(entity, kind, score)| format!("{entity} ({kind}) [similar name, {score:.2}]"))
             .collect::<Vec<_>>();
 
-        Ok(json!({
+        Ok(with_archives(json!({
             "aliases": aliases_json,
             "notes": notes_json,
             "similar": lines,
-        }))
+        })))
+    }
+
+    /// Archived cases of the run's team matching `query`, the current case excluded.
+    async fn archived_hits(
+        &self,
+        conn: &mut PgConnection,
+        query: &str,
+    ) -> anyhow::Result<Vec<Value>> {
+        let Some(team) = self.team_id else {
+            return Ok(Vec::new());
+        };
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let hits = cases::search_archived(conn, &[team], query, None, None, ARCHIVE_HITS).await?;
+        Ok(hits
+            .into_iter()
+            .filter(|hit| hit.id != self.case_id)
+            .map(|hit| {
+                json!({
+                    "case_id": hit.id,
+                    "question": hit.question,
+                    "closed_at": hit.closed_at,
+                    "retained_lead": hit.retained_lead,
+                })
+            })
+            .collect())
     }
 
     async fn memory_forget(

@@ -889,7 +889,11 @@ export default function Conversation({
                 aria-describedby="question-count"
                 className="w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus:border-signal"
               />
-              {closed && <p className="mt-2 text-[13px] text-drift">{t.leads.closedNotice}</p>}
+              {closed && (
+                <p className="mt-2 text-[13px] text-drift">
+                  {detail.case.status === "archived" ? t.leads.archivedNotice : t.leads.closedNotice}
+                </p>
+              )}
               <div className="mt-2 flex items-center justify-between gap-3">
                 <span id="question-count" className={`text-[13px] ${length > MAX_CHARS ? "text-down" : "text-drift"}`}>
                   {t.ask.counter(formatNumber(length), formatNumber(MAX_CHARS))}
