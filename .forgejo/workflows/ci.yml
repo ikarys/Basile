@@ -31,9 +31,11 @@ jobs:
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      TEST_DATABASE_URL: postgres://dev:dev@postgres:5432/basile_test
+      TEST_DATABASE_URL: postgres://dev:dev@postgres:5432/basile_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
+      - name: Install jq
+        run: apt-get update -qq && apt-get install -y -qq jq >/dev/null
       - uses: https://github.com/dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
