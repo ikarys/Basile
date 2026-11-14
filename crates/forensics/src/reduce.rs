@@ -281,6 +281,7 @@ fn rows(raw: &str) -> Rows {
             largest(&v, 0, &mut best);
             match best {
                 Some(a) => a.to_vec(),
+                None if only_empty_arrays(&v) => Vec::new(),
                 // A one-line NDJSON result parses as a single object, not as lines.
                 None if v.is_object() => vec![v],
                 None => Vec::new(),
@@ -296,6 +297,38 @@ fn rows(raw: &str) -> Rows {
         Some(Kind::Series) => Rows::Series(series_data(&items)),
         Some(Kind::Records) => Rows::Records,
     }
+}
+
+/// True when the value holds at least one array and every array in it is empty: an answer
+/// envelope around no rows.
+fn only_empty_arrays(v: &Value) -> bool {
+    let mut has_empty = false;
+    let mut has_non_empty = false;
+    fn walk(v: &Value, depth: usize, has_empty: &mut bool, has_non_empty: &mut bool) {
+        if depth > 8 {
+            return;
+        }
+        match v {
+            Value::Array(items) => {
+                if items.is_empty() {
+                    *has_empty = true;
+                } else {
+                    *has_non_empty = true;
+                }
+                for item in items {
+                    walk(item, depth + 1, has_empty, has_non_empty);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values() {
+                    walk(item, depth + 1, has_empty, has_non_empty);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, 0, &mut has_empty, &mut has_non_empty);
+    has_empty && !has_non_empty
 }
 
 fn text_entries(raw: &str) -> Vec<Entry> {
@@ -579,8 +612,9 @@ fn series_lines(
     // when too few points to compare); a z-score per series would need more points than we get.
     let score = |r: &SeriesRow| if r.comparable { r.rel_key } else { r.step_key };
     rows.sort_by(|a, b| {
-        score(b)
-            .total_cmp(&score(a))
+        failing(b)
+            .cmp(&failing(a))
+            .then_with(|| score(b).total_cmp(&score(a)))
             .then_with(|| a.labels.cmp(&b.labels))
     });
 
@@ -675,15 +709,55 @@ fn relative_key(mean_w: f64, mean_b: f64) -> f64 {
     finite((mean_w - mean_b) / mean_b.abs()).abs()
 }
 
+fn metric_name(labels: &str) -> Option<&str> {
+    labels
+        .split(',')
+        .filter_map(|pair| pair.strip_prefix("__name__="))
+        .next()
+}
+
+fn is_epoch(labels: &str) -> bool {
+    metric_name(labels).is_some_and(|name| {
+        name.ends_with("_timestamp_seconds")
+            || name.ends_with("_time_seconds")
+            || name.ends_with("_timestamp")
+    })
+}
+
+fn failing(r: &SeriesRow) -> bool {
+    let name = match metric_name(&r.labels) {
+        Some(name) => name.to_lowercase(),
+        None => return false,
+    };
+    let last = r.window.last;
+    let baseline_last = r.baseline.as_ref().map(|b| b.last);
+    if name.contains("exit_code") && last != 0.0 {
+        return true;
+    }
+    if (name.ends_with("_success") || name.ends_with("_up"))
+        && last == 0.0
+        && baseline_last.is_none_or(|b| b != 0.0)
+    {
+        return true;
+    }
+    if (name.contains("fail") || name.contains("error")) && baseline_last.is_some_and(|b| last > b)
+    {
+        return true;
+    }
+    false
+}
+
 fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
     let w = &r.window;
+    let epoch = is_epoch(&r.labels);
+    let val = |f: f64| if epoch { iso(&num(f)) } else { num(f) };
     let window_part = format!(
         "window n={} min={} max={} mean={} last={}",
         w.n,
-        num(w.min),
-        num(w.max),
-        num(w.mean),
-        num(w.last)
+        val(w.min),
+        val(w.max),
+        val(w.mean),
+        val(w.last)
     );
     let baseline_part = r
         .baseline
@@ -692,16 +766,16 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
             format!(
                 "; baseline n={} min={} max={} mean={} last={}",
                 b.n,
-                num(b.min),
-                num(b.max),
-                num(b.mean),
-                num(b.last)
+                val(b.min),
+                val(b.max),
+                val(b.mean),
+                val(b.last)
             )
         })
         .unwrap_or_default();
 
     let compare_part = match &r.baseline {
-        Some(b) if r.comparable && b.mean == 0.0 => format!("; mean from 0 to {}", num(w.mean)),
+        Some(b) if r.comparable && b.mean == 0.0 => format!("; mean from 0 to {}", val(w.mean)),
         Some(b) if r.comparable => format!("; mean {:+.1}%", relative_percent(w.mean, b.mean)),
         _ => "; too few points to compare".to_string(),
     };
@@ -716,15 +790,15 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
         };
         extra_part.push_str(&format!(
             "; level shift {}->{} at {} {t_part}",
-            num(s.before),
-            num(s.after),
+            val(s.before),
+            val(s.after),
             iso(ts)
         ));
     }
     if let Some((count, value, ts)) = &r.outliers {
         extra_part.push_str(&format!(
             "; {count} outlier(s) (robust z>3.5), most extreme {} at {}",
-            num(*value),
+            val(*value),
             iso(ts)
         ));
     }
@@ -732,8 +806,8 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
     format!(
         "{{{}}} {window_part}{baseline_part}{compare_part}{extra_part}; largest step {}->{} at {} {cite}",
         r.labels,
-        num(w.step_from),
-        num(w.step_to),
+        val(w.step_from),
+        val(w.step_to),
         iso(&w.step_at)
     )
 }
@@ -783,6 +857,91 @@ mod tests {
         assert!(out.contains("level shift 10->50"), "{out}");
     }
     use serde_json::json;
+
+    #[test]
+    fn empty_matrix_is_no_data() {
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: r#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("no data"), "{out}");
+        assert!(!out.contains("resultType"), "{out}");
+        assert!(!only_empty_arrays(&json!({"status":"ok"})));
+        assert!(!only_empty_arrays(&json!({"a":[], "b":[1]})));
+    }
+
+    #[test]
+    fn epoch_series_print_as_rfc3339() {
+        let raw = json!({
+            "data": {
+                "result": [
+                    {
+                        "metric": {"__name__": "backup_last_success_timestamp_seconds"},
+                        "values": [[1794440000, "1794449400"], [1794440060, "1794449400"]]
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &raw,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("last=2026-"), "{out}");
+        assert!(!out.contains("last=1794449400"), "{out}");
+    }
+
+    #[test]
+    fn failing_series_rank_first() {
+        let exit_values: Vec<serde_json::Value> =
+            (0..40).map(|i| json!([1_731_376_800 + i, "143"])).collect();
+        let cpu_values: Vec<serde_json::Value> =
+            (0..40).map(|i| json!([1_731_376_800 + i, "20"])).collect();
+        let window_raw = json!({
+            "data": {
+                "result": [
+                    {"metric": {"__name__": "job_exit_code"}, "values": exit_values},
+                    {"metric": {"__name__": "cpu_usage"}, "values": cpu_values}
+                ]
+            }
+        })
+        .to_string();
+        let exit_base_values: Vec<serde_json::Value> =
+            (0..40).map(|i| json!([1_731_376_800 + i, "0"])).collect();
+        let cpu_base_values: Vec<serde_json::Value> =
+            (0..40).map(|i| json!([1_731_376_800 + i, "10"])).collect();
+        let baseline_raw = json!({
+            "data": {
+                "result": [
+                    {"metric": {"__name__": "job_exit_code"}, "values": exit_base_values},
+                    {"metric": {"__name__": "cpu_usage"}, "values": cpu_base_values}
+                ]
+            }
+        })
+        .to_string();
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window_raw,
+            baseline: Some((2, &baseline_raw)),
+        };
+        let out = brief("plan", &[f], &limits());
+        let exit_pos = out.find("job_exit_code").expect("exit series in brief");
+        let cpu_pos = out.find("cpu_usage").expect("cpu series in brief");
+        assert!(exit_pos < cpu_pos, "{out}");
+    }
 
     fn limits() -> Limits<'static> {
         Limits {
