@@ -13,6 +13,7 @@ mod map_api;
 pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod oidc;
+mod proposals_api;
 mod settings_api;
 pub mod tool_toggles;
 pub mod tools;
@@ -92,6 +93,7 @@ pub fn app(state: AppState) -> Router {
         .merge(map_api::routes())
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
+        .merge(proposals_api::routes())
         .merge(detective::api::routes());
 
     if let Some(dir) = web_dir {

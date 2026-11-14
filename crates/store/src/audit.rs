@@ -48,6 +48,7 @@ pub enum AuditAction {
     McpServerCreated,
     McpServerUpdated,
     McpServerDeleted,
+    ProposalDecided,
 }
 
 impl AuditAction {
@@ -84,6 +85,7 @@ impl AuditAction {
             Self::McpServerCreated => "mcp_server.created",
             Self::McpServerUpdated => "mcp_server.updated",
             Self::McpServerDeleted => "mcp_server.deleted",
+            Self::ProposalDecided => "proposal.decided",
         }
     }
 }
@@ -213,5 +215,6 @@ mod tests {
         assert_eq!(AuditAction::McpServerCreated.as_str(), "mcp_server.created");
         assert_eq!(AuditAction::McpServerUpdated.as_str(), "mcp_server.updated");
         assert_eq!(AuditAction::McpServerDeleted.as_str(), "mcp_server.deleted");
+        assert_eq!(AuditAction::ProposalDecided.as_str(), "proposal.decided");
     }
 }

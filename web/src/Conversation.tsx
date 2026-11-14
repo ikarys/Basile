@@ -826,7 +826,7 @@ export default function Conversation({
     <SideRail tabs={tabs} open={tab} onOpenChange={setTab}>
       <div className="flex h-full min-h-0 flex-col">
         {detail !== null && !discovery && (
-          <CaseBar detail={detail} csrf={me.csrf_token} onChanged={refresh} />
+          <CaseBar detail={detail} csrf={me.csrf_token} onChanged={refresh} onOpen={onOpen} />
         )}
         <div ref={thread} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto max-w-3xl space-y-6">

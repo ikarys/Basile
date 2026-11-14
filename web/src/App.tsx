@@ -19,6 +19,7 @@ import McpServers from "./McpServers";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
 import Archives from "./Archives";
+import Proposals from "./Proposals";
 import History from "./History";
 import About from "./About";
 
@@ -363,7 +364,10 @@ function Shell({
             ]
           : []),
         ...(admin || teamAdmin
-          ? [{ label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> }]
+          ? [
+              { label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> },
+              { label: t.nav.proposals, href: "/proposals", icon: <ListIcon /> },
+            ]
           : []),
         ...(admin
           ? [
@@ -430,6 +434,8 @@ function Shell({
       <History onOpen={onNavigate} />
     ) : path === "/archives" ? (
       <Archives onOpen={onNavigate} />
+    ) : path === "/proposals" ? (
+      <Proposals csrf={me.csrf_token} onOpen={onNavigate} />
     ) : path === "/audit" ? (
       admin ? (
         <Audit me={me} />

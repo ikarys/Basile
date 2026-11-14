@@ -13,26 +13,6 @@ pub const MAX_LINKS: usize = 50;
 const MAX_TITLE: usize = 200;
 const MAX_REASON: usize = 500;
 
-macro_rules! string_enum {
-    ($(#[$m:meta])* $name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
-        $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
-
-        impl $name {
-            /// Stable string form used in storage and JSON.
-            pub const fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $s),+ }
-            }
-
-            /// Parse from the stable string form.
-            pub fn parse(s: &str) -> Option<Self> {
-                match s { $($s => Some(Self::$variant),)+ _ => None }
-            }
-        }
-    };
-}
-
 string_enum!(LeadStatus { Open => "open", Supported => "supported", Refuted => "refuted", Dismissed => "dismissed" });
 string_enum!(Origin { Agent => "agent", Human => "human" });
 string_enum!(Stance { For => "for", Against => "against" });

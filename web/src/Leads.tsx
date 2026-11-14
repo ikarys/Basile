@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   addLead,
   dismissLead,
+  fetchProposals,
   rejectEvidence,
   restoreEvidence,
   setCaseStatus,
@@ -424,15 +425,27 @@ export function CaseBar({
   detail,
   csrf,
   onChanged,
+  onOpen,
 }: {
   detail: CaseDetail;
   csrf: string;
   onChanged: () => Promise<unknown>;
+  onOpen: (path: string) => void;
 }) {
   const { t } = useI18n();
   const l = t.leads;
   const { busy, error, run } = useAction(onChanged);
   const [closing, setClosing] = useState(false);
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    // The badge is a hint; a failed fetch just leaves it hidden.
+    fetchProposals({ status: "pending", caseId: detail.case.id }, controller.signal).then(
+      (proposals) => setPending(proposals.length),
+      () => setPending(0),
+    );
+    return () => controller.abort();
+  }, [detail.case.id]);
   const isOpen = detail.case.status === "open";
   const archived = detail.case.status === "archived";
   const retained = detail.leads.find((lead) => lead.id === detail.case.retained_lead_id);
@@ -440,6 +453,18 @@ export function CaseBar({
     <div className="flex flex-wrap items-center gap-2 border-b border-rule px-6 py-2 text-[13px]">
       <CaseStatusBadge status={detail.case.status} />
       {retained && <span className="min-w-0 break-words text-drift">{l.retained(retained.title)}</span>}
+      {pending > 0 && (
+        <a
+          href="/proposals"
+          onClick={(event) => {
+            event.preventDefault();
+            onOpen("/proposals");
+          }}
+          className="rounded-full border border-signal/60 px-2 py-0.5 text-xs text-signal hover:bg-deck-2"
+        >
+          {t.proposals.pendingBadge(pending)}
+        </a>
+      )}
       {detail.rights.close && !archived && (
         <button
           type="button"
