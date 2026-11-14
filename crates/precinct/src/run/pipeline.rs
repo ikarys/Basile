@@ -176,6 +176,22 @@ struct Round {
     scope: Option<(String, String)>,
 }
 
+impl Round {
+    /// Keeps the first block for an answer already fetched from the same source; empty answers
+    /// are all kept since each one says which query found nothing.
+    fn push(&mut self, hit: Hit) {
+        if has_data(&hit.raw)
+            && self
+                .fetched
+                .iter()
+                .any(|h| h.source == hit.source && h.raw == hit.raw)
+        {
+            return;
+        }
+        self.fetched.push(hit);
+    }
+}
+
 struct Hit {
     source: String,
     subject: String,
@@ -664,7 +680,7 @@ impl Ctx<'_> {
         } else {
             None
         };
-        round.fetched.push(Hit {
+        round.push(Hit {
             source: source.to_string(),
             subject: subject.to_string(),
             signal: req.signal,
@@ -741,7 +757,7 @@ impl Ctx<'_> {
             }
             _ => None,
         };
-        round.fetched.push(Hit {
+        round.push(Hit {
             source: call.source.clone(),
             subject: call.subject.clone(),
             signal: call.signal,
@@ -852,7 +868,7 @@ impl Ctx<'_> {
         let baseline = self
             .request(round, source, &limier::baseline(&req, window), level)
             .await?;
-        round.fetched.push(Hit {
+        round.push(Hit {
             source: source.to_string(),
             subject: entity.name.clone(),
             signal: Signal::Activity,
