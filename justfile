@@ -58,7 +58,7 @@ sim-seed *args:
   python3 dev/elasticsearch/seed.py {{args}}
 
 # seed a scenario into the local VictoriaMetrics/VictoriaLogs (after sim-up), e.g. `just sim-scenario seed kopia-timeout`;
-# `run <scenario>` investigates it on the sim server, `score <case> <scenario>` grades a case
+# `seed --dirt 0-3 --scale N` adds bad labels and unrelated data; `run <scenario>` investigates it on the sim server, `score <case> <scenario>` grades a case
 sim-scenario *args:
   python3 -I dev/sim/sim.py {{args}}
 

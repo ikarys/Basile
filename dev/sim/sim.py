@@ -20,6 +20,8 @@ STATE = HERE / ".state.json"
 SCENARIOS = HERE / "scenarios"
 RESULTS = HERE / "results.jsonl"
 UTC = timezone.utc
+# Set by `seed`: every series and line sent goes through the same deterministic damage.
+DIRT = {"level": 0, "rng": random.Random(1)}
 
 
 def die(msg: str) -> None:
@@ -109,6 +111,7 @@ def vm_delete(vm: str) -> None:
 
 
 def vm_import(vm: str, series: list) -> None:
+    series = dirty_series(series, DIRT["level"], DIRT["rng"])
     if not series:
         return
     body = "\n".join(json.dumps(item) for item in series)
@@ -118,6 +121,7 @@ def vm_import(vm: str, series: list) -> None:
 
 
 def vl_insert(vl: str, lines: list, headers=None) -> None:
+    lines = dirty_lines(lines, DIRT["level"], DIRT["rng"])
     if not lines:
         return
     body = "\n".join(json.dumps(item) for item in lines)
@@ -748,6 +752,277 @@ def seed_immich_logs(vl: str, day: date) -> None:
     vl_insert(vl, lines)
 
 
+
+def dirty_series(series: list, level: int, rng: random.Random) -> list:
+    if level <= 0:
+        return series
+    p = min(0.15 * level, 0.6)
+    drop_labels = ("job", "namespace", "pod", "instance", "service", "container")
+    renames = {
+        "namespace": ("kubernetes_namespace", "k8s_namespace", "ns", "exported_namespace"),
+        "pod": ("pod_name", "kubernetes_pod_name"),
+        "job": ("scrape_job", "exported_job"),
+        "service": ("svc", "app"),
+        "instance": ("host", "node"),
+    }
+    out = []
+    for item in series:
+        metric = dict(item.get("metric", {}))
+        values = list(item.get("values", []))
+        timestamps = list(item.get("timestamps", []))
+        if rng.random() < p:
+            present = [key for key in drop_labels if key in metric]
+            if present:
+                del metric[rng.choice(present)]
+        if rng.random() < p:
+            present = [key for key in renames if key in metric]
+            if present:
+                old = rng.choice(present)
+                metric[rng.choice(renames[old])] = metric.pop(old)
+        if rng.random() < p:
+            keys = [key for key in metric if key != "__name__"]
+            if keys:
+                key = rng.choice(keys)
+                value = str(metric[key])
+                op = rng.randint(0, 4)
+                if op == 0:
+                    metric[key] = value + "-prod"
+                elif op == 1:
+                    metric[key] = value + "-v2"
+                elif op == 2:
+                    metric[key] = value[:1].upper() + value[1:] if value else value
+                elif op == 3:
+                    metric[key] = value.split("-", 1)[0]
+                else:
+                    metric[key] = value.replace("-", "_")
+        if rng.random() < p and len(values) > 40:
+            original_len = len(values)
+            for _ in range(rng.randint(1, 3)):
+                run_len = max(1, int(original_len * rng.uniform(0.05, 0.15)))
+                if run_len < len(values):
+                    start = rng.randint(0, len(values) - run_len)
+                    del values[start:start + run_len]
+                    del timestamps[start:start + run_len]
+        out.append({"metric": metric, "values": values, "timestamps": timestamps})
+    return out
+
+
+def dirty_lines(lines: list, level: int, rng: random.Random) -> list:
+    if level <= 0:
+        return lines
+    p = min(0.15 * level, 0.6)
+    drop_fields = (
+        "kubernetes.namespace_name",
+        "kubernetes.pod_name",
+        "kubernetes.container_name",
+        "level",
+        "run_id",
+        "host",
+        "unit",
+    )
+    renames = {
+        "kubernetes.namespace_name": ("namespace", "k8s.ns", "kubernetes_namespace"),
+        "kubernetes.pod_name": ("pod", "k8s.pod"),
+        "level": ("severity", "lvl", "log.level"),
+    }
+    level_values = {
+        "error": ("ERROR", "err", "E", "3", "fatal"),
+        "warn": ("WARNING", "warning", "W", "4"),
+        "info": ("INFO", "I", "6", "notice"),
+    }
+    out = []
+    for line in lines:
+        new_line = dict(line)
+        if rng.random() < p:
+            present = [key for key in drop_fields if key in new_line]
+            if present:
+                del new_line[rng.choice(present)]
+        if rng.random() < p:
+            present = [key for key in renames if key in new_line]
+            if present:
+                old = rng.choice(present)
+                new_line[rng.choice(renames[old])] = new_line.pop(old)
+        if rng.random() < p:
+            for key in ("level", "severity", "lvl", "log.level"):
+                if key in new_line:
+                    value = str(new_line[key]).lower()
+                    if value in level_values:
+                        new_line[key] = rng.choice(level_values[value])
+                    break
+        if rng.random() < p and "_time" in new_line:
+            text = str(new_line["_time"])
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(text)
+                dt = dt + timedelta(seconds=rng.uniform(-5, 5))
+                new_line["_time"] = rfc3339_ms(dt)
+            except ValueError:
+                pass
+        out.append(new_line)
+        if rng.random() < p:
+            out.append(dict(new_line))
+    return sorted(out, key=lambda item: str(item.get("_time", "")))
+
+
+def seed_noise(vm: str, vl: str, day: date, scale: int, rng: random.Random) -> None:
+    if scale <= 0:
+        return
+    d0 = datetime(day.year, day.month, day.day, tzinfo=UTC)
+    now = datetime.now(UTC)
+    if now < d0:
+        return
+    teams = ["payments", "search", "checkout", "identity", "catalog", "ml", "data", "platform", "growth", "ads"]
+    adjectives = ["blue", "fast", "core", "legacy", "edge", "shadow", "new", "old"]
+    nouns = [
+        "api", "gateway", "worker", "indexer", "cache", "router", "scheduler", "ingest",
+        "billing", "auth", "photo", "media", "storage", "db", "queue", "sync", "backup", "proxy",
+    ]
+    suffixes = ["svc", "service", "daemon", "job", "consumer", "v2", "app"]
+    prefixes = ["app", "svc", "legacy", "go", "jvm", "http", "grpc", "process", "custom"]
+    whats = [
+        "requests_total", "errors_total", "latency_seconds", "queue_depth",
+        "bytes", "connections", "restarts_total", "up",
+    ]
+    services = []
+    for _ in range(scale * 50):
+        team = rng.choice(teams)
+        namespace = team + rng.choice(["", "-prod", "-staging", "-eu", "-us"])
+        if rng.random() < 0.5:
+            name = f"{rng.choice(adjectives)}-{rng.choice(nouns)}"
+        else:
+            name = f"{rng.choice(nouns)}-{rng.choice(suffixes)}"
+        pod = name + "-" + "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(5))
+        endpoints = [f"/api/{noun}" for noun in rng.sample(nouns, rng.randint(1, 5))]
+        spike_start = 0 if rng.random() < 0.05 else None
+        services.append({
+            "name": name,
+            "namespace": namespace,
+            "pod": pod,
+            "has_job": rng.random() >= 0.2,
+            "endpoints": endpoints,
+            "spike_start": spike_start,
+        })
+    timestamps = []
+    current = d0
+    step = timedelta(seconds=300)
+    while current <= now:
+        timestamps.append(epoch_ms(current))
+        current += step
+    if not timestamps:
+        return
+    for service in services:
+        if service["spike_start"] is not None:
+            service["spike_start"] = rng.randint(0, len(timestamps) - 4) if len(timestamps) >= 4 else 0
+    pool = [f"{rng.choice(prefixes)}_{rng.choice(nouns)}_{rng.choice(whats)}" for _ in range(scale * 20)]
+    if not any(name.endswith("errors_total") for name in pool):
+        pool[0] = f"{rng.choice(prefixes)}_{rng.choice(nouns)}_errors_total"
+    metric_batch = []
+    for service in services:
+        metric_names = rng.sample(pool, rng.randint(1, 4))
+        if service["spike_start"] is not None and not any(name.endswith("errors_total") for name in metric_names):
+            metric_names[0] = rng.choice([name for name in pool if name.endswith("errors_total")])
+        for metric_name in metric_names:
+            for endpoint in service["endpoints"]:
+                labels = {
+                    "__name__": metric_name,
+                    "namespace": service["namespace"],
+                    "pod": service["pod"],
+                    "endpoint": endpoint,
+                }
+                if service["has_job"]:
+                    labels["job"] = service["name"]
+                if metric_name.endswith("_total"):
+                    value = rng.randint(0, 1000)
+                    values = []
+                    for index, _ in enumerate(timestamps):
+                        if (
+                            service["spike_start"] is not None
+                            and metric_name.endswith("errors_total")
+                            and service["spike_start"] <= index < service["spike_start"] + 4
+                        ):
+                            value += rng.randint(1000, 10000)
+                        else:
+                            value += rng.randint(0, 100)
+                        values.append(value)
+                else:
+                    base = rng.uniform(0, 1000)
+                    value = base
+                    values = []
+                    for _ in timestamps:
+                        value += rng.uniform(-10, 10) + (base - value) * 0.05
+                        if value < 0:
+                            value = 0.0
+                        values.append(value)
+                metric_batch.append({"metric": labels, "values": values, "timestamps": timestamps})
+                if len(metric_batch) >= 500:
+                    vm_import(vm, metric_batch)
+                    metric_batch = []
+    if metric_batch:
+        vm_import(vm, metric_batch)
+    total_seconds = (now - d0).total_seconds()
+    service_names = [service["name"] for service in services]
+    template_weights = [0, 1, 3, 4, 7, 8, 0, 1, 3, 4, 7, 8, 2, 5, 6, 9, 10]
+    log_batch = []
+    for _ in range(scale * 4000):
+        offset = rng.uniform(0, total_seconds) if total_seconds > 0 else 0.0
+        dt = d0 + timedelta(seconds=offset)
+        if dt > now:
+            dt = now
+        service = rng.choice(services)
+        noun = rng.choice(nouns)
+        template = rng.choice(template_weights)
+        if template == 0:
+            msg = f"GET /api/{noun} 200 {rng.randint(1, 5000)}ms"
+            level = "info"
+        elif template == 1:
+            msg = f"POST /api/{noun} 201"
+            level = "info"
+        elif template == 2:
+            msg = "connection reset by peer"
+            level = "warn"
+        elif template == 3:
+            msg = f"retrying request attempt={rng.randint(1, 10)}"
+            level = "info"
+        elif template == 4:
+            msg = f"cache miss key={''.join(rng.choice('0123456789abcdef') for _ in range(16))}"
+            level = "info"
+        elif template == 5:
+            msg = f"timeout calling {rng.choice(service_names)}"
+            level = "warn"
+        elif template == 6:
+            msg = f"slow query took {rng.randint(100, 10000)}ms"
+            level = "warn"
+        elif template == 7:
+            msg = f"user {rng.randint(100000, 999999)} logged in"
+            level = "info"
+        elif template == 8:
+            msg = f"job {rng.choice(nouns)} finished in {rng.randint(1, 300)}s"
+            level = "info"
+        elif template == 9:
+            msg = f"WARN disk usage at {rng.randint(40, 85)}%"
+            level = "warn"
+        else:
+            msg = f"ERROR failed to process message id={''.join(rng.choice('0123456789abcdef') for _ in range(16))}"
+            level = "error"
+        line = {"_time": rfc3339_ms(dt), "_msg": msg, "level": level}
+        if rng.random() < 0.1:
+            line["host"] = f"vm-{rng.randint(1, max(1, scale * 5))}"
+            line["unit"] = f"{service['name']}.service"
+        else:
+            line["kubernetes.namespace_name"] = service["namespace"]
+            line["kubernetes.pod_name"] = service["pod"]
+            line["kubernetes.container_name"] = service["name"]
+            line["host"] = f"k8s-node-{rng.randint(1, max(1, scale * 5))}"
+            line["unit"] = "containerd"
+        log_batch.append(line)
+        if len(log_batch) >= 20000:
+            vl_insert(vl, log_batch)
+            log_batch = []
+    if log_batch:
+        vl_insert(vl, log_batch)
+
+
 SEEDERS = {
     "kopia-timeout": (seed_kopia_metrics, seed_kopia_logs),
     "immich-disk-full": (seed_immich_metrics, seed_immich_logs),
@@ -760,11 +1035,17 @@ def seed(name: str, args) -> None:
         die(f"no seeder for scenario {name}")
     seed_metrics, seed_logs = SEEDERS[name]
     day = datetime.now(UTC).date() - timedelta(days=2)
-    STATE.write_text(json.dumps({"day": day.isoformat()}, indent=2) + "\n", encoding="utf-8")
+    DIRT["level"] = args.dirt
+    DIRT["rng"] = random.Random(args.seed)
+    STATE.write_text(
+        json.dumps({"day": day.isoformat(), "dirt": args.dirt, "scale": args.scale, "seed": args.seed}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     vm_delete(args.vm)
     print("warning: VictoriaLogs cannot be wiped; re-seed duplicates logs unless: docker compose -f dev/compose.yaml rm -sf victorialogs")
     seed_metrics(args.vm, day)
     seed_logs(args.vl, day)
+    seed_noise(args.vm, args.vl, day, args.scale, DIRT["rng"])
 
 
 def run_scenario(name: str, args) -> None:
@@ -919,7 +1200,8 @@ def score_case(case_id: str, name: str, scenario: dict, db: str) -> None:
         f"seconds={used.get('seconds', 0)}"
     )
 
-    record = {**result, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
+    seeded = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
+    record = {**result, "dirt": seeded.get("dirt", 0), "scale": seeded.get("scale", 0), "case_id": case_id, "time": datetime.now(UTC).isoformat()}
     with RESULTS.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
 
@@ -932,6 +1214,9 @@ def main() -> None:
     p_seed.add_argument("scenario")
     p_seed.add_argument("--vm", default="http://127.0.0.1:18428")
     p_seed.add_argument("--vl", default="http://127.0.0.1:19428")
+    p_seed.add_argument("--dirt", type=int, choices=range(4), default=0, help="0 clean to 3 badly labelled")
+    p_seed.add_argument("--scale", type=int, default=0, help="unrelated services, 50 per unit")
+    p_seed.add_argument("--seed", type=int, default=1)
 
     p_run = sub.add_parser("run")
     p_run.add_argument("scenario")
