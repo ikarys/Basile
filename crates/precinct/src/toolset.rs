@@ -8,6 +8,7 @@ use basile_domain::memory::{
     ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, MapRelation, NOTE_MAX_CHARS,
     PROPOSE_MAX_ENTRIES, QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
 };
+use basile_domain::proposal::RULE_CHANGES;
 use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
 use basile_store::tool_policy::ToolRow;
 use basile_store::{map, relations, tool_policy};
@@ -317,6 +318,8 @@ pub enum ToolKit {
     Ask,
     /// A discovery run: search, evidence search, relate, forget, propose and propose_label.
     Discovery,
+    /// An alert analysis: the investigation tools plus propose_rule.
+    Alert,
 }
 
 fn memory_spec(name: &str, description: &str, input_schema: serde_json::Value) -> ToolSpec {
@@ -499,13 +502,30 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     );
     let mut tools = vec![search, evidence, relate, forget];
     match kit {
-        ToolKit::Ask => {
+        ToolKit::Ask | ToolKit::Alert => {
             tools.extend(lead_tools());
             tools.push(memory_spec(
                 "memory_remember",
                 "Store a selector that worked. Cite the evidence of the successful call that used it.",
                 entry,
             ));
+            if kit == ToolKit::Alert {
+                tools.push(memory_spec(
+                    "propose_rule",
+                    "Suggest a change to the alerting rule behind an alert that fires too often, too late or without cause; cite the evidence that names the rule, such as the recurrence counts; a human decides.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "alertname": { "type": "string", "maxLength": 200 },
+                            "change": { "type": "string", "enum": RULE_CHANGES },
+                            "suggestion": { "type": "string", "maxLength": 500 },
+                            "reason": { "type": "string", "maxLength": 500 },
+                            "evidence_id": { "type": "integer" }
+                        },
+                        "required": ["alertname", "change", "suggestion", "reason", "evidence_id"]
+                    }),
+                ));
+            }
         }
         ToolKit::Discovery => tools.extend([
             memory_spec(

@@ -484,3 +484,68 @@ async fn secrets_in_alerts_are_redacted_before_storage() {
     let question = alert_case_question(&state, team, &group).await;
     assert!(!question.contains("hunter2hunter2"), "{question}");
 }
+
+#[tokio::test]
+async fn recurrence_of_the_rules_reaches_the_question_as_evidence() {
+    let state = state_with_llm().await;
+    let team = new_team(&state).await;
+    let token = admin_token(&state, team).await;
+    let fingerprint = || Uuid::new_v4().simple().to_string()[..16].to_string();
+    let rfc3339 =
+        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    let started = chrono::Utc::now() - chrono::Duration::days(2);
+    let mut flapped: Value = serde_json::from_str(&notification(
+        &format!("g-{}", Uuid::new_v4().simple()),
+        &rfc3339(started),
+        &fingerprint(),
+        "resolved",
+    ))
+    .expect("json");
+    flapped["alerts"][0]["endsAt"] = json!(rfc3339(started + chrono::Duration::minutes(2)));
+    let resp = request(
+        state.clone(),
+        alerts_post(Some(&token), &flapped.to_string()),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let group = format!("g-{}", Uuid::new_v4().simple());
+    let body = notification(
+        &group,
+        &rfc3339(chrono::Utc::now()),
+        &fingerprint(),
+        "firing",
+    );
+    let resp = request(state.clone(), alerts_post(Some(&token), &body)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (evidence_id, raw): (i64, String) = sqlx::query_as(
+        r#"SELECT e.id, e.raw FROM evidence e JOIN "case" c ON c.id = e.case_id
+           WHERE c.team_id = $1 AND c.alert_group = $2 AND e.tool = 'alert_history'"#,
+    )
+    .bind(team)
+    .bind(&group)
+    .fetch_one(&state.pool)
+    .await
+    .expect("recurrence evidence");
+    assert!(
+        raw.contains("DiskAlmostFull: 2 firings on 2 distinct days, 1 resolved within 5 minutes"),
+        "{raw}"
+    );
+
+    let question: String = sqlx::query_scalar(
+        r#"SELECT s.payload->>'text' FROM run_step s JOIN run r ON r.id = s.run_id
+           JOIN "case" c ON c.id = r.case_id
+           WHERE c.team_id = $1 AND c.alert_group = $2 AND s.seq = 0"#,
+    )
+    .bind(team)
+    .bind(&group)
+    .fetch_one(&state.pool)
+    .await
+    .expect("question step");
+    assert!(
+        question.contains(&format!("[E-{evidence_id}] Recurrence")),
+        "{question}"
+    );
+}

@@ -523,7 +523,7 @@ export const fr: Messages = {
   proposals: {
     title: "Propositions",
     description: "Modifications suggérées par les agents. Un administrateur d'équipe décide pour son équipe ; les propositions de plateforme nécessitent un administrateur de plateforme.",
-    applyNote: "L'approbation enregistre seulement la décision ; appliquez la modification vous-même à la source.",
+    applyNote: "L'approbation enregistre seulement la décision ; appliquez la modification vous-même, dans la source ou les règles d'alerte.",
     loadError: "Impossible de charger les propositions :",
     decideError: "Impossible d'enregistrer la décision :",
     empty: "Aucune proposition.",
@@ -542,6 +542,15 @@ export const fr: Messages = {
     decidedBy: "Décidé par",
     approve: "Approuver",
     reject: "Rejeter",
+    rule: "Règle d'alerte",
+    changes: {
+      threshold: "seuil",
+      duration: "durée",
+      grouping: "regroupement",
+      labels: "labels",
+      remove: "suppression",
+      other: "autre changement",
+    },
     rejectConfirm: "Le rejet est définitif. Rejeter cette proposition ?",
     pendingBadge: (count: number) =>
       plural("fr", count, { one: "{n} proposition en attente", other: "{n} propositions en attente" }),
