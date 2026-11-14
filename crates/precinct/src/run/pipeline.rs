@@ -73,6 +73,18 @@ fn scoped(subject: &str, scope: &Option<(String, String)>) -> String {
     }
 }
 
+/// Signals whose metric queries start from the entity's name go first: the others guess
+/// conventional names (kube_*, container_*) and must not use up the request cap before them.
+fn metrics_order(signals: &[Signal]) -> Vec<Signal> {
+    let mut ordered = signals.to_vec();
+    ordered.sort_by_key(|s| match s {
+        Signal::Activity => 0,
+        Signal::Errors => 1,
+        _ => 2,
+    });
+    ordered
+}
+
 /// Read tools of sources that have no adapter, in toolset order.
 fn generic(toolset: &[ToolSpec]) -> Vec<&ToolSpec> {
     let adapted_sources: Vec<String> = adapted(toolset)
@@ -499,7 +511,7 @@ impl Ctx<'_> {
                                 .find(|a| a.entity == entity.name && a.source == source)
                                 .map(|a| a.selector.as_str());
                             let subject = scoped(&entity.name, &round.scope);
-                            for signal in &plan.signals {
+                            for signal in &metrics_order(&plan.signals) {
                                 let widening = if signal == &Signal::Activity && alias.is_none() {
                                     5
                                 } else {
@@ -1175,6 +1187,24 @@ mod tests {
         assert_eq!(
             allowed_sources(&toolset),
             vec!["b".to_string(), "a".to_string()]
+        );
+    }
+
+    #[test]
+    fn metrics_order_puts_name_based_signals_first() {
+        assert_eq!(
+            metrics_order(&[
+                Signal::Jobs,
+                Signal::Errors,
+                Signal::Saturation,
+                Signal::Activity
+            ]),
+            vec![
+                Signal::Activity,
+                Signal::Errors,
+                Signal::Jobs,
+                Signal::Saturation
+            ]
         );
     }
 
