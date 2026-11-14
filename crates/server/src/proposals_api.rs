@@ -6,9 +6,9 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, put};
 use basile_domain::policy::{self, Action, Scope};
-use basile_domain::proposal::ProposalStatus;
+use basile_domain::proposal::{AliasAction, AliasReview, ProposalKind, ProposalStatus};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use basile_store::{proposals, teams};
+use basile_store::{map, proposals, teams};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -77,8 +77,8 @@ async fn list(
     Ok(Json(rows))
 }
 
-/// Approve or reject a pending proposal. Approval only records the decision: the change
-/// itself is applied by a human outside Basile.
+/// Approve or reject a pending proposal. Approving a Superintendent proposal applies the alias
+/// change in the same transaction; other kinds are applied by a human outside Basile.
 async fn decide(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -107,6 +107,33 @@ async fn decide(
     let decided = proposals::decide(&mut tx, id, status, &user.principal.subject).await?;
     if !decided {
         return Err(ApiError::Conflict("already_decided"));
+    }
+
+    if status == ProposalStatus::Approved
+        && ProposalKind::parse(&proposal.kind) == Some(ProposalKind::Superintendent)
+    {
+        let review: AliasReview = serde_json::from_value(proposal.payload.clone())
+            .map_err(|e| ApiError::Internal(e.into()))?;
+        let alias_status = match review.action {
+            AliasAction::Confirm => "confirmed",
+            AliasAction::Reject => "rejected",
+        };
+        // Dropping the transaction keeps the proposal pending when the alias is gone.
+        if !map::set_status(&mut tx, review.alias_id, alias_status).await? {
+            return Err(ApiError::NotFound);
+        }
+        audit::record(
+            &mut tx,
+            NewAuditEvent {
+                actor: &user.principal.subject,
+                actor_name: &user.principal.name,
+                action: AuditAction::MapAliasUpdated,
+                target: &review.alias_id.to_string(),
+                outcome: Outcome::Ok,
+                details: json!({ "alias_id": review.alias_id, "action": review.action.as_str() }),
+            },
+        )
+        .await?;
     }
 
     audit::record(

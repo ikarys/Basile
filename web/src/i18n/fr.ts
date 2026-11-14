@@ -523,7 +523,7 @@ export const fr: Messages = {
   proposals: {
     title: "Propositions",
     description: "Modifications suggérées par les agents. Un administrateur d'équipe décide pour son équipe ; les propositions de plateforme nécessitent un administrateur de plateforme.",
-    applyNote: "L'approbation enregistre seulement la décision ; appliquez la modification vous-même, dans la source ou les règles d'alerte.",
+    applyNote: "Basile applique lui-même une revue d'alias approuvée ; pour les autres propositions, l'approbation enregistre seulement la décision, appliquez la modification vous-même dans la source ou les règles d'alerte.",
     loadError: "Impossible de charger les propositions :",
     decideError: "Impossible d'enregistrer la décision :",
     empty: "Aucune proposition.",
@@ -543,6 +543,9 @@ export const fr: Messages = {
     approve: "Approuver",
     reject: "Rejeter",
     rule: "Règle d'alerte",
+    aliasActions: { confirm: "Confirmer l'alias", reject: "Rejeter l'alias" },
+    aliasFigures: (hits: number, misses: number) =>
+      `Utilisé ${hits} fois ; ${misses} échecs d'affilée.`,
     changes: {
       threshold: "seuil",
       duration: "durée",
