@@ -1,0 +1,66 @@
+# Runs on the Forgejo runner of the NAS; GitHub ignores .forgejo/, so the mirror spends no credits.
+# The job runs in a container, so the Postgres service is reached by its name, not 127.0.0.1.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  secrets:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar -xz -C /usr/local/bin gitleaks
+      - run: gitleaks git --no-banner --redact .
+
+  check:
+    runs-on: docker
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: basile_test
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://dev:dev@postgres:5432/basile_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: https://github.com/Swatinem/rust-cache@v2
+      - uses: https://github.com/taiki-e/install-action@v2
+        with:
+          tool: just,cargo-deny
+      - run: cargo install --locked --git https://github.com/ikarys/rango-orm --tag v0.1.1 rango-orm-cli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cd web && npm ci
+      - run: cargo fmt --all --check
+      - run: cargo deny check licenses bans sources
+      - run: just lint
+      - run: just test
+
+  web:
+    runs-on: docker
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run build
