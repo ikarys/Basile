@@ -19,14 +19,18 @@ db-check:
 migrate: db-check
   rango migrate -d {{db_url}} -m crates/store/migrations
 
-# run the server and the web UI with hot reload; open http://127.0.0.1:5180
+# run the server and the web UI with hot reload; open http://127.0.0.1:5180 (or $PORT)
 # without OIDC_* set, "Sign in" logs in a fixed dev admin (dev-auth feature, never in release)
 dev: migrate web-install
   #!/usr/bin/env bash
   set -euo pipefail
   export DATABASE_URL="{{db_url}}"
-  export BIND_ADDR="${BIND_ADDR:-127.0.0.1:8080}"
-  export PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:5180}"
+  # The UI port is $PORT (fennec's servers panel hands a free one), else 5180; the API
+  # takes the next port so two checkouts never fight over 5180/8080.
+  export UI_PORT="${PORT:-5180}"
+  if [ -n "${PORT:-}" ]; then api_port=$(( PORT + 1 )); else api_port=8080; fi
+  export BIND_ADDR="${BIND_ADDR:-127.0.0.1:$api_port}"
+  export PUBLIC_URL="${PUBLIC_URL:-http://127.0.0.1:$UI_PORT}"
   export TOOLS_FILE="${TOOLS_FILE:-config/tools.example.yaml}"
   # No colon: an empty MCP_FILE in .env means "database servers only".
   export MCP_FILE="${MCP_FILE-config/mcp.example.yaml}"
