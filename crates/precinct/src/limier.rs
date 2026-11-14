@@ -31,7 +31,7 @@ pub fn backend(tools: &[&str]) -> Option<Backend> {
 /// One source request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
-    pub tool: &'static str,
+    pub tool: String,
     pub arguments: Value,
     pub signal: Signal,
 }
@@ -97,7 +97,7 @@ pub fn metrics_requests(
     queries
         .into_iter()
         .map(|query| Request {
-            tool: "query_range",
+            tool: "query_range".to_string(),
             arguments: metric_arguments(&query, window),
             signal,
         })
@@ -132,7 +132,7 @@ pub fn logs_requests(
     let query = parts.join(" ");
     match signal {
         Signal::Activity => vec![Request {
-            tool: "hits",
+            tool: "hits".to_string(),
             arguments: json!({
                 "query": query,
                 "start": ts(window.start),
@@ -142,7 +142,7 @@ pub fn logs_requests(
             signal,
         }],
         _ => vec![Request {
-            tool: "query",
+            tool: "query".to_string(),
             arguments: json!({
                 "query": query,
                 "start": ts(window.start),
@@ -167,7 +167,7 @@ pub fn baseline(request: &Request, window: &Window) -> Request {
         None => request.arguments.clone(),
     };
     Request {
-        tool: request.tool,
+        tool: request.tool.clone(),
         arguments,
         signal: request.signal,
     }
@@ -176,7 +176,7 @@ pub fn baseline(request: &Request, window: &Window) -> Request {
 /// Widening, logs: list the stream field names over the window.
 pub fn field_names_request(window: &Window) -> Request {
     Request {
-        tool: "stream_field_names",
+        tool: "stream_field_names".to_string(),
         arguments: json!({
             "query": "*",
             "start": ts(window.start),
@@ -212,7 +212,7 @@ pub fn pick_fields(raw: &str) -> Vec<String> {
 /// Widening, logs: list the values of one stream field over the window.
 pub fn field_values_request(field: &str, window: &Window) -> Request {
     Request {
-        tool: "stream_field_values",
+        tool: "stream_field_values".to_string(),
         arguments: json!({
             "query": "*",
             "field": field,
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(
             errors,
             vec![Request {
-                tool: "query_range",
+                tool: "query_range".to_string(),
                 arguments: json!({
                     "query": "sum by (__name__) ({__name__=~\"kopia.*(error|fail|failed).*\"})",
                     "start": "2026-11-11T20:00:00Z",
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(
             errors,
             vec![Request {
-                tool: "query",
+                tool: "query".to_string(),
                 arguments: json!({
                     "query": r#"{kubernetes.container_name="kopia"} (error OR fail OR failed OR exception OR panic) ("snapshot")"#,
                     "start": "2026-11-11T20:00:00Z",
@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(
             activity,
             vec![Request {
-                tool: "hits",
+                tool: "hits".to_string(),
                 arguments: json!({
                     "query": selector,
                     "start": "2026-11-11T20:00:00Z",

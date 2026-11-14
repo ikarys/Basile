@@ -67,7 +67,13 @@ spells them when it lists them, with their kind.
 relative dates (\"last night\", \"the night of the 12th\") from the time the question was asked; \
 add one hour of margin on each side.
 - signals: what to look at among errors, restarts, jobs, saturation, availability, activity.
-- sources: the ids of the sources listed as having an adapter.
+- sources: the ids of the sources to query, among those listed.
+- calls: only for sources listed without an adapter, at most 8 concrete calls of their listed \
+read tools, each with source, tool, arguments matching the input schema, subject (the entity \
+or keyword it is about), signal, and time: JSON pointers (RFC 6901) to the two argument values \
+that carry the window start and end, which code fills with the window and then with the baseline \
+period. Put the window bounds in those values; prefer a query that counts or aggregates over \
+one that lists raw lines.
 - keywords: up to 8 plain words likely to appear in the log lines of the problem.
 - unknown: what you could not place (a name the map does not know, a period the question does \
 not give). Never invent a name to fill a gap.";

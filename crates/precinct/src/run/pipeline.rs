@@ -1,7 +1,7 @@
 //! Pipeline mode of a run: plan, Limier round, brief, and the `limier_fetch` follow-up.
 
 use basile_domain::memory::has_data;
-use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal};
+use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal, ToolCall, ToolSchema};
 use basile_forensics::{Fetched, Limits, brief, cap};
 use basile_store::{map, relations};
 use chrono::Utc;
@@ -23,6 +23,8 @@ const MAX_SEARCHES: usize = 3;
 const MAX_REFUSALS: usize = 2;
 /// Model text of a refused plan kept in its step, for the retry.
 const PLAN_TEXT_MAX_CHARS: usize = 4_000;
+/// Tool listings are untrusted and sent on every plan call.
+const GENERIC_TOOLS_MAX_CHARS: usize = 12_000;
 /// Aliases of related entities tried per (entity, source) at widening step 2.
 const RELATED_MAX: usize = 3;
 pub(super) const LIMIER_FETCH: &str = "limier_fetch";
@@ -49,6 +51,72 @@ fn adapted(toolset: &[ToolSpec]) -> Vec<(String, Backend)> {
             limier::backend(&names).map(|backend| (source, backend))
         })
         .collect()
+}
+
+/// Read tools of sources that have no adapter, in toolset order.
+fn generic(toolset: &[ToolSpec]) -> Vec<&ToolSpec> {
+    let adapted_sources: Vec<String> = adapted(toolset)
+        .into_iter()
+        .map(|(source, _)| source)
+        .collect();
+    toolset
+        .iter()
+        .filter(|s| !s.source.is_empty() && s.read && !adapted_sources.contains(&s.source))
+        .collect()
+}
+
+/// The input schemas of the generic read tools, for `plan::check`.
+fn schemas<'a>(specs: &[&'a ToolSpec]) -> Vec<ToolSchema<'a>> {
+    specs
+        .iter()
+        .map(|s| ToolSchema {
+            source: &s.source,
+            tool: &s.tool,
+            schema: &s.input_schema,
+        })
+        .collect()
+}
+
+/// Sources the plan may name: adapted sources first, then generic sources, deduplicated.
+fn allowed_sources(toolset: &[ToolSpec]) -> Vec<String> {
+    let mut sources: Vec<String> = adapted(toolset)
+        .into_iter()
+        .map(|(source, _)| source)
+        .collect();
+    for spec in generic(toolset) {
+        if !sources.contains(&spec.source) {
+            sources.push(spec.source.clone());
+        }
+    }
+    sources
+}
+
+/// The generic tool listing for the plan prompt, capped as a whole.
+fn generic_tools_section(specs: &[&ToolSpec]) -> String {
+    let mut section = String::from(
+        "Sources without an adapter: write `calls` for them, using only these read tools.\n",
+    );
+    // Room for the closing "(N more tools not listed)" line.
+    let budget = GENERIC_TOOLS_MAX_CHARS.saturating_sub(40);
+    for (index, spec) in specs.iter().enumerate() {
+        let schema = serde_json::to_string(&spec.input_schema).unwrap_or_default();
+        let line = format!(
+            "- {}/{}: {} Input schema: {}\n",
+            spec.source,
+            spec.tool,
+            cap(&spec.description, 300).0,
+            cap(&schema, 1500).0
+        );
+        if section.chars().count() + line.chars().count() > budget {
+            section.push_str(&format!(
+                "({} more tools not listed)\n",
+                specs.len() - index
+            ));
+            break;
+        }
+        section.push_str(&line);
+    }
+    section
 }
 
 /// The `limier_fetch` tool definition: the plan schema, `window` and `sources` optional.
@@ -122,7 +190,8 @@ impl Ctx<'_> {
         if steps.iter().any(|(kind, _)| kind == "assistant") {
             return Ok(None);
         }
-        if self.pipeline.is_none() || self.p.llm.is_none() || adapted(&self.toolset).is_empty() {
+        let allowed = allowed_sources(&self.toolset);
+        if self.pipeline.is_none() || self.p.llm.is_none() || allowed.is_empty() {
             return Ok(None);
         }
 
@@ -149,13 +218,15 @@ impl Ctx<'_> {
             };
             self.record(&completion, llm.model()).await?;
             let text = completion.content;
-            let adapted_ids = adapted(&self.toolset)
-                .into_iter()
-                .map(|(source, _)| source)
-                .collect::<Vec<_>>();
-            let checked = match basile_connectors::llm::extract_json(&text) {
-                Some(value) => plan::check(&value.to_string(), Utc::now(), &adapted_ids),
-                None => Err(PlanRefusal::NotAnObject),
+            let checked = {
+                let generic_specs = generic(&self.toolset);
+                let tool_schemas = schemas(&generic_specs);
+                match basile_connectors::llm::extract_json(&text) {
+                    Some(value) => {
+                        plan::check(&value.to_string(), Utc::now(), &allowed, &tool_schemas)
+                    }
+                    None => Err(PlanRefusal::NotAnObject),
+                }
             };
             match checked {
                 Err(refusal) => {
@@ -191,7 +262,8 @@ impl Ctx<'_> {
             .find(|(kind, _)| kind == "question")
             .map(|(_, payload)| prompt::question_text(payload))
             .unwrap_or_default();
-        let sources = adapted(&self.toolset)
+        let adapted = adapted(&self.toolset);
+        let sources = adapted
             .iter()
             .map(|(source, backend)| match backend {
                 Backend::Metrics => format!("{source} (metrics)"),
@@ -199,10 +271,18 @@ impl Ctx<'_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let generic_specs = generic(&self.toolset);
+        let mut content = question;
+        if !sources.is_empty() {
+            content.push_str(&format!("\n\nSources with an adapter: {sources}."));
+        }
+        if !generic_specs.is_empty() {
+            content.push_str(&format!("\n\n{}", generic_tools_section(&generic_specs)));
+        }
         let mut messages = self.history.clone();
         messages.push(json!({
             "role": "user",
-            "content": format!("{question}\n\nSources with an adapter: {sources}."),
+            "content": content,
         }));
         for (_, payload) in steps.iter().filter(|(kind, _)| kind == "plan") {
             if let Some(refused) = payload["refused"].as_str() {
@@ -320,11 +400,12 @@ impl Ctx<'_> {
             anyhow::bail!("pipeline mode without a plan");
         };
         let args = with_defaults(Value::Object(args), &plan);
-        let adapted_ids = adapted(&self.toolset)
-            .into_iter()
-            .map(|(source, _)| source)
-            .collect::<Vec<_>>();
-        let checked = plan::check(&args.to_string(), Utc::now(), &adapted_ids);
+        let allowed = allowed_sources(&self.toolset);
+        let checked = {
+            let generic_specs = generic(&self.toolset);
+            let tool_schemas = schemas(&generic_specs);
+            plan::check(&args.to_string(), Utc::now(), &allowed, &tool_schemas)
+        };
         let checked = match checked {
             Ok(checked) => checked,
             Err(refusal) => {
@@ -434,6 +515,8 @@ impl Ctx<'_> {
             }
         }
 
+        self.generic_requests(&mut round, plan).await?;
+
         let unverified: Vec<String> = self
             .unverified
             .iter()
@@ -468,6 +551,9 @@ impl Ctx<'_> {
             );
             if !plan.keywords.is_empty() {
                 sentence.push_str(&format!(", keywords {}", plan.keywords.join(", ")));
+            }
+            if !plan.calls.is_empty() {
+                sentence.push_str(&format!(", {} generic call(s)", plan.calls.len()));
             }
             sentence
         };
@@ -544,6 +630,62 @@ impl Ctx<'_> {
             source: source.to_string(),
             subject: subject.to_string(),
             signal: req.signal,
+            evidence,
+            raw,
+            baseline,
+        });
+        Ok(())
+    }
+
+    /// One planned call of a generic read tool; the baseline moves only the time fields the plan
+    /// named, unlike `limier::baseline` which knows the adapter's argument names.
+    /// Run the plan's calls for sources without an adapter.
+    async fn generic_requests(&mut self, round: &mut Round, plan: &Plan) -> anyhow::Result<()> {
+        for call in &plan.calls {
+            if plan.sources.iter().any(|s| s == &call.source) {
+                self.call_request(round, call, &plan.window).await?;
+            }
+        }
+        let adapted_sources = adapted(&self.toolset);
+        for source in &plan.sources {
+            let has_adapter = adapted_sources.iter().any(|(s, _)| s == source);
+            if !has_adapter && !plan.calls.iter().any(|c| &c.source == source) {
+                round.unknown.push(format!("{source}: no calls planned"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn call_request(
+        &mut self,
+        round: &mut Round,
+        call: &ToolCall,
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<()> {
+        let req = limier::Request {
+            tool: call.tool.clone(),
+            arguments: call.arguments.clone(),
+            signal: call.signal,
+        };
+        let Some(stored) = self.request(round, &call.source, &req, 1).await? else {
+            return Ok(());
+        };
+        let (evidence, raw) = stored;
+        let baseline = match &call.time {
+            Some(time) if has_data(&raw) => {
+                let baseline_req = limier::Request {
+                    tool: call.tool.clone(),
+                    arguments: plan::at_window(&call.arguments, time, &window.baseline()),
+                    signal: call.signal,
+                };
+                self.request(round, &call.source, &baseline_req, 1).await?
+            }
+            _ => None,
+        };
+        round.fetched.push(Hit {
+            source: call.source.clone(),
+            subject: call.subject.clone(),
+            signal: call.signal,
             evidence,
             raw,
             baseline,
@@ -835,6 +977,17 @@ mod tests {
         }
     }
 
+    fn spec_read(source: &str, tool: &str) -> ToolSpec {
+        ToolSpec {
+            name: tool.to_string(),
+            source: source.to_string(),
+            tool: tool.to_string(),
+            description: String::new(),
+            input_schema: json!({}),
+            read: true,
+        }
+    }
+
     #[test]
     fn searches_counts_answered_evidence_searches() {
         let steps = vec![
@@ -880,6 +1033,7 @@ mod tests {
             sources: vec!["vl".to_string()],
             keywords: Vec::new(),
             unknown: Vec::new(),
+            calls: Vec::new(),
         };
         let filled = with_defaults(json!({}), &plan);
         assert_eq!(filled["window"], serde_json::to_value(plan.window).unwrap());
@@ -893,5 +1047,37 @@ mod tests {
         });
         let kept = with_defaults(own, &plan);
         assert_eq!(kept["window"]["start"], "2024-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn generic_lists_read_tools_of_unadapted_sources() {
+        let toolset = vec![
+            spec("vm", "query_range"),
+            spec("vm", "series"),
+            spec_read("es", "search"),
+            spec("es", "index_doc"),
+            spec("", "internal"),
+        ];
+        let specs = generic(&toolset);
+        assert_eq!(
+            specs
+                .iter()
+                .map(|s| (s.source.as_str(), s.tool.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("es", "search")]
+        );
+    }
+
+    #[test]
+    fn allowed_sources_puts_adapted_first() {
+        let toolset = vec![
+            spec("b", "query_range"),
+            spec("b", "series"),
+            spec_read("a", "search"),
+        ];
+        assert_eq!(
+            allowed_sources(&toolset),
+            vec!["b".to_string(), "a".to_string()]
+        );
     }
 }
