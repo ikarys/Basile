@@ -21,12 +21,16 @@ The templates are only an optimization. So:
 
 1. **Plan (one LLM call).** The planner receives, per enabled source, the tool names, their
    descriptions and their input schemas (already cached by the MCP client). It answers with
-   concrete calls: `{source, tool, arguments, signal, subject, time: {start: "<arg>", end: "<arg>"}}`.
-   `time` names the arguments that carry the window, so the fetch can build the baseline.
+   concrete calls: `{source, tool, arguments, signal, subject, time: {start, end}}`. `time` holds
+   JSON pointers (RFC 6901) to the arguments that carry the window; code writes the window there,
+   keeping the value's type (RFC 3339 string, epoch seconds or epoch milliseconds), and builds the
+   baseline the same way. `time` is optional: a tool without a time range (a pod list, active
+   alerts) is called once, with no baseline.
 2. **Fetch (code).** Each call is checked before it runs:
    - the tool exists on that source and is not a write tool (read-only mode already filters them);
    - arguments validate against the tool's input schema (types, required, no unknown keys);
-   - the `time` arguments exist and hold the window the plan was given, not another one;
+   - the `time` pointers are distinct and point at arguments that exist; code overwrites them, so
+     the model cannot move the window;
    - caps: calls per source, total calls, result size (the existing limits).
    The baseline is the same call with the `time` arguments moved back, as today.
 3. **Reduce (code).** The result shape (series, log lines, records) is detected from the result
@@ -73,7 +77,12 @@ Rules:
 - Built-in recipes ship embedded (`crates/precinct/recipes/*.yaml`, `include_str!`): the current
   VictoriaMetrics and VictoriaLogs templates, byte for byte (the existing `limier.rs` tests run
   against them unchanged).
-- Team recipes: later, and only if a team asks. The generic path already covers them.
+- Recipes are managed in the administration: a platform admin lists them, adds one, edits it
+  or disables it. They are stored in a table; built-ins are seeded from the embedded files and
+  can be disabled but not deleted. A save goes through `policy::can`, is validated by the same
+  loader (an invalid recipe is refused with the reason, never stored), and is audited.
+- Recipes are platform-wide, not per team: an MCP server for a product answers the same way for
+  every team.
 
 ## 4. Order
 

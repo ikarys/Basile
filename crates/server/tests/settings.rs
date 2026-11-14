@@ -391,7 +391,16 @@ async fn digest_setting_applies_to_the_next_run() {
         .fetch_one(&state.pool)
         .await
         .expect("run");
-    let ran = basile_precinct::run::execute(&state.precinct(), run_id).await;
+    // The digest is the tool loop's; the investigator reaches it only without its pipeline.
+    const TOOL_LOOP: &[basile_precinct::Declaration] = &[basile_precinct::Declaration {
+        pipeline: None,
+        ..basile_investigator::DECLARATION
+    }];
+    let precinct = basile_precinct::Precinct {
+        components: TOOL_LOOP,
+        ..state.precinct()
+    };
+    let ran = basile_precinct::run::execute(&precinct, run_id).await;
     reset(&state, &admin, "digest_max_chars").await;
     ran.expect("execute");
     let compact: String = sqlx::query_scalar("SELECT compact FROM evidence WHERE case_id = $1")
