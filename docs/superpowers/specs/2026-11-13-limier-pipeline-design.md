@@ -126,8 +126,8 @@ from the map (an alias of the same source), `N` the regex-escaped entity name, `
 | `availability` | `up{job=~"N.*"}`, `kube_pod_status_phase{pod=~"N.*", phase!="Running"}` | none |
 | `activity` (always added) | the map alias, else `{__name__=~".*N.*"}`, raw | `S` alone, as `hits` only |
 
-Keywords are added to every logs request as `("k1" OR "k2")` after the selector; to metrics
-requests they are ignored. With the kube-state-metrics and cAdvisor names fixed in the templates,
+Keywords do not filter any request: ANDed after a signal they dropped the decisive line that
+shared no word with the planner's guess (amended 2026-11-14). With the kube-state-metrics and cAdvisor names fixed in the templates,
 the Kubernetes naming is an assumption of v1, written here and in the adapter's doc comment.
 `activity` is the exception: it returns the raw series of every metric whose name contains the
 entity, so custom exporters are seen. In the reference run the decisive facts were
