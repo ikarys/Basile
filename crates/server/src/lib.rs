@@ -16,6 +16,7 @@ mod mcp_servers_api;
 pub mod oidc;
 mod proposals_api;
 mod settings_api;
+pub mod superintendent;
 pub mod tool_toggles;
 pub mod tools;
 

@@ -716,8 +716,22 @@ export interface RuleSuggestion {
   reason: string;
 }
 
+export interface AliasReview {
+  action: "confirm" | "reject";
+  alias_id: number;
+  entity: string;
+  source: string;
+  selector: string;
+  hits: number;
+  misses_in_a_row: number;
+}
+
 export type Proposal = ProposalBase &
-  ({ kind: "label_suggestion"; payload: LabelSuggestion } | { kind: "rule_suggestion"; payload: RuleSuggestion });
+  (
+    | { kind: "label_suggestion"; payload: LabelSuggestion }
+    | { kind: "rule_suggestion"; payload: RuleSuggestion }
+    | { kind: "superintendent"; payload: AliasReview }
+  );
 
 interface ProposalBase {
   id: string;

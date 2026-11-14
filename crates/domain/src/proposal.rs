@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-string_enum!(#[doc = "What a proposal asks for."] ProposalKind { LabelSuggestion => "label_suggestion", RuleSuggestion => "rule_suggestion" });
+string_enum!(#[doc = "What a proposal asks for."] ProposalKind { LabelSuggestion => "label_suggestion", RuleSuggestion => "rule_suggestion", Superintendent => "superintendent" });
 string_enum!(#[doc = "Lifecycle of a proposal."] ProposalStatus { Pending => "pending", Approved => "approved", Rejected => "rejected" });
 
 /// What a rule suggestion changes; the tool schema lists the same values.
@@ -188,6 +188,59 @@ impl RuleSuggestion {
     }
 }
 
+/// Aliases used at least this often, with no failure since the last success, are proposed for confirmation.
+pub const CONFIRM_AFTER_HITS: i64 = 20;
+
+/// What the Superintendent proposes for one learned alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AliasAction {
+    Confirm,
+    Reject,
+}
+
+impl AliasAction {
+    /// Stable string form used in storage and JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirm => "confirm",
+            Self::Reject => "reject",
+        }
+    }
+}
+
+/// Choose the Superintendent action for one alias from its stored status and counts.
+pub fn alias_review(status: &str, hits: i64, misses_in_a_row: i64) -> Option<AliasAction> {
+    match status {
+        "proposed" | "confirmed" if misses_in_a_row >= crate::memory::EVICT_AFTER_MISSES => {
+            Some(AliasAction::Reject)
+        }
+        "proposed" if misses_in_a_row == 0 && hits >= CONFIRM_AFTER_HITS => {
+            Some(AliasAction::Confirm)
+        }
+        _ => None,
+    }
+}
+
+/// A Superintendent proposal on one learned alias; the figures are the platform's counts when it was filed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AliasReview {
+    pub action: AliasAction,
+    pub alias_id: i64,
+    pub entity: String,
+    pub source: String,
+    pub selector: String,
+    pub hits: i64,
+    pub misses_in_a_row: i64,
+}
+
+impl AliasReview {
+    /// One proposal per alias and action, whatever the counts.
+    pub fn fingerprint(&self) -> String {
+        format!("alias\n{}\n{}", self.action.as_str(), self.alias_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +410,89 @@ mod tests {
         let a = rule_suggestion("KubePod", "threshold", "raise", "reason");
         let b = rule_suggestion("KubePod", "duration", "raise", "reason");
         assert_ne!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn alias_review_confirms_a_well_used_proposed_alias() {
+        assert_eq!(alias_review("proposed", 20, 0), Some(AliasAction::Confirm));
+    }
+
+    #[test]
+    fn alias_review_does_not_confirm_below_the_threshold() {
+        assert_eq!(alias_review("proposed", 19, 0), None);
+    }
+
+    #[test]
+    fn alias_review_does_not_confirm_after_a_miss() {
+        assert_eq!(alias_review("proposed", 25, 1), None);
+    }
+
+    #[test]
+    fn alias_review_does_not_confirm_an_already_confirmed_alias() {
+        assert_eq!(alias_review("confirmed", 50, 0), None);
+    }
+
+    #[test]
+    fn alias_review_rejects_a_failing_confirmed_alias() {
+        assert_eq!(alias_review("confirmed", 50, 3), Some(AliasAction::Reject));
+    }
+
+    #[test]
+    fn alias_review_rejects_a_failing_proposed_alias() {
+        assert_eq!(alias_review("proposed", 25, 3), Some(AliasAction::Reject));
+    }
+
+    #[test]
+    fn alias_review_ignores_a_rejected_alias() {
+        assert_eq!(alias_review("rejected", 25, 3), None);
+    }
+
+    #[test]
+    fn alias_review_ignores_an_unknown_status() {
+        assert_eq!(alias_review("weird", 25, 0), None);
+    }
+
+    #[test]
+    fn alias_review_fingerprint_depends_on_action_and_alias_only() {
+        let confirm = AliasReview {
+            action: AliasAction::Confirm,
+            alias_id: 1,
+            entity: "entity".into(),
+            source: "source".into(),
+            selector: "selector".into(),
+            hits: 20,
+            misses_in_a_row: 0,
+        };
+        let confirm_more_hits = AliasReview {
+            action: AliasAction::Confirm,
+            alias_id: 1,
+            entity: "entity".into(),
+            source: "source".into(),
+            selector: "selector".into(),
+            hits: 21,
+            misses_in_a_row: 0,
+        };
+        let reject = AliasReview {
+            action: AliasAction::Reject,
+            alias_id: 1,
+            entity: "entity".into(),
+            source: "source".into(),
+            selector: "selector".into(),
+            hits: 20,
+            misses_in_a_row: 3,
+        };
+        let other_alias = AliasReview {
+            action: AliasAction::Confirm,
+            alias_id: 2,
+            entity: "entity".into(),
+            source: "source".into(),
+            selector: "selector".into(),
+            hits: 20,
+            misses_in_a_row: 0,
+        };
+
+        assert_eq!(confirm.fingerprint(), confirm_more_hits.fingerprint());
+        assert_ne!(confirm.fingerprint(), reject.fingerprint());
+        assert_ne!(confirm.fingerprint(), other_alias.fingerprint());
     }
 }

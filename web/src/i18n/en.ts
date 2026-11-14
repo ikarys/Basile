@@ -515,7 +515,7 @@ export const en = {
   proposals: {
     title: "Proposals",
     description: "Changes suggested by agents. A team admin decides for their team; platform proposals need a platform admin.",
-    applyNote: "Approval only records the decision; apply the change yourself, in the source or the alerting rules.",
+    applyNote: "Basile applies an approved alias review itself; for other proposals approval only records the decision, apply the change yourself in the source or the alerting rules.",
     loadError: "Could not load proposals:",
     decideError: "Could not record the decision:",
     empty: "No proposals.",
@@ -535,6 +535,9 @@ export const en = {
     approve: "Approve",
     reject: "Reject",
     rule: "Alert rule",
+    aliasActions: { confirm: "Confirm alias", reject: "Reject alias" },
+    aliasFigures: (hits: number, misses: number) =>
+      `Used ${hits} times; ${misses} failures in a row.`,
     changes: {
       threshold: "threshold",
       duration: "duration",

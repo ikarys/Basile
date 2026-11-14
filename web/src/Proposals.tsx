@@ -98,6 +98,18 @@ export default function Proposals({ csrf, onOpen }: { csrf: string; onOpen: (pat
                         </div>
                         <div className="text-drift">{proposal.payload.source}</div>
                       </>
+                    ) : proposal.kind === "superintendent" ? (
+                      <>
+                        <div>
+                          {t.proposals.aliasActions[proposal.payload.action]}: {proposal.payload.entity}
+                        </div>
+                        <div className="text-drift">
+                          {proposal.payload.source}{" "}
+                          <code className="rounded bg-deck-2 px-1 py-0.5 text-[12px] text-fog">
+                            {proposal.payload.selector}
+                          </code>
+                        </div>
+                      </>
                     ) : (
                       <>
                         <div>{proposal.payload.suggestion}</div>
@@ -111,7 +123,11 @@ export default function Proposals({ csrf, onOpen }: { csrf: string; onOpen: (pat
                       </>
                     )}
                   </td>
-                  <td className="px-4 py-2 text-drift">{proposal.payload.reason}</td>
+                  <td className="px-4 py-2 text-drift">
+                    {proposal.kind === "superintendent"
+                      ? t.proposals.aliasFigures(proposal.payload.hits, proposal.payload.misses_in_a_row)
+                      : proposal.payload.reason}
+                  </td>
                   <td className="px-4 py-2 text-drift">
                     {proposal.team_id === null ? t.proposals.platform : proposal.team_name ?? "—"}
                   </td>

@@ -110,6 +110,7 @@ async fn purge_expired(pool: basile_store::PgPool) {
         interval.tick().await;
         log_purge(purge_rows(&pool).await);
         log_archive(archive_stale(&pool).await);
+        log_review(basile_server::superintendent::review_casebook(&pool).await);
     }
 }
 
@@ -125,6 +126,14 @@ fn log_archive(result: Result<usize, basile_store::Error>) {
         Ok(n) if n > 0 => tracing::info!(archived = n, "closed cases archived"),
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "archive failed"),
+    }
+}
+
+fn log_review(result: Result<usize, basile_store::Error>) {
+    match result {
+        Ok(n) if n > 0 => tracing::info!(filed = n, "superintendent proposals filed"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "superintendent review failed"),
     }
 }
 
