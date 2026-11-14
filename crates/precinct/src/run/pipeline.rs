@@ -848,7 +848,24 @@ impl Ctx<'_> {
                 }
             }
         }
-        Ok(None)
+        // Kubernetes metadata is often a plain field, not a stream field.
+        let req = limier::plain_field_names_request(window);
+        if let Some((_, raw)) = self.request(round, source, &req, 3).await?
+            && let Some(selector) =
+                limier::plain_selector(&limier::pick_plain_fields(&raw), &entity.name)
+            && let Some(found) = self
+                .probe(round, source, entity, &selector, 3, window)
+                .await?
+        {
+            return Ok(Some(found));
+        }
+        match limier::full_text_selector(&entity.name) {
+            Some(selector) => {
+                self.probe(round, source, entity, &selector, 4, window)
+                    .await
+            }
+            None => Ok(None),
+        }
     }
 
     async fn probe(
@@ -873,8 +890,8 @@ impl Ctx<'_> {
         if !has_data(&raw) {
             return Ok(None);
         }
-        // Steps 1 and 2 used selectors the map already holds; only listing finds something new.
-        if level >= 3 {
+        // Steps 1 and 2 used selectors the map already holds; full text (4) is too loose to learn.
+        if level == 3 {
             self.learn(entity, source, selector, evidence).await;
         }
         let baseline = self
