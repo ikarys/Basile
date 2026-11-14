@@ -40,6 +40,7 @@ pub struct Fetched<'a> {
 struct Event {
     at: String,
     what: String,
+    kind: &'static str,
 }
 
 /// Plan-level limits that should be surfaced as facts.
@@ -59,29 +60,74 @@ pub fn brief(plan: &str, fetched: &[Fetched<'_>], limits: &Limits<'_>) -> String
     let plan_line = plan_line(plan);
     let limits_section = limits_section(limits);
     let used = plan_line.chars().count() + limits_section.chars().count();
-    let remaining = BRIEF_MAX_CHARS.saturating_sub(used);
-    // ponytail: equal split; budget unused by a short block is not given to others.
-    let per_block = if fetched.is_empty() {
+    let available = BRIEF_MAX_CHARS.saturating_sub(used);
+    let share = if fetched.is_empty() {
         0
     } else {
-        remaining.saturating_sub(TIMELINE_CHARS) / fetched.len()
+        available / fetched.len()
     };
 
-    let mut out = plan_line;
+    // Measure the timeline after pass 1 so its real size, not a fixed reservation, sets the slack.
+    let mut pass1: Vec<(Fetched<'_>, String, String, usize)> = Vec::new();
     let mut events: Vec<(Fetched<'_>, Event)> = Vec::new();
+    let mut block_chars = 0usize;
     for f in fetched {
         let heading = heading(f);
+        let (content, block_events) = block(f, share.saturating_sub(heading.chars().count() + 1));
+        let chars = 1
+            + heading.chars().count()
+            + if content.is_empty() {
+                0
+            } else {
+                1 + content.chars().count()
+            };
+        block_chars = block_chars.saturating_add(chars);
+        events.extend(block_events.into_iter().map(|e| (*f, e)));
+        pass1.push((*f, heading, content, chars));
+    }
+
+    let timeline_section = timeline_section(&events);
+    let timeline_chars = timeline_section.chars().count();
+    let timeline_newline = usize::from(!timeline_section.is_empty());
+    let slack = available
+        .saturating_sub(timeline_chars + timeline_newline)
+        .saturating_sub(block_chars);
+
+    // Events are chosen from the top-ranked rows before the budget cut, so pass-1 events stay valid.
+    let cut: Vec<bool> = pass1
+        .iter()
+        .map(|(f, heading, content, _)| {
+            let (grown, _) = block(
+                f,
+                share
+                    .saturating_add(slack)
+                    .saturating_sub(heading.chars().count() + 1),
+            );
+            grown != *content
+        })
+        .collect();
+    let cut_count = cut.iter().filter(|c| **c).count();
+
+    let mut out = plan_line;
+    for ((f, heading, content, _), is_cut) in pass1.into_iter().zip(cut) {
+        let content = if is_cut && cut_count > 0 {
+            let (content, _) = block(
+                &f,
+                share
+                    .saturating_add(slack / cut_count)
+                    .saturating_sub(heading.chars().count() + 1),
+            );
+            content
+        } else {
+            content
+        };
         out.push('\n');
         out.push_str(&heading);
-        let (content, block_events) =
-            block(f, per_block.saturating_sub(heading.chars().count() + 1));
         if !content.is_empty() {
             out.push('\n');
             out.push_str(&content);
         }
-        events.extend(block_events.into_iter().map(|e| (*f, e)));
     }
-    let timeline_section = timeline_section(&events);
     if !timeline_section.is_empty() {
         out.push('\n');
         out.push_str(&timeline_section);
@@ -92,20 +138,35 @@ pub fn brief(plan: &str, fetched: &[Fetched<'_>], limits: &Limits<'_>) -> String
 }
 
 fn timeline_section(events: &[(Fetched<'_>, Event)]) -> String {
-    let mut lines: Vec<String> = Vec::new();
+    // One line per block/time/kind keeps a burst of series from drowning the timeline.
+    let mut groups: BTreeMap<(i64, &str, &str), (Fetched<'_>, &str, usize)> = BTreeMap::new();
     for (f, e) in events {
         // shown() can fall back to a line number; only real timestamps order.
         if !e.at.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
+        let entry = groups
+            .entry((f.evidence, e.at.as_str(), e.kind))
+            .or_insert((*f, e.what.as_str(), 0));
+        entry.2 += 1;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for ((_, at, kind), (f, what, count)) in groups {
+        let more = if count > 1 {
+            let noun = if kind == "log" { "templates" } else { "series" };
+            format!(" (and {} more {noun} at that time)", count - 1)
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "{} {}/{}/{}: {} {}",
-            e.at,
+            "{} {}/{}/{}: {}{} {}",
+            at,
             cap(f.source, HEADING_CHARS).0,
             cap(f.subject, HEADING_CHARS).0,
             cap(f.signal, HEADING_CHARS).0,
-            e.what,
-            cite(f)
+            what,
+            more,
+            cite(&f)
         ));
     }
     // ponytail: non-UTC offsets would misorder in string sort; parse to epoch if a source returns them.
@@ -353,7 +414,11 @@ fn log_lines(
                     ""
                 }
             );
-            events.push(Event { at, what });
+            events.push(Event {
+                at,
+                what,
+                kind: "log",
+            });
         }
     }
     if let Some(rest) = rows.get(MAX_TEMPLATES..).filter(|r| !r.is_empty()) {
@@ -495,8 +560,7 @@ fn series_lines(
             });
             let outlier_indices = crate::shift::outliers(&xs, &reference);
             let outliers = outlier_indices
-                .iter()
-                .max_by(|&&a, &&b| xs[a].total_cmp(&xs[b]))
+                .first()
                 .map(|&i| (outlier_indices.len(), xs[i], w.points[i].0.clone()));
             SeriesRow {
                 labels: w.labels.clone(),
@@ -533,11 +597,24 @@ fn series_lines(
                 num(s.after),
                 r.labels
             );
-            events.push(Event { at: iso(ts), what });
+            events.push(Event {
+                at: iso(ts),
+                what,
+                kind: "shift",
+            });
         }
         if let Some((count, value, ts)) = &r.outliers {
-            let what = format!("{} outlier(s), max {} {{{}}}", count, num(*value), r.labels);
-            events.push(Event { at: iso(ts), what });
+            let what = format!(
+                "{} outlier(s), most extreme {} {{{}}}",
+                count,
+                num(*value),
+                r.labels
+            );
+            events.push(Event {
+                at: iso(ts),
+                what,
+                kind: "outliers",
+            });
         }
     }
     if rows.len() > MAX_SERIES {
@@ -631,17 +708,22 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
 
     let mut extra_part = String::new();
     if let Some((s, ts)) = &r.shift {
+        // A huge t is not informative in a brief; cap it instead of printing 1e308.
+        let t_part = if s.t.is_finite() && s.t <= 99.0 {
+            format!("(t={:.1})", s.t)
+        } else {
+            "(t>99)".to_string()
+        };
         extra_part.push_str(&format!(
-            "; level shift {}->{} at {} (t={:.1})",
+            "; level shift {}->{} at {} {t_part}",
             num(s.before),
             num(s.after),
-            iso(ts),
-            s.t
+            iso(ts)
         ));
     }
     if let Some((count, value, ts)) = &r.outliers {
         extra_part.push_str(&format!(
-            "; {count} outlier(s) (robust z>3.5), max {} at {}",
+            "; {count} outlier(s) (robust z>3.5), most extreme {} at {}",
             num(*value),
             iso(ts)
         ));
@@ -1075,5 +1157,89 @@ mod tests {
         };
         let out = brief("plan", &[f], &limits());
         assert!(!out.contains("### Timeline"), "{out}");
+    }
+
+    #[test]
+    fn timeline_collapses_one_block_at_one_time() {
+        let values: Vec<&str> = std::iter::repeat_n("10", 20)
+            .chain(std::iter::repeat_n("50", 20))
+            .collect();
+        let series = series_raw(&[
+            ("a", values.as_slice()),
+            ("b", values.as_slice()),
+            ("c", values.as_slice()),
+            ("d", values.as_slice()),
+            ("e", values.as_slice()),
+        ]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &series,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        let timeline = out
+            .split("### Timeline")
+            .nth(1)
+            .and_then(|s| s.split("### Limits").next())
+            .expect("timeline section");
+        let lines: Vec<&str> = timeline.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 1, "{out}");
+        assert!(lines[0].contains("and 4 more series at that time"), "{out}");
+    }
+
+    #[test]
+    fn huge_t_is_rendered_capped() {
+        let values: Vec<&str> = std::iter::repeat_n("10", 20)
+            .chain(std::iter::repeat_n("50", 20))
+            .collect();
+        let series = series_raw(&[("job", values.as_slice())]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &series,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("(t>99)"), "{out}");
+    }
+
+    #[test]
+    fn slack_goes_to_the_cut_block() {
+        let values = vec!["1"; 40];
+        let names: Vec<String> = (0..15).map(|i| format!("job{i:02}")).collect();
+        let series_refs: Vec<(&str, &[&str])> = names
+            .iter()
+            .map(|l| (l.as_str(), values.as_slice()))
+            .collect();
+        let b_raw = series_raw(&series_refs);
+        let a_raw = log_raw(&["short one", "short two"]);
+        let long = "a".repeat(64);
+        let b = Fetched {
+            source: &long,
+            subject: &long,
+            signal: &long,
+            evidence: 1,
+            raw: &b_raw,
+            baseline: None,
+        };
+        let mut fetched = vec![b];
+        for evidence in 2..=8 {
+            fetched.push(Fetched {
+                source: "vl",
+                subject: "host",
+                signal: "errors",
+                evidence,
+                raw: &a_raw,
+                baseline: None,
+            });
+        }
+        let out = brief("plan", &fetched, &limits());
+        assert!(!out.contains("more [E-1]"), "{out}");
+        assert!(out.contains("other series ranked lower"), "{out}");
     }
 }
