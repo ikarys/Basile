@@ -1013,8 +1013,22 @@ impl Ctx<'_> {
         let Some(evidence) = found else {
             return refuse("No such evidence in this case.");
         };
+        let filtered;
+        let raw = match &args["filter"] {
+            Value::Null => evidence.raw.0.as_str(),
+            Value::String(filter) if !filter.chars().any(char::is_control) => {
+                match jq_lines(&evidence.raw.0, filter) {
+                    Ok(lines) => {
+                        filtered = lines;
+                        filtered.as_str()
+                    }
+                    Err(message) => return refuse(&message),
+                }
+            }
+            _ => return refuse("filter must be a jq path without control characters."),
+        };
         Ok(search_page(
-            &evidence.raw.0,
+            raw,
             query,
             page,
             id,
@@ -1574,6 +1588,39 @@ impl Ctx<'_> {
 /// JSON, even after a line of prose or cut at capture, is pretty-printed first so a one-line
 /// answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
 /// header included.
+/// Records of a raw made of JSON lines (two or more non-empty lines, each a JSON value).
+fn json_lines(raw: &str) -> Option<Vec<Value>> {
+    let records = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (records.len() > 1).then_some(records)
+}
+
+/// The outputs of a jq path over a JSON raw, one compact value per line, as jq prints them:
+/// JSON lines are separate inputs, like a jq stream.
+fn jq_lines(raw: &str, filter: &str) -> Result<String, String> {
+    let inputs = json_lines(raw)
+        .or_else(|| {
+            serde_json::from_str::<Value>(raw)
+                .ok()
+                .or_else(|| basile_forensics::embedded_json(raw))
+                .or_else(|| basile_forensics::truncated_json(raw))
+                .map(|value| vec![value])
+        })
+        .ok_or("This evidence is not JSON; use query instead of filter.")?;
+    let mut out = String::new();
+    for input in &inputs {
+        for value in basile_forensics::jq_path(input, filter)? {
+            out.push_str(&value.to_string());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 fn search_page(
     raw: &str,
     query: Option<&str>,
@@ -1584,9 +1631,7 @@ fn search_page(
 ) -> String {
     // JSON lines (VictoriaLogs, Loki raw) are one record per line already; pretty-printing
     // would keep only the first object.
-    let non_empty = || raw.lines().filter(|l| !l.trim().is_empty());
-    let json_lines = non_empty().nth(1).is_some()
-        && non_empty().all(|l| serde_json::from_str::<Value>(l).is_ok());
+    let json_lines = json_lines(raw).is_some();
     let pretty = (!json_lines)
         .then(|| {
             basile_forensics::embedded_json(raw)
@@ -1872,6 +1917,32 @@ mod tests {
         let some = search_page(&raw, Some("LINE 4"), 0, 7, 2, 3000);
         assert!(some.starts_with("[search] evidence 7: 1 matching lines of 5; page 0 of 1."));
         assert!(some.ends_with("\n4: line 4"), "{some}");
+    }
+
+    #[test]
+    fn jq_lines_reads_documents_and_json_line_streams() {
+        let doc = r#"{"items":[{"name":"a"},{"name":"b"}]}"#;
+        assert_eq!(
+            jq_lines(doc, ".items[].name").as_deref(),
+            Ok("\"a\"\n\"b\"\n")
+        );
+        let stream = "{\"level\":\"info\"}\n\n{\"level\":\"error\"}";
+        assert_eq!(
+            jq_lines(stream, ".level").as_deref(),
+            Ok("\"info\"\n\"error\"\n")
+        );
+        let embedded = "HTTP 200\n{\"up\":true}";
+        assert_eq!(jq_lines(embedded, ".up").as_deref(), Ok("true\n"));
+        assert!(
+            jq_lines("plain text", ".a")
+                .unwrap_err()
+                .contains("not JSON")
+        );
+        assert!(
+            jq_lines(doc, ".items | length")
+                .unwrap_err()
+                .contains("unexpected character")
+        );
     }
 
     #[test]

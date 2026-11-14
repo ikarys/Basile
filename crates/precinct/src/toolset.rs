@@ -401,12 +401,13 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     });
     let evidence = memory_spec(
         "evidence_search",
-        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. Pages count from 0.",
+        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. On JSON evidence, filter is a jq path (.key, .\"key\", [N], [] only, e.g. .items[].metadata.name) and the lines are its outputs, before the query applies. Pages count from 0.",
         json!({
             "type": "object",
             "properties": {
                 "evidence_id": { "type": "integer" },
                 "query": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "filter": { "type": "string", "minLength": 1, "maxLength": basile_forensics::JQ_PATH_MAX_CHARS },
                 "page": { "type": "integer", "minimum": 0 },
             },
             "required": ["evidence_id"],

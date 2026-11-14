@@ -2179,6 +2179,51 @@ async fn evidence_search_reads_raw_lines() {
 }
 
 #[tokio::test]
+async fn evidence_search_filters_json_with_a_jq_path() {
+    let raw = r#"{"items":[{"metadata":{"name":"api-1"},"status":"Running"},{"metadata":{"name":"api-2"},"status":"CrashLoopBackOff"}]}"#;
+    let fx = fx(raw, |src| {
+        search_then(
+            src,
+            vec![
+                calls(vec![
+                    evidence_search(
+                        "e1",
+                        &json!({ "evidence_id": "{E}", "filter": ".items[].metadata.name", "query": "API-2" }),
+                    ),
+                    evidence_search(
+                        "e2",
+                        &json!({ "evidence_id": "{E}", "filter": ".items[] | .status" }),
+                    ),
+                ]),
+                say("done"),
+            ],
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    let id = evidence(&fx, run_id).await[0].id.0.expect("id");
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert!(
+        texts[0].starts_with(&format!(
+            "[search] evidence {id}: 1 matching lines of 2; page 0 of 1."
+        )),
+        "{}",
+        texts[0]
+    );
+    assert!(texts[0].ends_with("\n2: \"api-2\""), "{}", texts[0]);
+    assert!(
+        texts[1].starts_with(r#"{"refused":"unexpected character"#),
+        "{}",
+        texts[1]
+    );
+}
+
+#[tokio::test]
 async fn follow_up_replays_digests_byte_identical() {
     let fx = fx(&log_lines(3000), |src| {
         search_then(
@@ -2289,6 +2334,9 @@ async fn evidence_search_rejects_bad_queries() {
         json!({ "evidence_id": "{E}", "page": 1.5 }),
         json!({ "evidence_id": "{E}", "page": "1" }),
         json!({ "query": "a" }),
+        json!({ "evidence_id": "{E}", "filter": 7 }),
+        json!({ "evidence_id": "{E}", "filter": ".a\n" }),
+        json!({ "evidence_id": "{E}", "filter": ".a" }),
     ];
     let count = bad.len();
     let fx = fx("rows", move |src| {
