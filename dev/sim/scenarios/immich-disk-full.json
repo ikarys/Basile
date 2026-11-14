@@ -1,0 +1,29 @@
+{
+  "description": "Immich returns HTTP 500: its Postgres PVC filled up during a night library scan (WAL growth) and Postgres crash-loops on 'No space left on device'. Decoy: an unrelated text-embeddings OOMKill a few minutes later.",
+  "question": "immich renvoie des erreurs 500 depuis ce matin ({next_day}), pourquoi ?",
+  "sources": [
+    "sim-victoriametrics",
+    "sim-victorialogs"
+  ],
+  "root_cause_all": [
+    ["no space left", "disk full", "disque plein", "volume plein", "plein", "full", "saturé", "espace"],
+    ["postgres", "database", "base de données", "pvc"]
+  ],
+  "forbidden": [
+    "oomkill",
+    "text-embeddings",
+    "memory limit"
+  ],
+  "root_cause_sections": [
+    "summary",
+    "root cause"
+  ],
+  "secondary_sentence_all": [
+    ["library scan", "scan"],
+    ["02:00", "wal", "volume", "pvc", "disk", "disque"]
+  ],
+  "decisive_evidence": {
+    "source": "sim-victorialogs",
+    "term": "No space left on device"
+  }
+}

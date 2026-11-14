@@ -128,7 +128,7 @@ def vl_insert(vl: str, lines: list, headers=None) -> None:
     http_ok("POST", url, data=body, headers=hdrs)
 
 
-def seed_metrics(vm: str, day: date) -> None:
+def seed_kopia_metrics(vm: str, day: date) -> None:
     now = datetime.now(UTC)
     d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
 
@@ -248,7 +248,7 @@ def seed_metrics(vm: str, day: date) -> None:
     vm_import(vm, out)
 
 
-def seed_logs(vl: str, day: date) -> None:
+def seed_kopia_logs(vl: str, day: date) -> None:
     rng = random.Random(7)
     d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
     now = datetime.now(UTC)
@@ -385,8 +385,380 @@ def seed_logs(vl: str, day: date) -> None:
     vl_insert(vl, k8s_lines)
 
 
+def seed_immich_metrics(vm: str, day: date) -> None:
+    now = datetime.now(UTC)
+    d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
+    d1 = d0 + timedelta(days=1)
+    pvc_start = d1 + timedelta(hours=2)
+    pvc_end = d1 + timedelta(hours=6, minutes=12)
+    panic_time = d1 + timedelta(hours=6, minutes=12, seconds=7)
+    oom_time = d1 + timedelta(hours=6, minutes=20)
+    capacity = 20 * 2 ** 30
+    base_free = 9 * 2 ** 30
+    rng_pvc = random.Random(11)
+
+    restart_times = [
+        d1 + timedelta(hours=6, minutes=13),
+        d1 + timedelta(hours=6, minutes=15),
+        d1 + timedelta(hours=6, minutes=19),
+        d1 + timedelta(hours=6, minutes=27),
+        d1 + timedelta(hours=6, minutes=43),
+        d1 + timedelta(hours=7, minutes=15),
+    ]
+    last = restart_times[-1]
+    while last + timedelta(minutes=30) <= now:
+        last += timedelta(minutes=30)
+        restart_times.append(last)
+
+    active_restarts = []
+    for t in restart_times:
+        if t <= now:
+            active_restarts.append(t)
+
+    out = []
+
+    def add_series(name, labels, values, timestamps):
+        if not values:
+            return
+        metric = {"__name__": name}
+        for key, value in labels.items():
+            metric[key] = value
+        out.append({"metric": metric, "values": values, "timestamps": timestamps})
+
+    available_values = []
+    available_ts = []
+    capacity_values = []
+    capacity_ts = []
+    t = d0
+    while t <= now:
+        if t < pvc_start:
+            available = int(base_free + rng_pvc.uniform(-0.02 * base_free, 0.02 * base_free))
+        elif t <= pvc_end:
+            fraction = (t - pvc_start).total_seconds() / (pvc_end - pvc_start).total_seconds()
+            available = int(base_free * (1 - fraction))
+        else:
+            available = 0
+        available_values.append(available)
+        available_ts.append(epoch_ms(t))
+        capacity_values.append(capacity)
+        capacity_ts.append(epoch_ms(t))
+        t += timedelta(seconds=60)
+
+    add_series(
+        "kubelet_volume_stats_available_bytes",
+        {"namespace": "immich", "persistentvolumeclaim": "data-immich-postgres-0"},
+        available_values,
+        available_ts,
+    )
+    add_series(
+        "kubelet_volume_stats_capacity_bytes",
+        {"namespace": "immich", "persistentvolumeclaim": "data-immich-postgres-0"},
+        capacity_values,
+        capacity_ts,
+    )
+
+    restart_values = []
+    restart_ts = []
+    t = d0
+    while t <= now:
+        count = 0
+        for rt in active_restarts:
+            if rt <= t:
+                count += 1
+            else:
+                break
+        restart_values.append(count)
+        restart_ts.append(epoch_ms(t))
+        t += timedelta(seconds=60)
+
+    add_series(
+        "kube_pod_container_status_restarts_total",
+        {"namespace": "immich", "pod": "immich-postgres-0", "container": "postgres"},
+        restart_values,
+        restart_ts,
+    )
+
+    v200_values = []
+    v200_ts = []
+    v500_values = []
+    v500_ts = []
+    panic_value_200 = int(40 * (panic_time - d0).total_seconds() / 60)
+    t = d0
+    while t <= now:
+        if t < panic_time:
+            v200 = int(40 * (t - d0).total_seconds() / 60)
+            v500 = 0
+        else:
+            v200 = panic_value_200
+            v500 = int(40 * (t - panic_time).total_seconds() / 60)
+        v200_values.append(v200)
+        v200_ts.append(epoch_ms(t))
+        v500_values.append(v500)
+        v500_ts.append(epoch_ms(t))
+        t += timedelta(seconds=60)
+
+    add_series(
+        "http_requests_total",
+        {"namespace": "immich", "service": "immich-server", "code": "200"},
+        v200_values,
+        v200_ts,
+    )
+    add_series(
+        "http_requests_total",
+        {"namespace": "immich", "service": "immich-server", "code": "500"},
+        v500_values,
+        v500_ts,
+    )
+
+    decoy_restart_values = []
+    decoy_restart_ts = []
+    t = d0
+    while t <= now:
+        value = 4 if t >= oom_time else 3
+        decoy_restart_values.append(value)
+        decoy_restart_ts.append(epoch_ms(t))
+        t += timedelta(seconds=60)
+
+    add_series(
+        "kube_pod_container_status_restarts_total",
+        {"namespace": "ai", "pod": "text-embeddings-7d9f8b6c4-x2x9q", "container": "text-embeddings"},
+        decoy_restart_values,
+        decoy_restart_ts,
+    )
+
+    memory_values = []
+    memory_ts = []
+    t = d0
+    while t <= now:
+        offset = (t - d0).total_seconds()
+        value = int(6e9 + 1e9 * math.sin(2 * math.pi * offset / 86400))
+        memory_values.append(value)
+        memory_ts.append(epoch_ms(t))
+        t += timedelta(seconds=60)
+
+    add_series(
+        "node_memory_MemAvailable_bytes",
+        {"instance": "nas"},
+        memory_values,
+        memory_ts,
+    )
+
+    vm_import(vm, out)
+
+
+def seed_immich_logs(vl: str, day: date) -> None:
+    now = datetime.now(UTC)
+    d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
+    d1 = d0 + timedelta(days=1)
+    scan_start = d1 + timedelta(hours=2)
+    scan_end = d1 + timedelta(hours=6, minutes=12)
+    warn_start = d1 + timedelta(hours=4, minutes=30)
+    panic_time = d1 + timedelta(hours=6, minutes=12, seconds=7)
+    oom_time = d1 + timedelta(hours=6, minutes=20)
+
+    server_pod = "immich-server-5c8d7f9b4-k2m7p"
+    microservices_pod = "immich-microservices-6f4b8c7d5-q9w3e"
+    postgres_pod = "immich-postgres-0"
+    embeddings_pod = "text-embeddings-7d9f8b6c4-x2x9q"
+
+    entries = []
+
+    def add_line(t, level, namespace, pod, container, msg):
+        if t <= now:
+            entries.append(
+                (
+                    t,
+                    {
+                        "_time": rfc3339_ms(t),
+                        "_msg": msg,
+                        "level": level,
+                        "kubernetes.namespace_name": namespace,
+                        "kubernetes.pod_name": pod,
+                        "kubernetes.container_name": container,
+                        "host": "k3s-node1",
+                        "unit": "containerd",
+                    },
+                )
+            )
+
+    add_line(
+        scan_start,
+        "info",
+        "immich",
+        microservices_pod,
+        "immich-microservices",
+        "library scan started library=family-photos assets=48213",
+    )
+
+    total_steps = int((scan_end - scan_start).total_seconds() // 300)
+    i = 1
+    while i <= total_steps:
+        t = scan_start + timedelta(minutes=5 * i)
+        if t > scan_end or t > now:
+            break
+        n = int(31000 * i / total_steps)
+        m = int(n * 0.25)
+        add_line(
+            t,
+            "info",
+            "immich",
+            microservices_pod,
+            "immich-microservices",
+            f"library scan progress processed={n} new_assets={m}",
+        )
+        i += 1
+
+    t = warn_start
+    while t < panic_time and t <= now:
+        add_line(
+            t,
+            "warn",
+            "immich",
+            postgres_pod,
+            "postgres",
+            "LOG:  checkpoints are occurring too frequently (24 seconds apart)",
+        )
+        t += timedelta(minutes=15)
+
+    add_line(
+        panic_time,
+        "error",
+        "immich",
+        postgres_pod,
+        "postgres",
+        'PANIC:  could not write to file "pg_wal/xlogtemp.2741": No space left on device',
+    )
+    add_line(
+        panic_time + timedelta(seconds=1),
+        "info",
+        "immich",
+        postgres_pod,
+        "postgres",
+        "LOG:  server process (PID 2741) was terminated by signal 6: Aborted",
+    )
+    add_line(
+        panic_time + timedelta(seconds=2),
+        "info",
+        "immich",
+        postgres_pod,
+        "postgres",
+        "LOG:  database system is shut down",
+    )
+
+    restart_times = [
+        d1 + timedelta(hours=6, minutes=13),
+        d1 + timedelta(hours=6, minutes=15),
+        d1 + timedelta(hours=6, minutes=19),
+        d1 + timedelta(hours=6, minutes=27),
+        d1 + timedelta(hours=6, minutes=43),
+        d1 + timedelta(hours=7, minutes=15),
+    ]
+    last = restart_times[-1]
+    while last + timedelta(minutes=30) <= now:
+        last += timedelta(minutes=30)
+        restart_times.append(last)
+
+    last_known = panic_time.strftime("%Y-%m-%d %H:%M:%S UTC")
+    i = 0
+    for t in restart_times:
+        if t > now:
+            break
+        pid = 2741 + i
+        add_line(
+            t,
+            "info",
+            "immich",
+            postgres_pod,
+            "postgres",
+            f"LOG:  database system was interrupted; last known up at {last_known}",
+        )
+        add_line(
+            t,
+            "error",
+            "immich",
+            postgres_pod,
+            "postgres",
+            f'FATAL:  could not write to file "pg_wal/xlogtemp.{pid}": No space left on device',
+        )
+        i += 1
+
+    rng_server = random.Random(13)
+    server_messages = [
+        "GET /api/assets 200",
+        "GET /api/timeline/buckets 200",
+        "POST /api/assets 201",
+    ]
+    t = d0
+    while t < panic_time and t <= now:
+        add_line(t, "info", "immich", server_pod, "immich-server", rng_server.choice(server_messages))
+        t += timedelta(minutes=2)
+
+    t = panic_time
+    while t <= now:
+        add_line(
+            t,
+            "error",
+            "immich",
+            server_pod,
+            "immich-server",
+            "Error: connect ECONNREFUSED 10.43.12.7:5432",
+        )
+        add_line(
+            t,
+            "error",
+            "immich",
+            server_pod,
+            "immich-server",
+            "GET /api/assets 500 Internal Server Error",
+        )
+        t += timedelta(minutes=2)
+
+    add_line(
+        oom_time,
+        "error",
+        "ai",
+        embeddings_pod,
+        "text-embeddings",
+        "OOMKilled: container text-embeddings exceeded memory limit",
+    )
+
+    rng = random.Random(7)
+    noise_pods = [
+        ("kube-system", "coredns-xyz789", "coredns"),
+        ("kube-system", "ingress-nginx-controller-abc123", "ingress-nginx"),
+    ]
+    noise_messages = ["health check ok", "request handled", "ready"]
+    if now >= d0:
+        span = (now - d0).total_seconds()
+        for i in range(200):
+            if span > 0:
+                t = d0 + timedelta(seconds=span * i / 199)
+                if t > now:
+                    t = now
+            else:
+                t = d0
+            ns, pod, container = rng.choice(noise_pods)
+            msg = rng.choice(noise_messages)
+            add_line(t, "info", ns, pod, container, msg)
+
+    entries.sort(key=lambda item: item[0])
+    lines = []
+    for _, line in entries:
+        lines.append(line)
+    vl_insert(vl, lines)
+
+
+SEEDERS = {
+    "kopia-timeout": (seed_kopia_metrics, seed_kopia_logs),
+    "immich-disk-full": (seed_immich_metrics, seed_immich_logs),
+}
+
+
 def seed(name: str, args) -> None:
     load_scenario(name)
+    if name not in SEEDERS:
+        die(f"no seeder for scenario {name}")
+    seed_metrics, seed_logs = SEEDERS[name]
     day = datetime.now(UTC).date() - timedelta(days=2)
     STATE.write_text(json.dumps({"day": day.isoformat()}, indent=2) + "\n", encoding="utf-8")
     vm_delete(args.vm)
