@@ -17,11 +17,13 @@ use basile_domain::memory::{
     check_not_bare, check_note, check_proof, has_data, selector_used,
 };
 use basile_domain::plan::Plan;
+use basile_domain::proposal::{LabelSuggestion, ProposalKind};
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
 use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, render_cooccur, similar};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::map::{self, Forgot};
+use basile_store::proposals::{self, NewProposal};
 use basile_store::relations::{self, NewRelation, Recorded};
 use basile_store::source_cache::{self, Cached};
 use basile_store::{PgConnection, settings, usage, users};
@@ -1033,6 +1035,7 @@ impl Ctx<'_> {
             "memory_forget" => self.memory_forget(&mut conn, &sources, args).await,
             "memory_relate" => self.memory_relate(&mut conn, args).await,
             "memory_propose" => self.propose(&mut conn, args, &sources).await,
+            "propose_label" => self.propose_label(&mut conn, args, &sources).await,
             _ => Ok(json!({ "refused": "Unknown memory tool." })),
         }
     }
@@ -1347,6 +1350,105 @@ impl Ctx<'_> {
         Ok(json!({ "stored": stored, "refused": refused }))
     }
 
+    /// Record a pending label suggestion grounded in one admitted evidence row.
+    async fn propose_label(
+        &self,
+        conn: &mut PgConnection,
+        args: &Value,
+        sources: &[String],
+    ) -> anyhow::Result<Value> {
+        let source = cases::scrub(str_arg(args, "source").trim());
+        let target = redact(&cases::scrub(str_arg(args, "target").trim()));
+        let key = cases::scrub(str_arg(args, "key").trim());
+        let value = redact(&cases::scrub(str_arg(args, "value").trim()));
+        let reason = redact(&cases::scrub(str_arg(args, "reason").trim()));
+        let suggestion = LabelSuggestion {
+            source,
+            target,
+            key,
+            value,
+            reason,
+        };
+
+        if let Err(refusal) = suggestion.check(sources) {
+            return Ok(json!({ "refused": refusal.message() }));
+        }
+
+        let evidence_id = match self
+            .label_evidence(conn, args, &suggestion.source, &suggestion.target)
+            .await?
+        {
+            Ok(id) => id,
+            Err(refusal) => return Ok(json!({ "refused": refusal })),
+        };
+
+        let fingerprint = suggestion.fingerprint();
+        let payload = serde_json::to_value(&suggestion)?;
+        let id = proposals::propose(
+            conn,
+            NewProposal {
+                kind: ProposalKind::LabelSuggestion,
+                team_id: self.team_id,
+                case_id: Some(self.case_id),
+                run_id: Some(self.run_id),
+                fingerprint: &fingerprint,
+                payload,
+                justification: &[evidence_id],
+            },
+        )
+        .await?;
+
+        let Some(id) = id else {
+            return Ok(json!({
+                "refused": "this suggestion was already made, approved or rejected"
+            }));
+        };
+
+        Ok(json!({
+            "recorded": format!("proposal {id} recorded; a human decides it")
+        }))
+    }
+
+    /// Validate that the cited evidence is admitted, in this case, and contains the target.
+    async fn label_evidence(
+        &self,
+        conn: &mut PgConnection,
+        args: &Value,
+        source: &str,
+        target: &str,
+    ) -> anyhow::Result<Result<i64, String>> {
+        let Some(evidence_id) = args["evidence_id"].as_i64() else {
+            return Ok(Err("evidence not found in this case".into()));
+        };
+
+        let Some(evidence) = cases::get_evidence(conn, evidence_id).await? else {
+            return Ok(Err("evidence not found in this case".into()));
+        };
+
+        if evidence.case_id.0 != self.case_id {
+            return Ok(Err("evidence not found in this case".into()));
+        }
+
+        if evidence.admission.to_string() != "admitted" {
+            return Ok(Err(format!("E-{evidence_id} was rejected by a human")));
+        }
+
+        if evidence.source.to_string() != source {
+            return Ok(Err("the evidence comes from another source".into()));
+        }
+
+        if !evidence
+            .raw
+            .0
+            .to_ascii_lowercase()
+            .contains(&target.to_ascii_lowercase())
+        {
+            return Ok(Err("the target does not appear in the evidence".into()));
+        }
+
+        Ok(Ok(evidence_id))
+    }
+
     /// Check and store one entry under the proof rule. The same trimmed values are checked and
     /// stored; the stored ones are redacted, the proof is checked on the unredacted selector
     /// because that is what the evidence arguments hold. The error is the sentence for the model.
@@ -1630,6 +1732,7 @@ fn write_of(spec: &ToolSpec) -> Option<Write> {
     match spec.tool.as_str() {
         "memory_search" | "evidence_search" => None,
         tool if leads::is_lead_tool(tool) => Some(Write::Lead),
+        "propose_label" => Some(Write::Proposal),
         _ => Some(Write::Learned),
     }
 }
@@ -1691,6 +1794,7 @@ mod tests {
         assert_eq!(write_of(&spec("", "lead_open")), Some(Write::Lead));
         assert_eq!(write_of(&spec("", "memory_remember")), Some(Write::Learned));
         assert_eq!(write_of(&spec("", "memory_propose")), Some(Write::Learned));
+        assert_eq!(write_of(&spec("", "propose_label")), Some(Write::Proposal));
         assert_eq!(write_of(&spec("", "memory_unknown")), Some(Write::Learned));
     }
 

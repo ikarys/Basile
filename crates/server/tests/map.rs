@@ -65,7 +65,7 @@ async fn fx(script: impl FnOnce(&str) -> Vec<Value>) -> (Fx, String) {
         { "name": "change", "description": "Change", "inputSchema": { "type": "object" },
           "annotations": { "readOnlyHint": false } },
     ]);
-    let results = HashMap::from([("query".to_string(), json!("rows"))]);
+    let results = HashMap::from([("query".to_string(), json!("rows of deploy/checkout"))]);
     let (url, _) = start_fake_mcp(tools, results).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
     let servers = basile_connectors::mcp::from_yaml(
@@ -1013,4 +1013,107 @@ async fn relation_update_unknown_id_404() {
     let admin = admin(&fx).await;
     let (status, _) = put_relation(&fx, &admin, i64::MAX, json!({ "action": "confirm" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn discovery_proposes_a_label_pending_a_human() {
+    let marker = Uuid::new_v4().simple().to_string();
+    let value = format!("checkout-{marker}");
+    let propose_value = value.clone();
+
+    let (fx, _) = fx(move |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__query"),
+                &json!({ "q": "x" }),
+            )]),
+            calls(vec![call(
+                "m1",
+                "propose_label",
+                &json!({
+                    "source": src,
+                    "target": "deploy/checkout",
+                    "key": "app",
+                    "value": propose_value,
+                    "reason": "logs name it checkout",
+                    "evidence_id": "{E}"
+                }),
+            )]),
+            json!({ "content": "done" }),
+        ]
+    })
+    .await;
+
+    let (case_id, run_id) = start(&fx, &[&fx.source]).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
+
+    let answer = memory_answer(&steps(&fx, run_id).await);
+    assert!(answer.get("recorded").is_some(), "{answer}");
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals =
+        basile_store::proposals::list(&mut conn, &[], true, Some("pending"), Some(case_id), 10)
+            .await
+            .expect("proposals");
+
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    let proposal = &proposals[0];
+    assert_eq!(proposal.kind, "label_suggestion");
+    assert_eq!(proposal.team_id, None);
+    assert_eq!(proposal.run_id, Some(run_id));
+    assert_eq!(proposal.payload["value"], serde_json::Value::String(value));
+    assert_eq!(proposal.justification.len(), 1);
+}
+
+#[tokio::test]
+async fn label_proposal_must_appear_in_its_evidence() {
+    let marker = Uuid::new_v4().simple().to_string();
+    let target = format!("deploy/absent-{marker}");
+    let value = format!("checkout-{marker}");
+
+    let (fx, _) = fx(move |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                &format!("{src}__query"),
+                &json!({ "q": "x" }),
+            )]),
+            calls(vec![call(
+                "m1",
+                "propose_label",
+                &json!({
+                    "source": src,
+                    "target": target,
+                    "key": "app",
+                    "value": value,
+                    "reason": "logs name it checkout",
+                    "evidence_id": "{E}"
+                }),
+            )]),
+            json!({ "content": "done" }),
+        ]
+    })
+    .await;
+
+    let (case_id, run_id) = start(&fx, &[&fx.source]).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
+
+    let answer = memory_answer(&steps(&fx, run_id).await);
+    assert_eq!(
+        answer["refused"], "the target does not appear in the evidence",
+        "{answer}"
+    );
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals =
+        basile_store::proposals::list(&mut conn, &[], true, Some("pending"), Some(case_id), 10)
+            .await
+            .expect("proposals");
+
+    assert!(proposals.is_empty(), "{proposals:?}");
 }

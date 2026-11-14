@@ -315,7 +315,7 @@ pub async fn discovery_toolset(
 pub enum ToolKit {
     /// An investigation: search, evidence search, relate, forget, remember and the lead tools.
     Ask,
-    /// A discovery run: search, evidence search, relate, forget and propose.
+    /// A discovery run: search, evidence search, relate, forget, propose and propose_label.
     Discovery,
 }
 
@@ -507,27 +507,45 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
                 entry,
             ));
         }
-        ToolKit::Discovery => tools.push(memory_spec(
-            "memory_propose",
-            "Record what you found: map entries, each citing the evidence of the call that returned it, and a note per source.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "entries": { "type": "array", "maxItems": PROPOSE_MAX_ENTRIES, "items": entry },
-                    "notes": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "source": { "type": "string" },
-                                "body": { "type": "string", "maxLength": NOTE_MAX_CHARS },
+        ToolKit::Discovery => tools.extend([
+            memory_spec(
+                "memory_propose",
+                "Record what you found: map entries, each citing the evidence of the call that returned it, and a note per source.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "entries": { "type": "array", "maxItems": PROPOSE_MAX_ENTRIES, "items": entry },
+                        "notes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "source": { "type": "string" },
+                                    "body": { "type": "string", "maxLength": NOTE_MAX_CHARS },
+                                },
+                                "required": ["source", "body"],
                             },
-                            "required": ["source", "body"],
                         },
                     },
-                },
-            }),
-        )),
+                }),
+            ),
+            memory_spec(
+                "propose_label",
+                "Suggest a label or tag a human should add on a resource so it can be found by name; cite the evidence of the call that showed the resource; a human decides.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string" },
+                        "target": { "type": "string", "maxLength": 200 },
+                        "key": { "type": "string", "maxLength": 63 },
+                        "value": { "type": "string", "maxLength": 200 },
+                        "reason": { "type": "string", "maxLength": 500 },
+                        "evidence_id": { "type": "integer" }
+                    },
+                    "required": ["source", "target", "key", "value", "reason", "evidence_id"]
+                }),
+            ),
+        ]),
     }
     tools
 }
