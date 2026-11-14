@@ -1,0 +1,8 @@
+# Scenario simulator (dev/sim/sim.py): MCP servers over the seeded VictoriaMetrics/VictoriaLogs.
+servers:
+  - id: sim-victoriametrics
+    name: VictoriaMetrics (sim)
+    url: http://127.0.0.1:18793/mcp
+  - id: sim-victorialogs
+    name: VictoriaLogs (sim)
+    url: http://127.0.0.1:18792/mcp

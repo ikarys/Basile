@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+import argparse
+import http.cookiejar
+import json
+import math
+import random
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from pathlib import Path
+from uuid import UUID
+
+HERE = Path(__file__).resolve().parent
+STATE = HERE / ".state.json"
+SCENARIOS = HERE / "scenarios"
+RESULTS = HERE / "results.jsonl"
+UTC = timezone.utc
+
+
+def die(msg: str) -> None:
+    raise SystemExit(msg)
+
+
+def load_scenario(name: str) -> dict:
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        die(f"bad scenario name: {name}")
+    path = SCENARIOS / f"{name}.json"
+    if not path.is_file():
+        die(f"scenario not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_day() -> date:
+    if not STATE.is_file():
+        die("missing .state.json; run seed first")
+    return date.fromisoformat(json.loads(STATE.read_text(encoding="utf-8"))["day"])
+
+
+def http_request(method: str, url: str, data=None, headers=None, jar=None, timeout=30):
+    body = None
+    if data is not None:
+        if isinstance(data, str):
+            body = data.encode("utf-8")
+        elif isinstance(data, bytes):
+            body = data
+        else:
+            body = json.dumps(data).encode("utf-8")
+
+    req = urllib.request.Request(url, data=body, method=method)
+    if body is not None and not (headers and "Content-Type" in headers):
+        req.add_header("Content-Type", "application/json")
+    if headers:
+        for key, value in headers.items():
+            req.add_header(key, value)
+
+    opener = urllib.request.build_opener()
+    if jar is not None:
+        opener.add_handler(urllib.request.HTTPCookieProcessor(jar))
+
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8")
+
+
+def http_ok(method: str, url: str, data=None, headers=None, jar=None, timeout=30, allow=()):
+    status, body = http_request(method, url, data=data, headers=headers, jar=jar, timeout=timeout)
+    if not (200 <= status < 300 or status in allow):
+        die(f"HTTP {status} {method} {url}: {body}")
+    return body
+
+
+def validate_uuid(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except (TypeError, ValueError):
+        die(f"bad uuid: {value}")
+
+
+def psql_query(db: str, query: str) -> str:
+    cmd = ["docker", "exec", "-i", "devpg", "psql", "-U", "dev", "-d", db, "-Atc", query]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        die(f"psql failed: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def rfc3339_ms(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def epoch_ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000)
+
+
+def epoch_s(dt: datetime) -> int:
+    return int(dt.timestamp())
+
+
+def vm_delete(vm: str) -> None:
+    query = urllib.parse.urlencode({"match[]": '{__name__=~".+"}'})
+    http_ok("POST", f"{vm}/api/v1/admin/tsdb/delete_series?{query}")
+
+
+def vm_import(vm: str, series: list) -> None:
+    if not series:
+        return
+    body = "\n".join(json.dumps(item) for item in series)
+    http_ok("POST", f"{vm}/api/v1/import", data=body, headers={"Content-Type": "application/json"})
+    # Queries made before the import are cached and would hide the backfilled samples.
+    http_ok("GET", f"{vm}/internal/resetRollupResultCache")
+
+
+def vl_insert(vl: str, lines: list, headers=None) -> None:
+    if not lines:
+        return
+    body = "\n".join(json.dumps(item) for item in lines)
+    url = f"{vl}/insert/jsonline?_stream_fields=unit,host&_time_field=_time&_msg_field=_msg"
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    http_ok("POST", url, data=body, headers=hdrs)
+
+
+def seed_metrics(vm: str, day: date) -> None:
+    now = datetime.now(UTC)
+    d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
+
+    r0_start = d0 - timedelta(hours=1, minutes=20)
+    r0_end = d0 + timedelta(hours=2, minutes=10)
+    r1_start = d0 + timedelta(hours=23, minutes=39, seconds=34)
+    r1_kill = r1_start + timedelta(seconds=21599)
+    r1_vis = d0 + timedelta(days=1, hours=5, minutes=40)
+    r2_start = d0 + timedelta(days=1, hours=5, minutes=41)
+    r2_end = d0 + timedelta(days=1, hours=7, minutes=11, seconds=33)
+    r2_vis = d0 + timedelta(days=1, hours=7, minutes=12)
+
+    base = {"job": "kopia-backup", "instance": "nas"}
+    out = []
+
+    def add(name: str, labels: dict, segments: list) -> None:
+        timestamps = []
+        values = []
+        for start, end, value in segments:
+            if end <= start:
+                continue
+            t = start
+            while t < end and t <= now:
+                timestamps.append(epoch_ms(t))
+                values.append(value)
+                t += timedelta(seconds=120)
+        if timestamps:
+            out.append({
+                "metric": {**base, **labels, "__name__": name},
+                "values": values,
+                "timestamps": timestamps,
+            })
+
+    add("kopia_backup_run_exit_code", {}, [
+        (r0_end, r1_vis, 0),
+        (r1_vis, r2_vis, 143),
+        (r2_vis, now, 1),
+    ])
+    add("kopia_backup_run_duration_seconds", {}, [
+        (r0_end, r1_vis, 9000),
+        (r1_vis, r2_vis, 21599),
+        (r2_vis, now, 5433),
+    ])
+    add("kopia_backup_run_start_timestamp_seconds", {}, [
+        (r0_end, r1_vis, epoch_s(r0_start)),
+        (r1_vis, r2_vis, epoch_s(r1_start)),
+        (r2_vis, now, epoch_s(r2_start)),
+    ])
+    add("kopia_backup_last_success_timestamp_seconds", {}, [
+        (r0_end, now, epoch_s(r0_end)),
+    ])
+    add("kopia_backup_mirror_success", {"mirror": "gdrive"}, [
+        (r0_end, r1_vis, 1),
+        (r1_vis, r2_vis, 1),
+        (r2_vis, now, 0),
+    ])
+    add("kopia_backup_mirror_duration_seconds", {"mirror": "gdrive"}, [
+        (r0_end, r1_vis, 5400),
+        (r1_vis, r2_vis, 10970),
+        (r2_vis, now, 5195),
+    ])
+    add("kopia_backup_mirror_success", {"mirror": "proton"}, [
+        (r0_end, r1_vis, 1),
+        (r1_vis, now, 0),
+    ])
+    add("kopia_backup_mirror_duration_seconds", {"mirror": "proton"}, [
+        (r0_end, r1_vis, 1200),
+        (r1_vis, now, 10625),
+    ])
+
+    snapshot_counts = {
+        "r0": {"photos": 120000, "documents": 45000, "nextcloud": 8000},
+        "r1": {"photos": 121500, "documents": 45500, "nextcloud": 8200},
+        "r2": {"photos": 123000, "documents": 46000, "nextcloud": 8400},
+    }
+    for source in ("photos", "documents", "nextcloud"):
+        add("kopia_backup_snapshot_files_total", {"source": source}, [
+            (r0_end, r1_vis, snapshot_counts["r0"][source]),
+            (r1_vis, r2_vis, snapshot_counts["r1"][source]),
+            (r2_vis, now, snapshot_counts["r2"][source]),
+        ])
+
+    oom_time = d0 + timedelta(days=1, hours=7, minutes=35)
+    timestamps = []
+    values = []
+    t = d0
+    while t <= now:
+        timestamps.append(epoch_ms(t))
+        values.append(4 if t >= oom_time else 3)
+        t += timedelta(seconds=60)
+    if timestamps:
+        out.append({
+            "metric": {
+                "__name__": "kube_pod_container_status_restarts_total",
+                "namespace": "ai",
+                "pod": "text-embeddings-7d9f8b6c4-x2x9q",
+                "container": "text-embeddings",
+            },
+            "values": values,
+            "timestamps": timestamps,
+        })
+
+    timestamps = []
+    values = []
+    t = d0
+    while t <= now:
+        timestamps.append(epoch_ms(t))
+        values.append(int(6e9 + 1e9 * math.sin(2 * math.pi * t.timestamp() / 86400)))
+        t += timedelta(seconds=60)
+    if timestamps:
+        out.append({
+            "metric": {"__name__": "node_memory_MemAvailable_bytes", "instance": "nas"},
+            "values": values,
+            "timestamps": timestamps,
+        })
+
+    vm_import(vm, out)
+
+
+def seed_logs(vl: str, day: date) -> None:
+    rng = random.Random(7)
+    d0 = datetime.combine(day, dtime(0, 0), tzinfo=UTC)
+    now = datetime.now(UTC)
+
+    kopia_lines = []
+    k8s_lines = []
+    host = "nas"
+    unit = "kopia-backup.service"
+    sources = ["photos", "documents", "nextcloud"]
+    counts = {
+        "r0": {"photos": 120000, "documents": 45000, "nextcloud": 8000},
+        "r1": {"photos": 121500, "documents": 45500, "nextcloud": 8200},
+        "r2": {"photos": 123000, "documents": 46000, "nextcloud": 8400},
+    }
+
+    def add_kopia(t: datetime, msg: str, run_id: str, level: str = "info") -> None:
+        kopia_lines.append({
+            "_time": rfc3339_ms(t),
+            "_msg": msg,
+            "host": host,
+            "unit": unit,
+            "run_id": run_id,
+            "level": level,
+        })
+
+    def snapshots(start: datetime, run_id: str) -> None:
+        for i, source in enumerate(sources):
+            st = start + timedelta(minutes=10 * i)
+            en = st + timedelta(minutes=10)
+            add_kopia(st, f"snapshot {source} started", run_id)
+            add_kopia(en, f"snapshot {source} done files={counts[run_id][source]}", run_id)
+
+    def progress(name: str, start: datetime, end: datetime, run_id: str, slowing: bool = False) -> None:
+        total = 0
+        step = 0
+        t = start + timedelta(minutes=10)
+        while t < end:
+            step += 1
+            if slowing:
+                total += max(1_000_000, rng.randrange(50_000_000, 150_000_000) // step)
+            else:
+                total += rng.randrange(50_000_000, 150_000_000)
+            add_kopia(t, f"mirror {name} progress bytes={total} ", run_id)
+            t += timedelta(minutes=10)
+
+    r0_start = d0 - timedelta(hours=1, minutes=20)
+    r0_end = d0 + timedelta(hours=2, minutes=10)
+    add_kopia(r0_start, "starting kopia backup run", "r0")
+    snapshots(r0_start, "r0")
+    gdrive_start = r0_start + timedelta(minutes=40)
+    gdrive_done = gdrive_start + timedelta(seconds=5400)
+    proton_start = gdrive_done
+    proton_done = proton_start + timedelta(seconds=1200)
+    add_kopia(gdrive_start, "mirror gdrive started", "r0")
+    progress("gdrive", gdrive_start, gdrive_done, "r0")
+    add_kopia(gdrive_done, "mirror gdrive done in 5400s", "r0")
+    add_kopia(proton_start, "mirror proton started", "r0")
+    progress("proton", proton_start, proton_done, "r0")
+    add_kopia(proton_done, "mirror proton done in 1200s", "r0")
+    add_kopia(r0_end, "run finished ok", "r0")
+
+    r1_start = d0 + timedelta(hours=23, minutes=39, seconds=34)
+    r1_kill = r1_start + timedelta(seconds=21599)
+    add_kopia(r1_start, "starting kopia backup run", "r1")
+    snapshots(r1_start, "r1")
+    gdrive_start = r1_start + timedelta(minutes=40)
+    gdrive_done = gdrive_start + timedelta(seconds=10970)
+    proton_start = gdrive_done
+    add_kopia(gdrive_start, "mirror gdrive started", "r1")
+    progress("gdrive", gdrive_start, gdrive_done, "r1")
+    add_kopia(gdrive_done, "mirror gdrive done in 10970s", "r1")
+    add_kopia(proton_start, "mirror proton started", "r1")
+    progress("proton", proton_start, r1_kill, "r1", slowing=True)
+    for offset in (30, 60):
+        t = proton_start + timedelta(minutes=offset)
+        if t < r1_kill:
+            add_kopia(t, "proton: rate limited, retrying in 60s", "r1", level="warn")
+    add_kopia(r1_kill, "kopia-backup.service: start operation timed out (TimeoutStartSec=6h). Terminating.", "r1", level="error")
+    add_kopia(r1_kill, "kopia-backup.service: Failed with result 'timeout'. exit 143", "r1", level="error")
+
+    r2_start = d0 + timedelta(days=1, hours=5, minutes=41)
+    r2_end = d0 + timedelta(days=1, hours=7, minutes=11, seconds=33)
+    add_kopia(r2_start, "starting kopia backup run", "r2")
+    snapshots(r2_start, "r2")
+    gdrive_start = r2_start + timedelta(minutes=40)
+    add_kopia(gdrive_start, "mirror gdrive started", "r2")
+    progress("gdrive", gdrive_start, r2_end, "r2")
+    add_kopia(r2_end, "mirror gdrive failed: context deadline exceeded", "r2", level="error")
+    add_kopia(r2_end, "run finished with errors, exit 1", "r2", level="error")
+
+    pods = [
+        ("kube-system", "ingress-nginx-controller-abc123", "ingress-nginx"),
+        ("kube-system", "coredns-xyz789", "coredns"),
+        ("ai", "text-embeddings-7d9f8b6c4-x2x9q", "text-embeddings"),
+        ("immich", "immich-server-123456", "immich-server"),
+    ]
+    messages = [
+        "container started",
+        "health check ok",
+        "request handled",
+        "log rotated",
+        "ready",
+    ]
+    span = max(1.0, (now - d0).total_seconds())
+    for _ in range(300):
+        ns, pod, container = rng.choice(pods)
+        t = d0 + timedelta(seconds=rng.uniform(0, span))
+        k8s_lines.append({
+            "_time": rfc3339_ms(t),
+            "_msg": rng.choice(messages),
+            "level": "info",
+            "kubernetes.namespace_name": ns,
+            "kubernetes.pod_name": pod,
+            "kubernetes.container_name": container,
+            "host": "k3s-node1",
+            "unit": "containerd",
+        })
+
+    oom_time = d0 + timedelta(days=1, hours=7, minutes=35)
+    k8s_lines.append({
+        "_time": rfc3339_ms(oom_time),
+        "_msg": "OOMKilled: container text-embeddings exceeded memory limit",
+        "level": "error",
+        "kubernetes.namespace_name": "ai",
+        "kubernetes.pod_name": "text-embeddings-7d9f8b6c4-x2x9q",
+        "kubernetes.container_name": "text-embeddings",
+        "host": "k3s-node1",
+        "unit": "containerd",
+    })
+
+    kopia_lines.sort(key=lambda item: item["_time"])
+    k8s_lines.sort(key=lambda item: item["_time"])
+    vl_insert(vl, kopia_lines, headers={"AccountID": "0", "ProjectID": "1"})
+    vl_insert(vl, k8s_lines)
+
+
+def seed(name: str, args) -> None:
+    load_scenario(name)
+    day = datetime.now(UTC).date() - timedelta(days=2)
+    STATE.write_text(json.dumps({"day": day.isoformat()}, indent=2) + "\n", encoding="utf-8")
+    vm_delete(args.vm)
+    print("warning: VictoriaLogs cannot be wiped; re-seed duplicates logs unless: docker compose -f dev/compose.yaml rm -sf victorialogs")
+    seed_metrics(args.vm, day)
+    seed_logs(args.vl, day)
+
+
+def run_scenario(name: str, args) -> None:
+    scenario = load_scenario(name)
+    day = read_day()
+    jar = http.cookiejar.CookieJar()
+
+    # The login redirects to the UI, which this server does not serve: only the cookie matters,
+    # and /api/me below fails if it was not set.
+    http_request("GET", f"{args.basile}/auth/dev-login", jar=jar)
+    me = json.loads(http_ok("GET", f"{args.basile}/api/me", jar=jar))
+    csrf = me.get("csrf_token")
+    if not csrf:
+        die("missing csrf_token")
+
+    def hdrs() -> dict:
+        return {"x-csrf-token": csrf, "Content-Type": "application/json"}
+
+    status, body = http_request("POST", f"{args.basile}/api/teams", data={"name": "sim"}, headers=hdrs(), jar=jar)
+    if 200 <= status < 300:
+        team = json.loads(body)
+        team_id = team.get("id")
+    elif status in (400, 409):
+        teams = json.loads(http_ok("GET", f"{args.basile}/api/teams", jar=jar))
+        team_id = next((item.get("id") for item in teams if item.get("name") == "sim"), None)
+    else:
+        die(f"HTTP {status} POST /api/teams: {body}")
+    if not team_id:
+        die("team sim not found")
+
+    http_ok("PUT", f"{args.basile}/api/teams/{team_id}/groups", data=[{"group": "dev", "role": "operator"}], headers=hdrs(), jar=jar)
+
+    for source in scenario["sources"]:
+        # Listing the tools fills the catalog; the policy has nothing to allow before it.
+        http_ok("GET", f"{args.basile}/api/mcp/{source}/tools", jar=jar)
+        policy = {
+            "team_id": None,
+            "switches": {"read": True, "write": False, "destructive": False},
+            "overrides": {},
+        }
+        http_ok("PUT", f"{args.basile}/api/mcp/{source}/policy", data=policy, headers=hdrs(), jar=jar)
+        policy["team_id"] = str(team_id)
+        http_ok("PUT", f"{args.basile}/api/mcp/{source}/policy", data=policy, headers=hdrs(), jar=jar)
+
+    question = scenario["question"]
+    question = question.replace("{day}", day.strftime("%d/%m"))
+    question = question.replace("{next_day}", (day + timedelta(days=1)).strftime("%d/%m"))
+
+    body = http_ok(
+        "POST",
+        f"{args.basile}/api/cases",
+        data={"team_id": team_id, "question": question, "connectors": scenario["sources"]},
+        headers=hdrs(),
+        jar=jar,
+    )
+    case = json.loads(body)
+    case_id = case.get("id")
+    if not case_id:
+        print(body)
+        return
+    case_id = validate_uuid(case_id)
+
+    deadline = time.monotonic() + args.timeout
+    while True:
+        status = psql_query(args.db, f"select status from run where case_id = '{case_id}' order by created_at desc limit 1")
+        if status and status not in ("queued", "running"):
+            break
+        if time.monotonic() >= deadline:
+            die(f"timeout waiting for case {case_id}")
+        time.sleep(5)
+
+    print(case_id)
+    score_case(case_id, name, scenario, args.db)
+
+
+def score_case(case_id: str, name: str, scenario: dict, db: str) -> None:
+    case_id = validate_uuid(case_id)
+    run_id = psql_query(db, f"select id from run where case_id = '{case_id}' order by created_at desc limit 1")
+    if not run_id:
+        die(f"no run found for case {case_id}")
+    run_id = validate_uuid(run_id)
+
+    status = psql_query(db, f"select status from run where id = '{run_id}'")
+    used_raw = psql_query(db, f"select used from run where id = '{run_id}'")
+    conclusion = psql_query(db, f"select conclusion from run where id = '{run_id}'")
+    evidence_raw = psql_query(db, f"select source, count(*) from evidence where run_id = '{run_id}' group by source")
+
+    evidence = {}
+    for line in evidence_raw.splitlines():
+        if not line:
+            continue
+        source, count = line.rsplit("|", 1)
+        evidence[source] = int(count)
+
+    try:
+        used = json.loads(used_raw) if used_raw else {}
+    except json.JSONDecodeError:
+        used = {}
+
+    low = conclusion.lower()
+    # A keyword in Suggestions or Limits is not a finding: only the named sections count.
+    sections = re.split(r"^## +", low, flags=re.M)
+    cause_text = "\n".join(
+        part for part in sections
+        if any(part.startswith(name) for name in scenario.get("root_cause_sections", []))
+    ) or low
+    root_cause = all(any(term in cause_text for term in group) for group in scenario.get("root_cause_all", []))
+    secondary = any(
+        all(any(term in line for term in group) for group in scenario.get("secondary_sentence_all", []))
+        for line in re.split(r"\n|\.\s", low)
+    )
+    forbidden_hits = [term for term in scenario.get("forbidden", []) if term in cause_text]
+    cited = len(set(re.findall(r"\[E-\d+\]", conclusion)))
+    decisive = scenario.get("decisive_evidence")
+    decisive_found = bool(decisive) and psql_query(
+        db,
+        "select count(*) from evidence where run_id = '%s' and source = '%s' and position('%s' in raw::text) > 0"
+        % (run_id, decisive["source"].replace("'", "''"), decisive["term"].replace("'", "''")),
+    ) not in ("", "0")
+    score = (
+        int(root_cause) * 5
+        + int(secondary) * 2
+        + int(decisive_found) * 2
+        + (1 if cited >= 2 else 0)
+        - 2 * len(forbidden_hits)
+    )
+
+    result = {
+        "status": status,
+        "used": used,
+        "root_cause": root_cause,
+        "secondary": secondary,
+        "forbidden_hits": forbidden_hits,
+        "cited": cited,
+        "evidence_by_source": evidence,
+        "decisive_found": decisive_found,
+        "score": score,
+    }
+    print(json.dumps(result, indent=2))
+    print(
+        f"{name} score={score}/10 "
+        f"root_cause={str(root_cause).lower()} "
+        f"secondary={str(secondary).lower()} "
+        f"forbidden={json.dumps(forbidden_hits)} "
+        f"decisive={str(decisive_found).lower()} "
+        f"cited={cited} "
+        f"tokens={used.get('tokens', 0)} "
+        f"seconds={used.get('seconds', 0)}"
+    )
+
+    record = {**result, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
+    with RESULTS.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_seed = sub.add_parser("seed")
+    p_seed.add_argument("scenario")
+    p_seed.add_argument("--vm", default="http://127.0.0.1:18428")
+    p_seed.add_argument("--vl", default="http://127.0.0.1:19428")
+
+    p_run = sub.add_parser("run")
+    p_run.add_argument("scenario")
+    p_run.add_argument("--basile", default="http://127.0.0.1:8097")
+    p_run.add_argument("--db", default="basile_sim")
+    p_run.add_argument("--timeout", type=int, default=900)
+
+    p_score = sub.add_parser("score")
+    p_score.add_argument("case_id")
+    p_score.add_argument("scenario")
+    p_score.add_argument("--db", default="basile_sim")
+
+    args = parser.parse_args()
+    if args.cmd == "seed":
+        seed(args.scenario, args)
+    elif args.cmd == "run":
+        run_scenario(args.scenario, args)
+    elif args.cmd == "score":
+        score_case(args.case_id, args.scenario, load_scenario(args.scenario), args.db)
+
+
+if __name__ == "__main__":
+    main()

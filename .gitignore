@@ -3,3 +3,6 @@
 *.db
 node_modules/
 web/dist/
+dev/sim/.state.json
+dev/sim/results.jsonl
+__pycache__/
