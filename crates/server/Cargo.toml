@@ -45,7 +45,7 @@ http-body-util.workspace = true
 tower.workspace = true
 serde_urlencoded = "0.7"
 # 0.9, not 0.10: the version openidconnect already pulls in, so no second RSA stack is compiled
-rsa = { version = "0.9", features = ["getrandom"] }
+rsa = { version = "0.10", features = ["getrandom"] }
 # tests count rows directly; production code reaches the database only through store
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 
