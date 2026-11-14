@@ -3,6 +3,27 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A `Copy` enum with a stable string form for storage and JSON.
+macro_rules! string_enum {
+    ($(#[$m:meta])* $name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            /// Stable string form used in storage and JSON.
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $s),+ }
+            }
+
+            /// Parse from the stable string form.
+            pub fn parse(s: &str) -> Option<Self> {
+                match s { $($s => Some(Self::$variant),)+ _ => None }
+            }
+        }
+    };
+}
+
 pub mod citations;
 pub mod confidence;
 pub mod investigation;
@@ -10,6 +31,7 @@ pub mod memory;
 pub mod password;
 pub mod plan;
 pub mod policy;
+pub mod proposal;
 pub mod run;
 pub mod settings;
 pub mod tools;

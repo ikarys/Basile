@@ -696,3 +696,39 @@ export const getSettings = (signal?: AbortSignal) =>
   getJson<Setting[]>("/api/platform/settings", signal);
 export const putSetting = (csrf: string, key: string, value: number | null) =>
   send("PUT", `/api/platform/settings/${encodeURIComponent(key)}`, csrf, { value });
+
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+export interface LabelSuggestion {
+  source: string;
+  target: string;
+  key: string;
+  value: string;
+  reason: string;
+}
+
+export interface Proposal {
+  id: string;
+  kind: "label_suggestion";
+  team_id: string | null;
+  team_name: string | null;
+  case_id: string | null;
+  run_id: string | null;
+  payload: LabelSuggestion;
+  justification: number[];
+  status: ProposalStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+export const fetchProposals = (filter: { status?: ProposalStatus; caseId?: string }, signal?: AbortSignal) => {
+  const params = new URLSearchParams();
+  if (filter.status) params.set("status", filter.status);
+  if (filter.caseId) params.set("case_id", filter.caseId);
+  const query = params.toString();
+  return getJson<Proposal[]>(`/api/proposals${query ? `?${query}` : ""}`, signal);
+};
+
+export const decideProposal = (csrf: string, id: string, decision: "approve" | "reject") =>
+  send<void>("PUT", `/api/proposals/${encodeURIComponent(id)}`, csrf, { decision });

@@ -8,6 +8,7 @@ pub mod local_accounts;
 pub mod map;
 pub mod mcp_servers;
 pub mod models;
+pub mod proposals;
 pub mod relations;
 pub mod secret_box;
 pub mod sessions;

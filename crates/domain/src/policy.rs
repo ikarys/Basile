@@ -26,6 +26,7 @@ pub enum Action {
     ViewAudit,
     ManagePlatform,
     CloseCase,
+    DecideProposal,
 }
 
 impl Action {
@@ -39,6 +40,7 @@ impl Action {
             Self::ViewAudit => "view_audit",
             Self::ManagePlatform => "manage_platform",
             Self::CloseCase => "close_case",
+            Self::DecideProposal => "decide_proposal",
         }
     }
 }
@@ -64,7 +66,9 @@ pub fn can(principal: &Principal, action: Action, scope: Scope) -> bool {
         (Action::ViewPortal, Scope::Platform) => !access.memberships.is_empty(),
         (Action::ViewTeam, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Viewer),
         (Action::RunTool, Scope::Team(t)) => team_role(t) >= Some(TeamRole::Operator),
-        (Action::ManageTeamTools, Scope::Team(t)) => team_role(t) >= Some(TeamRole::TeamAdmin),
+        (Action::ManageTeamTools | Action::DecideProposal, Scope::Team(t)) => {
+            team_role(t) >= Some(TeamRole::TeamAdmin)
+        }
         (Action::CloseCase, Scope::Case { team, is_author }) => {
             let role = team_role(team);
             role >= Some(TeamRole::TeamAdmin) || (is_author && role >= Some(TeamRole::Operator))
@@ -79,7 +83,7 @@ mod tests {
     use crate::{Access, Membership, TeamRole};
     use uuid::Uuid;
 
-    const ACTIONS: [Action; 7] = [
+    const ACTIONS: [Action; 8] = [
         Action::ViewPortal,
         Action::RunTool,
         Action::ViewTeam,
@@ -87,6 +91,7 @@ mod tests {
         Action::ViewAudit,
         Action::ManagePlatform,
         Action::CloseCase,
+        Action::DecideProposal,
     ];
 
     #[test]
@@ -101,7 +106,8 @@ mod tests {
                 "manage_team_tools",
                 "view_audit",
                 "manage_platform",
-                "close_case"
+                "close_case",
+                "decide_proposal"
             ]
         );
     }
@@ -137,7 +143,9 @@ mod tests {
             (Action::ViewPortal, Scope::Platform) => true,
             (Action::ViewTeam, Scope::Team(t)) => t == a && role >= TeamRole::Viewer,
             (Action::RunTool, Scope::Team(t)) => t == a && role >= TeamRole::Operator,
-            (Action::ManageTeamTools, Scope::Team(t)) => t == a && role >= TeamRole::TeamAdmin,
+            (Action::ManageTeamTools | Action::DecideProposal, Scope::Team(t)) => {
+                t == a && role >= TeamRole::TeamAdmin
+            }
             _ => false,
         }
     }
