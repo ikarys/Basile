@@ -16,6 +16,14 @@ Then run:
 - `just hooks`
 - `just dev`
 
+## Branches
+
+The project is trunk-based: `main` is always releasable and every change reaches it within a day or two.
+
+- Branch from an up-to-date `main`, one change per branch (a fix, a feature slice), and keep it short-lived.
+- Work that takes longer lands in small steps that each pass the checks; an unfinished feature stays unreachable from the UI until it is done, rather than living on a long branch.
+- Merge into `main` as soon as the checks below and the CI pass, then delete the branch.
+
 ## Before opening a pull request
 
 Run:
