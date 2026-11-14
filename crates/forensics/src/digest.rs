@@ -24,6 +24,10 @@ const ERROR_WORDS: [&str; 8] = [
 const MESSAGE_KEYS: [&str; 6] = ["message", "msg", "_msg", "log", "line", "_message"];
 const LABEL_OBJECTS: [&str; 3] = ["metric", "labels", "stream"];
 const TIME_KEYS: [&str; 4] = ["@timestamp", "timestamp", "time", "_time"];
+/// Field of a log pattern row holding how many lines the pattern matched.
+pub const PATTERN_COUNT: &str = "basile_count";
+/// Field of a log pattern row holding the pattern's last occurrence.
+pub const PATTERN_LAST: &str = "basile_last";
 
 /// Reduce `raw` (already redacted) to at most `max_chars` characters. A result that fits after
 /// whitespace collapse is returned as `compact` would; otherwise the first line is a header
@@ -133,6 +137,8 @@ fn text_shape(raw: &str, ctx: &Ctx) -> String {
             ts: None,
             line: l.to_string(),
             labels: 0,
+            count: 1,
+            last: None,
         })
         .collect();
     logs(entries, &[Vec::new()], ctx)
@@ -308,6 +314,10 @@ pub(crate) struct Entry {
     pub(crate) ts: Option<String>,
     pub(crate) line: String,
     pub(crate) labels: usize,
+    /// Lines this entry stands for: 1, or a pattern row's count.
+    pub(crate) count: usize,
+    /// Last occurrence of a pattern row; `ts` is then the first.
+    pub(crate) last: Option<String>,
 }
 
 pub(crate) type LabelSets = Vec<Vec<(String, String)>>;
@@ -325,6 +335,8 @@ pub(crate) fn log_entries(items: &[Value]) -> (Vec<Entry>, LabelSets) {
                         ts: Some(vstr(t)),
                         line: s.to_string(),
                         labels: sets.len() - 1,
+                        count: 1,
+                        last: None,
                     });
                 }
             }
@@ -334,10 +346,22 @@ pub(crate) fn log_entries(items: &[Value]) -> (Vec<Entry>, LabelSets) {
                 .iter()
                 .find_map(|k| el.get(*k).or_else(|| src.get(*k))?.as_str())
                 .map(str::to_string);
+            // A pattern row (see `PATTERN_COUNT`) stands for many lines; the cap keeps a
+            // hostile count from overflowing the sums.
+            let count = el
+                .get(PATTERN_COUNT)
+                .and_then(numeric)
+                .map_or(1, |n| n.clamp(1.0, 1e9) as usize);
+            let last = el
+                .get(PATTERN_LAST)
+                .and_then(Value::as_str)
+                .map(str::to_string);
             entries.push(Entry {
                 ts,
                 line: m.to_string(),
                 labels: 0,
+                count,
+                last,
             });
         }
     }
@@ -451,15 +475,19 @@ pub(crate) fn templates(entries: &[Entry]) -> Vec<Template> {
         let tokens: Vec<String> = e.line.split_whitespace().map(mask).collect();
         let key = tokens.join(" ");
         let at: Occurrence = (i, e.ts.as_ref().map(|t| cap(t, 40).0));
+        let until: Occurrence = match &e.last {
+            Some(last) => (i, Some(cap(last, 40).0)),
+            None => at.clone(),
+        };
         match index.get(&key) {
             Some(&g) => {
                 let t = &mut groups[g];
-                t.count += 1;
+                t.count += e.count;
                 if before(&at, &t.first) {
-                    t.first = at.clone();
+                    t.first = at;
                 }
-                if before(&t.last, &at) {
-                    t.last = at;
+                if before(&t.last, &until) {
+                    t.last = until;
                 }
                 if t.labels != Some(e.labels) {
                     t.labels = None;
@@ -470,9 +498,9 @@ pub(crate) fn templates(entries: &[Entry]) -> Vec<Template> {
                 let lower = e.line.to_lowercase();
                 groups.push(Template {
                     tokens,
-                    count: 1,
-                    first: at.clone(),
-                    last: at,
+                    count: e.count,
+                    first: at,
+                    last: until,
                     example: clean(&e.line),
                     labels: Some(e.labels),
                     error: ERROR_WORDS.iter().any(|w| lower.contains(w)),
@@ -496,7 +524,8 @@ pub(crate) fn templates(entries: &[Entry]) -> Vec<Template> {
 fn logs(entries: Vec<Entry>, sets: &[Vec<(String, String)>], ctx: &Ctx) -> String {
     let mut tpls = templates(&entries);
     tpls.sort_by_key(|t| (!t.error, Reverse(t.count)));
-    let what = format!("{} lines → {} templates", entries.len(), tpls.len());
+    let lines: usize = entries.iter().map(|e| e.count).sum();
+    let what = format!("{lines} lines → {} templates", tpls.len());
     let items: Vec<(String, usize)> = tpls
         .iter()
         .map(|t| {
@@ -998,6 +1027,8 @@ mod tests {
             ts: None,
             line: format!("{ts} peer {ip} job {id} retried {n} times"),
             labels: 0,
+            count: 1,
+            last: None,
         };
         let entries = [
             line(
