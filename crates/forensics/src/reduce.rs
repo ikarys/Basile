@@ -17,6 +17,8 @@ const MIN_POINTS: usize = 30;
 const PLAN_CHARS: usize = 400;
 const LIMITS_CHARS: usize = 2_000;
 const HEADING_CHARS: usize = 64;
+const MAX_EVENTS: usize = 12;
+const TIMELINE_CHARS: usize = 1_500;
 
 /// One fetched window result plus its optional baseline.
 #[derive(Clone, Copy)]
@@ -33,6 +35,11 @@ pub struct Fetched<'a> {
     pub raw: &'a str,
     /// Baseline evidence id and raw text, if present.
     pub baseline: Option<(i64, &'a str)>,
+}
+
+struct Event {
+    at: String,
+    what: String,
 }
 
 /// Plan-level limits that should be surfaced as facts.
@@ -57,23 +64,61 @@ pub fn brief(plan: &str, fetched: &[Fetched<'_>], limits: &Limits<'_>) -> String
     let per_block = if fetched.is_empty() {
         0
     } else {
-        remaining / fetched.len()
+        remaining.saturating_sub(TIMELINE_CHARS) / fetched.len()
     };
 
     let mut out = plan_line;
+    let mut events: Vec<(Fetched<'_>, Event)> = Vec::new();
     for f in fetched {
         let heading = heading(f);
         out.push('\n');
         out.push_str(&heading);
-        let content = block(f, per_block.saturating_sub(heading.chars().count() + 1));
+        let (content, block_events) =
+            block(f, per_block.saturating_sub(heading.chars().count() + 1));
         if !content.is_empty() {
             out.push('\n');
             out.push_str(&content);
         }
+        events.extend(block_events.into_iter().map(|e| (*f, e)));
+    }
+    let timeline_section = timeline_section(&events);
+    if !timeline_section.is_empty() {
+        out.push('\n');
+        out.push_str(&timeline_section);
     }
     out.push('\n');
     out.push_str(&limits_section);
     cap(&out, BRIEF_MAX_CHARS).0
+}
+
+fn timeline_section(events: &[(Fetched<'_>, Event)]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for (f, e) in events {
+        // shown() can fall back to a line number; only real timestamps order.
+        if !e.at.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        lines.push(format!(
+            "{} {}/{}/{}: {} {}",
+            e.at,
+            cap(f.source, HEADING_CHARS).0,
+            cap(f.subject, HEADING_CHARS).0,
+            cap(f.signal, HEADING_CHARS).0,
+            e.what,
+            cite(f)
+        ));
+    }
+    // ponytail: non-UTC offsets would misorder in string sort; parse to epoch if a source returns them.
+    lines.sort();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut section = vec!["### Timeline".to_string()];
+    section.extend(lines.iter().take(MAX_EVENTS).cloned());
+    if lines.len() > MAX_EVENTS {
+        section.push(format!("… {} more events", lines.len() - MAX_EVENTS));
+    }
+    cap(&section.join("\n"), TIMELINE_CHARS).0
 }
 
 fn plan_line(plan: &str) -> String {
@@ -127,11 +172,11 @@ fn join_semi(items: &[String]) -> String {
     items.join("; ")
 }
 
-fn block(f: &Fetched, budget: usize) -> String {
+fn block(f: &Fetched, budget: usize) -> (String, Vec<Event>) {
     let c = cite(f);
     let base = f.baseline.map(|(_, raw)| rows(raw));
     match rows(f.raw) {
-        Rows::Empty => format!("no data {c}"),
+        Rows::Empty => (format!("no data {c}"), Vec::new()),
         Rows::Logs(window) => {
             let baseline = base.map(|b| match b {
                 Rows::Logs(e) => e,
@@ -146,7 +191,7 @@ fn block(f: &Fetched, budget: usize) -> String {
             };
             series_lines(&window, &baseline, &c, budget)
         }
-        Rows::Records => records_lines(f.raw, &c, budget),
+        Rows::Records => (records_lines(f.raw, &c, budget), Vec::new()),
     }
 }
 
@@ -244,9 +289,14 @@ struct TemplateRow {
 }
 
 /// `baseline` is `None` when no baseline was fetched, empty when it returned nothing.
-fn log_lines(entries: &[Entry], baseline: Option<&[Entry]>, cite: &str, budget: usize) -> String {
+fn log_lines(
+    entries: &[Entry],
+    baseline: Option<&[Entry]>,
+    cite: &str,
+    budget: usize,
+) -> (String, Vec<Event>) {
     if entries.is_empty() {
-        return format!("no data {cite}");
+        return (format!("no data {cite}"), Vec::new());
     }
     let mut rows: Vec<TemplateRow> = templates(entries)
         .into_iter()
@@ -284,8 +334,27 @@ fn log_lines(entries: &[Entry], baseline: Option<&[Entry]>, cite: &str, budget: 
         None => format!("{} lines, {} templates {cite}", entries.len(), rows.len()),
     };
     let mut items: Vec<(String, usize)> = vec![(header, 0)];
+    let mut events = Vec::new();
     for r in rows.iter().take(MAX_TEMPLATES) {
         items.push((log_fact_line(r, baseline.is_some(), cite), r.template.count));
+        let new = match baseline {
+            Some(_) => r.baseline == 0,
+            None => r.template.error,
+        };
+        if new {
+            let at = iso(&shown(&r.template.first));
+            let what = format!(
+                "first \"{}\" ({} lines{})",
+                cap(&r.template.example, 80).0,
+                r.template.count,
+                if r.template.error {
+                    ", error words"
+                } else {
+                    ""
+                }
+            );
+            events.push(Event { at, what });
+        }
     }
     if let Some(rest) = rows.get(MAX_TEMPLATES..).filter(|r| !r.is_empty()) {
         let m: usize = rest.iter().map(|r| r.template.count).sum();
@@ -303,7 +372,10 @@ fn log_lines(entries: &[Entry], baseline: Option<&[Entry]>, cite: &str, budget: 
             unmatched,
         ));
     }
-    fill(&items, budget, |n, _| format!("… {n} more {cite}"))
+    (
+        fill(&items, budget, |n, _| format!("… {n} more {cite}")),
+        events,
+    )
 }
 
 fn log_fact_line(r: &TemplateRow, has_baseline: bool, cite: &str) -> String {
@@ -375,9 +447,9 @@ fn series_lines(
     baseline: &[SeriesData],
     cite: &str,
     budget: usize,
-) -> String {
+) -> (String, Vec<Event>) {
     if window.is_empty() {
-        return format!("no data {cite}");
+        return (format!("no data {cite}"), Vec::new());
     }
     let baseline_index: BTreeMap<String, usize> = baseline
         .iter()
@@ -451,8 +523,22 @@ fn series_lines(
     let points: usize = window.iter().map(|s| s.points.len()).sum();
     let header = format!("{} series, {points} points in window {cite}", window.len());
     let mut items: Vec<(String, usize)> = vec![(header, 0)];
+    let mut events = Vec::new();
     for r in rows.iter().take(MAX_SERIES) {
         items.push((series_fact_line(r, cite), r.window.n));
+        if let Some((s, ts)) = &r.shift {
+            let what = format!(
+                "level shift {}->{} {{{}}}",
+                num(s.before),
+                num(s.after),
+                r.labels
+            );
+            events.push(Event { at: iso(ts), what });
+        }
+        if let Some((count, value, ts)) = &r.outliers {
+            let what = format!("{} outlier(s), max {} {{{}}}", count, num(*value), r.labels);
+            events.push(Event { at: iso(ts), what });
+        }
     }
     if rows.len() > MAX_SERIES {
         items.push((
@@ -463,7 +549,10 @@ fn series_lines(
             0,
         ));
     }
-    fill(&items, budget, |n, _| format!("… {n} more {cite}"))
+    (
+        fill(&items, budget, |n, _| format!("… {n} more {cite}")),
+        events,
+    )
 }
 
 fn stats(points: &[(String, f64)]) -> SeriesStats {
@@ -928,5 +1017,63 @@ mod tests {
     fn limits_none_when_empty() {
         let out = brief("plan", &[], &limits());
         assert!(out.ends_with("### Limits\nNone."));
+    }
+
+    #[test]
+    fn timeline_orders_changes_across_sources() {
+        let values: Vec<&str> = std::iter::repeat_n("10", 20)
+            .chain(std::iter::repeat_n("50", 20))
+            .collect();
+        let series = series_raw(&[("job", values.as_slice())]);
+        let logs = log_raw(&["error one", "error two"]);
+        let a = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &series,
+            baseline: None,
+        };
+        let b = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 2,
+            raw: &logs,
+            baseline: None,
+        };
+        let out = brief("plan", &[a, b], &limits());
+        assert!(out.contains("### Timeline"), "{out}");
+        let timeline = out
+            .split("### Timeline")
+            .nth(1)
+            .and_then(|s| s.split("### Limits").next())
+            .expect("timeline section");
+        let log_line = timeline
+            .lines()
+            .find(|l| l.contains("first \"") && l.ends_with("[E-2]"))
+            .expect("log event");
+        let shift_line = timeline
+            .lines()
+            .find(|l| l.contains("level shift") && l.ends_with("[E-1]"))
+            .expect("series event");
+        let log_pos = timeline.find(log_line).expect("log position");
+        let shift_pos = timeline.find(shift_line).expect("shift position");
+        assert!(log_pos < shift_pos, "{out}");
+    }
+
+    #[test]
+    fn no_timeline_without_events() {
+        let window = series_raw(&[("job", &["1"; 40])]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(!out.contains("### Timeline"), "{out}");
     }
 }
