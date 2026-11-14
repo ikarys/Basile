@@ -154,6 +154,7 @@ pub struct McpServer {
     #[field(default = "true")]
     pub enabled: FieldBool,
     pub allowed_tools: Option<FieldJson>,
+    pub fan_out: Option<FieldJson>,
     pub api_key: Option<FieldBytes>,
     pub created_by: Option<FieldUuid>,
     pub created_at: FieldDateTime,

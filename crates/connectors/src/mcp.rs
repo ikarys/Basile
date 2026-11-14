@@ -8,6 +8,13 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt};
 
+/// A per-server fan-out declaration: repeat calls of tools that expose `argument` once per value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FanOut {
+    pub argument: String,
+    pub values: Vec<String>,
+}
+
 /// A configured MCP server.
 #[derive(Clone)]
 pub struct McpServer {
@@ -16,6 +23,7 @@ pub struct McpServer {
     pub url: String,
     token: Option<String>,
     allowed_tools: Option<Vec<String>>,
+    fan_out: Option<FanOut>,
     /// The open session, shared by every clone of this server; `None` until first use.
     session: Arc<tokio::sync::Mutex<Option<RunningService<RoleClient, ()>>>>,
 }
@@ -31,6 +39,7 @@ impl std::fmt::Debug for McpServer {
                 &self.token.as_ref().map(|_| "<redacted>".to_string()),
             )
             .field("allowed_tools", &self.allowed_tools)
+            .field("fan_out", &self.fan_out)
             .finish()
     }
 }
@@ -62,6 +71,8 @@ struct ServerEntry {
     enabled: bool,
     token_env: Option<String>,
     allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    fan_out: Option<FanOut>,
 }
 
 fn default_true() -> bool {
@@ -75,6 +86,41 @@ pub fn valid_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Validate a fan-out declaration; the message names the first problem.
+pub fn check_fan_out(f: &FanOut) -> Result<(), String> {
+    let argument = &f.argument;
+    if argument.is_empty() || argument.chars().count() > 64 {
+        return Err("argument must be 1..=64 characters".into());
+    }
+    match argument.chars().next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return Err("argument must start with a letter".into()),
+    }
+    if !argument
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("argument may contain only ASCII letters, digits, _ or -".into());
+    }
+
+    if f.values.is_empty() || f.values.len() > 8 {
+        return Err("values must have 1..=8 entries".into());
+    }
+    let mut seen = HashSet::new();
+    for value in &f.values {
+        if value.is_empty() || value.chars().count() > 128 {
+            return Err("each value must be 1..=128 characters".into());
+        }
+        if value.chars().any(char::is_control) {
+            return Err("values must not contain control characters".into());
+        }
+        if !seen.insert(value.clone()) {
+            return Err("values must not contain duplicates".into());
+        }
+    }
+    Ok(())
 }
 
 /// Parse and validate the servers file.
@@ -102,6 +148,9 @@ pub fn from_yaml(
         if !entry.url.starts_with("http://") && !entry.url.starts_with("https://") {
             anyhow::bail!("mcp server {id}: url must start with http:// or https://");
         }
+        if let Some(Err(msg)) = entry.fan_out.as_ref().map(check_fan_out) {
+            anyhow::bail!("mcp server {id}: fan_out: {msg}");
+        }
 
         let token_env = entry.token_env;
         let token = match &token_env {
@@ -124,6 +173,7 @@ pub fn from_yaml(
             url: entry.url,
             token,
             allowed_tools: entry.allowed_tools,
+            fan_out: entry.fan_out,
             session: Arc::default(),
         });
     }
@@ -198,6 +248,7 @@ impl McpServer {
         url: String,
         token: Option<String>,
         allowed_tools: Option<Vec<String>>,
+        fan_out: Option<FanOut>,
     ) -> Self {
         Self {
             id,
@@ -205,6 +256,7 @@ impl McpServer {
             url,
             token,
             allowed_tools,
+            fan_out,
             session: Arc::default(),
         }
     }
@@ -217,6 +269,11 @@ impl McpServer {
     /// The tool allowlist, `None` when every tool is allowed.
     pub fn allowed_tools(&self) -> Option<&[String]> {
         self.allowed_tools.as_deref()
+    }
+
+    /// The fan-out declaration, `None` when the server takes no partition argument.
+    pub fn fan_out(&self) -> Option<&FanOut> {
+        self.fan_out.as_ref()
     }
 
     /// Whether a tool name passes the allowlist.
@@ -365,7 +422,7 @@ mod tests {
 
     #[test]
     fn registry_lists_file_then_database_servers() {
-        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None);
+        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None, None);
         let registry = Registry::new(vec![a]);
         let ids = |r: &Registry| {
             r.snapshot()
@@ -375,7 +432,7 @@ mod tests {
         };
         assert_eq!(ids(&registry), vec!["a"]);
 
-        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None);
+        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None, None);
         registry.set_db(vec![b]);
         assert_eq!(ids(&registry), vec!["a", "b"]);
 
@@ -387,10 +444,24 @@ mod tests {
 
     #[test]
     fn registry_drops_a_database_server_that_reuses_a_file_id() {
-        let a = McpServer::new("a".into(), "file".into(), "http://x".into(), None, None);
+        let a = McpServer::new(
+            "a".into(),
+            "file".into(),
+            "http://x".into(),
+            None,
+            None,
+            None,
+        );
         let registry = Registry::new(vec![a]);
-        let a_other = McpServer::new("a".into(), "other".into(), "http://x".into(), None, None);
-        let c = McpServer::new("c".into(), "c".into(), "http://x".into(), None, None);
+        let a_other = McpServer::new(
+            "a".into(),
+            "other".into(),
+            "http://x".into(),
+            None,
+            None,
+            None,
+        );
+        let c = McpServer::new("c".into(), "c".into(), "http://x".into(), None, None, None);
         registry.set_db(vec![a_other, c]);
         let snapshot = registry.snapshot();
         let ids: Vec<String> = snapshot.iter().map(|s| s.id.clone()).collect();
@@ -400,10 +471,10 @@ mod tests {
 
     #[test]
     fn a_snapshot_survives_a_reload() {
-        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None);
+        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None, None);
         let registry = Registry::new(vec![a]);
         let old = registry.snapshot();
-        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None);
+        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None, None);
         registry.set_db(vec![b]);
         assert_eq!(old.len(), 1);
     }
@@ -471,12 +542,71 @@ mod tests {
     }
 
     #[test]
+    fn fan_out_validation_accepts_a_valid_declaration() {
+        let fan_out = FanOut {
+            argument: "tenant".into(),
+            values: vec!["0:0".into(), "0:1".into()],
+        };
+        assert!(check_fan_out(&fan_out).is_ok());
+    }
+
+    #[test]
+    fn fan_out_validation_rejects_an_empty_values_list() {
+        let fan_out = FanOut {
+            argument: "tenant".into(),
+            values: Vec::new(),
+        };
+        let err = check_fan_out(&fan_out).unwrap_err();
+        assert!(err.contains("values"));
+    }
+
+    #[test]
+    fn fan_out_validation_rejects_nine_values() {
+        let fan_out = FanOut {
+            argument: "tenant".into(),
+            values: (0..9).map(|i| i.to_string()).collect(),
+        };
+        let err = check_fan_out(&fan_out).unwrap_err();
+        assert!(err.contains("1..=8"));
+    }
+
+    #[test]
+    fn fan_out_validation_rejects_a_bad_argument_name() {
+        let fan_out = FanOut {
+            argument: "9tenant".into(),
+            values: vec!["0:0".into()],
+        };
+        let err = check_fan_out(&fan_out).unwrap_err();
+        assert!(err.contains("argument"));
+    }
+
+    #[test]
+    fn fan_out_validation_rejects_a_duplicate_value() {
+        let fan_out = FanOut {
+            argument: "tenant".into(),
+            values: vec!["0:0".into(), "0:0".into()],
+        };
+        let err = check_fan_out(&fan_out).unwrap_err();
+        assert!(err.contains("duplicate"));
+    }
+
+    #[test]
+    fn fan_out_is_parsed_from_yaml() {
+        let text = "servers:\n  - id: a\n    name: A\n    url: http://127.0.0.1/mcp\n    fan_out:\n      argument: tenant\n      values: [\"0:0\", \"0:1\"]\n";
+        let servers = from_yaml(text, |_| None).unwrap();
+        let fan_out = servers[0].fan_out().expect("fan_out is set");
+        assert_eq!(fan_out.argument, "tenant");
+        assert_eq!(fan_out.values, vec!["0:0", "0:1"]);
+    }
+
+    #[test]
     fn debug_does_not_contain_token() {
         let server = McpServer::new(
             "a".into(),
             "A".into(),
             "http://127.0.0.1/mcp".into(),
             Some("secret".into()),
+            None,
             None,
         );
         let debug = format!("{server:?}");
@@ -492,6 +622,7 @@ mod tests {
             "http://127.0.0.1:9/mcp".into(),
             None,
             Some(vec!["allowed".into()]),
+            None,
         );
 
         let err = server
@@ -509,12 +640,14 @@ mod tests {
             "http://127.0.0.1/mcp".into(),
             None,
             None,
+            None,
         );
         let b = a.clone();
         let c = McpServer::new(
             "c".into(),
             "C".into(),
             "http://127.0.0.1/mcp".into(),
+            None,
             None,
             None,
         );
@@ -527,7 +660,7 @@ mod tests {
     #[ignore]
     async fn lists_tools_from_live_server() {
         let url = std::env::var("MCP_TEST_URL").expect("MCP_TEST_URL is set");
-        let server = McpServer::new("live".into(), "Live".into(), url, None, None);
+        let server = McpServer::new("live".into(), "Live".into(), url, None, None, None);
 
         let tools = server.list_tools().await.unwrap();
         assert!(!tools.is_empty());

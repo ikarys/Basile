@@ -539,6 +539,15 @@ export const fr: Messages = {
     enabled: "Activé",
     allowedTools: "Outils autorisés",
     allowedToolsHint: "Un outil par ligne. Laissez vide pour autoriser tous les outils.",
+    fanOutArgument: "Argument de fan-out",
+    fanOutValues: "Valeurs de fan-out",
+    fanOutHint:
+      "Répète chaque appel d'un outil qui a cet argument, une fois par valeur, par ex. tenant avec 0:0 et 0:1 pour VictoriaLogs.",
+    fanOutSummary: (argument: string, n: number) =>
+      plural("fr", n, {
+        one: `Fan-out : ${argument}, 1 valeur`,
+        other: `Fan-out : ${argument}, {n} valeurs`,
+      }),
     apiKey: "Clé API",
     apiKeyHint:
       "Envoyée comme Authorization: Bearer. Stockée chiffrée ; jamais affichée à nouveau.",

@@ -52,6 +52,7 @@ Two sources feed one registry:
 | `name`, `url` | `url` is a streamable HTTP endpoint, `http` or `https`. |
 | `enabled` | Disabled servers are kept and hidden from the agent. |
 | `allowed_tools` | Optional allowlist, same meaning as in the file. |
+| `fan_out` | Optional `{argument, values}`: Limier repeats each call of a tool whose input schema has `argument` once per value (1 to 8), e.g. VictoriaLogs tenants. Same meaning as in the file. |
 | `auth_kind` | `none`, `api_key` or `oauth`. |
 | `credential_mode` | `shared` or `per_user`. `api_key` requires `shared`. |
 | `api_key_header` | For `api_key`: header name, default `Authorization` with a `Bearer ` prefix; any other name sends the raw key. |
