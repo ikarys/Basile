@@ -36,6 +36,18 @@ pub struct Request {
     pub signal: Signal,
 }
 
+/// Labels whose value often carries a workload name when the metric name does not.
+pub const NAME_LABELS: [&str; 9] = [
+    "namespace",
+    "exported_namespace",
+    "pod",
+    "container",
+    "job",
+    "exported_job",
+    "service",
+    "app",
+    "persistentvolumeclaim",
+];
 /// Metrics points per series in the window.
 pub const MAX_POINTS: i64 = 300;
 /// Lines per logs query.
@@ -91,7 +103,14 @@ pub fn metrics_requests(
         ],
         Signal::Activity => vec![match alias {
             Some(alias) => alias.to_string(),
-            None => format!("{{__name__=~\".*{n}.*\"}}"),
+            None => std::iter::once(format!("{{__name__=~\".*{n}.*\"}}"))
+                .chain(
+                    NAME_LABELS
+                        .iter()
+                        .map(|label| format!(" or {{{label}=~\"(?i).*{n}.*\"}}")),
+                )
+                .collect::<Vec<_>>()
+                .join(""),
         }],
     };
     queries
@@ -111,12 +130,13 @@ pub fn logs_requests(
     window: &Window,
     keywords: &[String],
 ) -> Vec<Request> {
+    // Word filters are case-sensitive in LogsQL; real lines say ERROR, Error, PANIC, FATAL.
     let signal_part = match signal {
         Signal::Errors => Some(
-            "(error OR fail* OR exception OR panic OR fatal OR timeout OR \"timed out\" OR terminat* OR kill*)",
+            "(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i(\"timed out\") OR i(terminat*) OR i(kill*))",
         ),
-        Signal::Restarts => Some("(restart OR \"Back-off\" OR OOMKilled)"),
-        Signal::Jobs => Some("(started OR finished OR completed OR failed)"),
+        Signal::Restarts => Some("(i(restart) OR i(\"Back-off\") OR i(OOMKilled))"),
+        Signal::Jobs => Some("(i(started) OR i(finished) OR i(completed) OR i(failed))"),
         Signal::Activity => None,
         Signal::Saturation | Signal::Availability => return Vec::new(),
     };
@@ -253,6 +273,87 @@ pub fn candidates(raw: &str, field: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Plain log fields matched by one probe.
+pub const MAX_PLAIN_FIELDS: usize = 8;
+
+/// Widening probe: list all field names (not only stream fields) over the window.
+pub fn plain_field_names_request(window: &Window) -> Request {
+    Request {
+        tool: "field_names".into(),
+        arguments: json!({
+            "query": "*",
+            "start": ts(window.start),
+            "end": ts(window.end),
+        }),
+        signal: Signal::Activity,
+    }
+}
+
+/// Pick workload-identifier-like plain field names from a field_names response, in response order, deduplicated and capped.
+pub fn pick_plain_fields(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+
+    for value in listing_values(raw) {
+        if !valid_field_name(&value) {
+            continue;
+        }
+
+        if value.starts_with('_') {
+            continue;
+        }
+
+        let lower = value.to_lowercase();
+        let interesting = [
+            "namespace",
+            "pod",
+            "container",
+            "app",
+            "service",
+            "job",
+            "unit",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle));
+
+        if interesting && out.len() < MAX_PLAIN_FIELDS && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+
+    out
+}
+
+/// A LogsQL filter matching lines where any of `fields` contains `name`, case-insensitive; renamed copies of a field across teams are matched by the same probe.
+pub fn plain_selector(fields: &[String], name: &str) -> Option<String> {
+    if fields.is_empty() || name.is_empty() {
+        return None;
+    }
+
+    let pattern = escape_logs_string(&format!("(?i){}", regex_literal(name)));
+
+    let terms: Vec<String> = fields
+        .iter()
+        .filter(|field| valid_field_name(field.as_str()))
+        .map(|field| format!("\"{}\":~\"{}\"", field, pattern))
+        .collect();
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(format!("({})", terms.join(" OR ")))
+    }
+}
+
+/// Last resort: match `_msg` containing `name`, case-insensitive.
+pub fn full_text_selector(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+
+    let pattern = escape_logs_string(&format!("(?i){}", regex_literal(name)));
+    Some(format!("~\"{}\"", pattern))
+}
+
 fn ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -272,7 +373,7 @@ fn keyword_part(keywords: &[String]) -> Option<String> {
     }
     let items = keywords
         .iter()
-        .map(|keyword| format!("\"{}\"", escape_logs_string(keyword)))
+        .map(|keyword| format!("i(\"{}\")", escape_logs_string(keyword)))
         .collect::<Vec<_>>()
         .join(" OR ");
     Some(format!("({items})"))
@@ -384,16 +485,10 @@ mod tests {
     }
 
     #[test]
-    fn activity_uses_the_alias_or_the_name_pattern() {
+    fn activity_uses_the_alias_when_known() {
         let w = window();
         let alias = metrics_requests("kopia", Some("{job=\"kopia\"}"), Signal::Activity, &w);
         assert_eq!(alias[0].arguments["query"], json!("{job=\"kopia\"}"));
-
-        let name = metrics_requests("kopia", None, Signal::Activity, &w);
-        assert_eq!(
-            name[0].arguments["query"],
-            json!("{__name__=~\".*kopia.*\"}")
-        );
     }
 
     #[test]
@@ -407,7 +502,7 @@ mod tests {
             vec![Request {
                 tool: "query".to_string(),
                 arguments: json!({
-                    "query": r#"{kubernetes.container_name="kopia"} (error OR fail* OR exception OR panic OR fatal OR timeout OR "timed out" OR terminat* OR kill*) ("snapshot")"#,
+                    "query": r#"{kubernetes.container_name="kopia"} (i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*)) (i("snapshot"))"#,
                     "start": "2026-11-11T20:00:00Z",
                     "end": "2026-11-12T12:00:00Z",
                     "limit": 1000
@@ -546,6 +641,68 @@ mod tests {
         };
         let logs_brief = basile_forensics::brief("kopia", &[logs_fetched], &limits);
         assert!(logs_brief.contains("2 lines, "));
+    }
+
+    #[test]
+    fn activity_query_also_matches_name_labels() {
+        let requests = metrics_requests("immich", None, Signal::Activity, &window());
+        assert_eq!(requests.len(), 1);
+
+        let query = requests[0].arguments["query"].as_str().unwrap();
+        assert!(query.starts_with(r#"{__name__=~".*immich.*"} or {namespace=~"(?i).*immich.*"}"#));
+        assert!(query.contains(r#" or {persistentvolumeclaim=~"(?i).*immich.*"}"#));
+        assert_eq!(query.matches(" or ").count(), 9);
+    }
+
+    #[test]
+    fn plain_fields_are_picked() {
+        let raw = r#"{"values":[{"value":"_msg"},{"value":"level"},{"value":"kubernetes.namespace_name"},{"value":"kubernetes.pod_name"},{"value":"k8s.pod"},{"value":"bad\"name"},{"value":"host"}]}"#;
+
+        assert_eq!(
+            pick_plain_fields(raw),
+            vec![
+                "kubernetes.namespace_name".to_string(),
+                "kubernetes.pod_name".to_string(),
+                "k8s.pod".to_string(),
+            ]
+        );
+
+        assert!(pick_plain_fields("not json").is_empty());
+    }
+
+    #[test]
+    fn plain_selector_is_exact() {
+        let fields = vec!["kubernetes.namespace_name".to_string(), "pod".to_string()];
+
+        assert_eq!(
+            plain_selector(&fields, "immich"),
+            Some(
+                r#"("kubernetes.namespace_name":~"(?i)immich" OR "pod":~"(?i)immich")"#.to_string()
+            )
+        );
+
+        assert_eq!(plain_selector(&[], "immich"), None);
+        assert_eq!(plain_selector(&fields, ""), None);
+    }
+
+    #[test]
+    fn hostile_names_stay_inside_the_string() {
+        let name = r#"a" OR * OR "b\"#;
+
+        assert_eq!(
+            plain_selector(&["pod".to_string()], name),
+            Some(r#"("pod":~"(?i)a\" OR * OR \"b\\")"#.to_string())
+        );
+
+        assert_eq!(
+            full_text_selector(name),
+            Some(r#"~"(?i)a\" OR * OR \"b\\""#.to_string())
+        );
+
+        assert_eq!(
+            full_text_selector("kopia.x"),
+            Some(r#"~"(?i)kopia\\.x""#.to_string())
+        );
     }
 
     fn has_unescaped_quote(value: &str) -> bool {
