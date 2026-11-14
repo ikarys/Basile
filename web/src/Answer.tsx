@@ -12,6 +12,7 @@ type SectionKey =
   | "retainedLead"
   | "rejectedLeads"
   | "limits"
+  | "question"
   | "suggestions"
   | "commands";
 
@@ -22,6 +23,7 @@ const SECTION_KEYS: Record<string, SectionKey> = {
   "retained lead": "retainedLead",
   "rejected leads": "rejectedLeads",
   limits: "limits",
+  "question for you": "question",
   suggestions: "suggestions",
   "commands for a human to run": "commands",
 };
@@ -42,6 +44,7 @@ const STYLE: Record<SectionKey, { wrapper?: string; body?: string }> = {
   retainedLead: { wrapper: "rounded-lg border border-up/40 bg-up/10 px-4 py-3" },
   rejectedLeads: { body: "text-drift" },
   limits: { body: "text-drift" },
+  question: { wrapper: "rounded-lg border-2 border-signal bg-signal/15 px-4 py-3 text-fog" },
   suggestions: { wrapper: "rounded-lg border border-rule bg-deck-2/60 px-4 py-3" },
   commands: {},
 };

@@ -610,6 +610,7 @@ export const en = {
       retainedLead: "Retained lead",
       rejectedLeads: "Rejected leads",
       limits: "Limits",
+      question: "Question for you",
       suggestions: "Suggested improvements",
       commands: "Commands to run",
     },
