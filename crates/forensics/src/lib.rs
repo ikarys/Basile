@@ -3,6 +3,7 @@
 mod cooccur;
 mod digest;
 mod reduce;
+mod shift;
 mod similar;
 
 pub use cooccur::{Pair, Role, cooccur, render_cooccur};
