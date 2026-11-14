@@ -36,6 +36,8 @@ pub enum Write {
     Lead,
     /// Learned map entries and relations, and their misses.
     Learned,
+    /// Proposals that wait for a human decision.
+    Proposal,
 }
 
 /// The prompts of a kind that runs the plan, fetch, synthesis pipeline.
