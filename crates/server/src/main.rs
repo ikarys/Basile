@@ -102,26 +102,73 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every hour, delete expired sessions and login failures older than the throttle window so
-/// neither table grows without bound.
+/// Every hour, delete expired sessions and login failures, then archive closed cases that
+/// have passed the retention window.
 async fn purge_expired(pool: basile_store::PgPool) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
     loop {
         interval.tick().await;
-        let purged = async {
-            let mut conn = basile_store::acquire(&pool).await?;
-            let sessions = basile_store::sessions::purge_expired(&mut conn).await?;
-            let failures = basile_store::local_accounts::purge_failures(
-                &mut conn,
-                chrono::Utc::now() - FAILURE_WINDOW,
-            )
-            .await?;
-            Ok::<_, basile_store::Error>((sessions, failures))
-        }
-        .await;
-        match purged {
-            Ok((sessions, failures)) => tracing::info!(sessions, failures, "expired rows purged"),
-            Err(error) => tracing::warn!(%error, "purge failed"),
-        }
+        log_purge(purge_rows(&pool).await);
+        log_archive(archive_stale(&pool).await);
     }
+}
+
+fn log_purge(result: Result<(u64, u64), basile_store::Error>) {
+    match result {
+        Ok((sessions, failures)) => tracing::info!(sessions, failures, "expired rows purged"),
+        Err(error) => tracing::warn!(%error, "purge failed"),
+    }
+}
+
+fn log_archive(result: Result<usize, basile_store::Error>) {
+    match result {
+        Ok(n) if n > 0 => tracing::info!(archived = n, "closed cases archived"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "archive failed"),
+    }
+}
+
+async fn purge_rows(pool: &basile_store::PgPool) -> Result<(u64, u64), basile_store::Error> {
+    let mut conn = basile_store::acquire(pool).await?;
+    let sessions = basile_store::sessions::purge_expired(&mut conn).await?;
+    let failures = basile_store::local_accounts::purge_failures(
+        &mut conn,
+        chrono::Utc::now() - FAILURE_WINDOW,
+    )
+    .await?;
+    Ok((sessions, failures))
+}
+
+/// Archive closed team cases older than `settings.archive_after_days` and record an audit
+/// event for each archived case.
+async fn archive_stale(pool: &basile_store::PgPool) -> Result<usize, basile_store::Error> {
+    let mut conn = basile_store::acquire(pool).await?;
+    let settings = basile_store::settings::load(&mut conn).await?;
+    drop(conn);
+
+    let cutoff =
+        chrono::Utc::now() - chrono::Duration::days(i64::from(settings.archive_after_days));
+    let mut tx = basile_store::begin(pool).await?;
+    let archived = basile_store::cases::archive_stale(&mut tx, cutoff).await?;
+
+    for id in &archived {
+        basile_store::audit::record(
+            &mut tx,
+            basile_store::audit::NewAuditEvent {
+                actor: "system",
+                actor_name: "retention",
+                action: basile_store::audit::AuditAction::CaseStatusChanged,
+                target: &id.to_string(),
+                outcome: basile_store::audit::Outcome::Ok,
+                details: serde_json::json!({
+                    "status": "archived",
+                    "after_days": settings.archive_after_days
+                }),
+            },
+        )
+        .await?;
+    }
+
+    basile_store::commit(tx).await?;
+    Ok(archived.len())
 }

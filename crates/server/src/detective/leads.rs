@@ -262,7 +262,7 @@ pub(super) async fn status(
             None if to == CaseStatus::Solved => return Err(INVALID),
             None => None,
         },
-        CaseStatus::Cold => case.retained_lead_id.as_ref().map(|r| r.0),
+        CaseStatus::Cold | CaseStatus::Archived => case.retained_lead_id.as_ref().map(|r| r.0),
         CaseStatus::Open => None,
     };
     cases::set_status(&mut tx, id, to, retained, Some(user.user_id)).await?;

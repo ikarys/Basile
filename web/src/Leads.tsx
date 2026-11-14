@@ -29,6 +29,7 @@ const STATUS_TONE: Record<string, string> = {
   solved: "border-up/60 text-up",
   unsolved: "border-down/60 text-down",
   cold: "border-rule text-drift",
+  archived: "border-rule text-drift",
 };
 const BUTTON = "rounded-md border border-rule px-2 py-0.5 text-[13px] text-fog hover:bg-deck-2 disabled:opacity-50";
 const INPUT = "w-full rounded-md border border-rule bg-harbor px-2 py-1 text-[13px] text-fog focus:border-signal";
@@ -321,7 +322,7 @@ export function CaseStatusBadge({ status }: { status: string }) {
   );
 }
 
-type Outcome = Exclude<CaseStatus, "open">;
+type Outcome = Exclude<CaseStatus, "open" | "archived">;
 const OUTCOMES: Outcome[] = ["solved", "unsolved", "cold"];
 
 function CloseDialog({
@@ -433,12 +434,13 @@ export function CaseBar({
   const { busy, error, run } = useAction(onChanged);
   const [closing, setClosing] = useState(false);
   const isOpen = detail.case.status === "open";
+  const archived = detail.case.status === "archived";
   const retained = detail.leads.find((lead) => lead.id === detail.case.retained_lead_id);
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-rule px-6 py-2 text-[13px]">
       <CaseStatusBadge status={detail.case.status} />
       {retained && <span className="min-w-0 break-words text-drift">{l.retained(retained.title)}</span>}
-      {detail.rights.close && (
+      {detail.rights.close && !archived && (
         <button
           type="button"
           disabled={busy}
@@ -446,6 +448,18 @@ export function CaseBar({
           className={`ml-auto ${BUTTON}`}
         >
           {isOpen ? l.close : l.reopen}
+        </button>
+      )}
+      {detail.rights.close && !isOpen && !archived && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            if (window.confirm(l.archiveConfirm)) void run(() => setCaseStatus(csrf, detail.case.id, "archived"));
+          }}
+          className={BUTTON}
+        >
+          {l.archive}
         </button>
       )}
       {error && (

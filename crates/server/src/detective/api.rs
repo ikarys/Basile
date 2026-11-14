@@ -19,7 +19,7 @@ use basile_domain::confidence::Confidence;
 use basile_domain::policy::{self, Action, Scope};
 use basile_domain::run::RunStatus;
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use basile_store::cases::{self, AddRun, Case, CaseSummary, Evidence, Run, Step};
+use basile_store::cases::{self, AddRun, ArchivedCase, Case, CaseSummary, Evidence, Run, Step};
 use basile_store::{PgConnection, jobs, settings, teams};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,7 @@ const STREAM_MAX: Duration = Duration::from_secs(30 * 60);
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/cases", get(list).post(open))
+        .route("/api/archives", get(archives))
         .route("/api/cases/{id}", get(detail))
         .route("/api/cases/{id}/runs", post(follow_up))
         .route("/api/cases/{id}/events", get(events))
@@ -305,6 +306,69 @@ async fn list(
             case,
         })
         .collect();
+    Ok(Json(listed))
+}
+
+/// Longest archive search text accepted.
+const ARCHIVE_QUERY_MAX_CHARS: usize = 200;
+
+#[derive(Deserialize)]
+struct ArchiveQuery {
+    #[serde(default)]
+    q: String,
+    since: Option<chrono::NaiveDate>,
+    until: Option<chrono::NaiveDate>,
+}
+
+#[derive(Serialize)]
+struct ListedArchive {
+    #[serde(flatten)]
+    case: ArchivedCase,
+    team_name: String,
+}
+
+/// Archived cases of the teams the user may view, filtered by text and closing date.
+async fn archives(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<ArchiveQuery>,
+) -> ApiResult<Json<Vec<ListedArchive>>> {
+    user.require(&state, Action::ViewPortal, Scope::Platform)
+        .await?;
+
+    if query.q.chars().count() > ARCHIVE_QUERY_MAX_CHARS {
+        return Err(ApiError::BadRequest("invalid_query"));
+    }
+
+    let mut conn = basile_store::acquire(&state.pool).await?;
+    let visible: HashMap<Uuid, String> = teams::list(&mut conn)
+        .await?
+        .iter()
+        .filter(|team| policy::can(&user.principal, Action::ViewTeam, Scope::Team(team.id.0)))
+        .map(|team| (team.id.0, team.name.to_string()))
+        .collect();
+    let ids: Vec<Uuid> = visible.keys().copied().collect();
+
+    let since = query
+        .since
+        .map(|day| day.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
+
+    // `until` is a date, so the exclusive bound is the next midnight.
+    let until = query.until.map(|day| {
+        day.and_hms_opt(0, 0, 0).expect("midnight").and_utc() + chrono::Duration::days(1)
+    });
+
+    let cases =
+        cases::search_archived(&mut conn, &ids, query.q.trim(), since, until, LIST_LIMIT).await?;
+
+    let listed = cases
+        .into_iter()
+        .map(|case| ListedArchive {
+            team_name: visible[&case.team_id].clone(),
+            case,
+        })
+        .collect();
+
     Ok(Json(listed))
 }
 

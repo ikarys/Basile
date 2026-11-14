@@ -37,7 +37,7 @@ string_enum!(LeadStatus { Open => "open", Supported => "supported", Refuted => "
 string_enum!(Origin { Agent => "agent", Human => "human" });
 string_enum!(Stance { For => "for", Against => "against" });
 string_enum!(Strength { Weak => "weak", Moderate => "moderate", Strong => "strong" });
-string_enum!(CaseStatus { Open => "open", Solved => "solved", Unsolved => "unsolved", Cold => "cold" });
+string_enum!(CaseStatus { Open => "open", Solved => "solved", Unsolved => "unsolved", Cold => "cold", Archived => "archived" });
 
 /// Confidence in a lead, computed by `assess`, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -220,14 +220,15 @@ pub fn assess(leads: &[LeadFact], links: &[LinkFact], evidence: &[EvidenceFact])
     Assessment { scores, ambiguous }
 }
 
-/// Whether a human may move a case from one status to another.
+/// Whether a human may move a case from one status to another. Archived is final: an archived
+/// case is read-only and never reopens.
 pub fn can_transition(from: CaseStatus, to: CaseStatus) -> bool {
     use CaseStatus::*;
     matches!(
         (from, to),
         (Open, Solved | Unsolved | Cold)
             | (Solved | Unsolved, Cold)
-            | (Solved | Unsolved | Cold, Open)
+            | (Solved | Unsolved | Cold, Open | Archived)
     )
 }
 
@@ -514,6 +515,9 @@ mod tests {
             (Solved, Open),
             (Unsolved, Open),
             (Cold, Open),
+            (Solved, Archived),
+            (Unsolved, Archived),
+            (Cold, Archived),
         ] {
             assert!(can_transition(a, b), "{a:?} -> {b:?}");
         }
@@ -522,6 +526,10 @@ mod tests {
             (Cold, Solved),
             (Solved, Unsolved),
             (Cold, Cold),
+            (Open, Archived),
+            (Archived, Open),
+            (Archived, Cold),
+            (Archived, Archived),
         ] {
             assert!(!can_transition(a, b), "{a:?} -> {b:?}");
         }

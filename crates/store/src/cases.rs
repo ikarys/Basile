@@ -241,7 +241,7 @@ pub async fn lock(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Case>
 }
 
 /// Move a case to `status`. Closing records who and when, and the retained lead if any; opening
-/// clears all three.
+/// clears all three; archiving keeps them.
 pub async fn set_status(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -254,9 +254,28 @@ pub async fn set_status(
     } else {
         (retained, by)
     };
+
     sqlx::query(
-        "UPDATE \"case\" SET status = $2, retained_lead_id = $3, closed_by = $4, \
-         closed_at = CASE WHEN $2 = 'open' THEN NULL ELSE now() END WHERE id = $1",
+        r#"
+            UPDATE "case"
+            SET status = $2,
+                retained_lead_id = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN retained_lead_id
+                    ELSE $3
+                END,
+                closed_by = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN closed_by
+                    ELSE $4
+                END,
+                closed_at = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN closed_at
+                    ELSE now()
+                END
+            WHERE id = $1
+        "#,
     )
     .bind(case_id)
     .bind(status.as_str())
@@ -343,7 +362,7 @@ pub async fn list_for_teams(
 ) -> Result<Vec<CaseSummary>> {
     let rows = sqlx::query_as::<_, SummaryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SUMMARY_COLUMNS} FROM \"case\" c WHERE c.team_id = ANY($1) \
-         ORDER BY c.created_at DESC, c.id LIMIT $2"
+         AND c.status <> 'archived' ORDER BY c.created_at DESC, c.id LIMIT $2"
     )))
     .bind(team_ids)
     .bind(limit)
@@ -623,4 +642,95 @@ pub async fn failed_sources(conn: &mut PgConnection, case_id: Uuid) -> Result<Ve
     .fetch_all(&mut *conn)
     .await
     .map_err(db)
+}
+
+/// A closed case that has been archived; `retained_lead` is the lead title, not an id.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArchivedCase {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub question: String,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub retained_lead: Option<String>,
+}
+
+/// Search archived cases for the given teams, optionally filtered by text and closed_at range.
+pub async fn search_archived(
+    conn: &mut PgConnection,
+    team_ids: &[Uuid],
+    query: &str,
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    limit: i64,
+) -> Result<Vec<ArchivedCase>> {
+    let trimmed = query.trim();
+    let pattern = (!trimmed.is_empty()).then(|| crate::map::like_escape(trimmed));
+
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<String>)>(
+        r#"
+            SELECT c.id, c.team_id, c.question, c.closed_at,
+                   (SELECT l.title FROM lead l WHERE l.case_id = c.id AND l.id = c.retained_lead_id)
+            FROM "case" c
+            WHERE c.status = 'archived'
+              AND c.team_id = ANY($1)
+              AND (
+                  $2::text IS NULL
+                  OR c.question ILIKE '%' || $2 || '%' ESCAPE '\'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM lead l
+                      WHERE l.case_id = c.id
+                        AND l.title ILIKE '%' || $2 || '%' ESCAPE '\'
+                  )
+              )
+              AND ($3::timestamptz IS NULL OR c.closed_at >= $3)
+              AND ($4::timestamptz IS NULL OR c.closed_at < $4)
+            ORDER BY c.closed_at DESC NULLS LAST, c.id DESC
+            LIMIT $5
+        "#,
+    )
+    .bind(team_ids)
+    .bind(pattern)
+    .bind(since)
+    .bind(until)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, team_id, question, closed_at, retained_lead)| ArchivedCase {
+                id,
+                team_id,
+                question,
+                closed_at,
+                retained_lead,
+            },
+        )
+        .collect())
+}
+
+/// Archive closed team cases older than `closed_before`, preserving their closing record.
+pub async fn archive_stale(
+    conn: &mut PgConnection,
+    closed_before: DateTime<Utc>,
+) -> Result<Vec<Uuid>> {
+    let rows = sqlx::query_as::<_, (Uuid,)>(
+        r#"
+            UPDATE "case"
+            SET status = 'archived'
+            WHERE team_id IS NOT NULL
+              AND status IN ('solved', 'unsolved', 'cold')
+              AND closed_at < $1
+            RETURNING id
+        "#,
+    )
+    .bind(closed_before)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+
+    Ok(rows.into_iter().map(|(id,)| id).collect())
 }

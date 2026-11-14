@@ -378,7 +378,7 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     use serde_json::json;
     let search = memory_spec(
         "memory_search",
-        "Search the environment map: known selectors and source notes whose entity name, selector or text contains the query.",
+        "Search the environment map (known selectors and source notes whose entity name, selector or text contains the query) and your team's archived cases (past questions and their retained lead).",
         json!({
             "type": "object",
             "properties": { "query": { "type": "string", "maxLength": QUERY_MAX_CHARS } },
