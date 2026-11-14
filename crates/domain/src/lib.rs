@@ -8,6 +8,7 @@ pub mod confidence;
 pub mod investigation;
 pub mod memory;
 pub mod password;
+pub mod plan;
 pub mod policy;
 pub mod run;
 pub mod settings;

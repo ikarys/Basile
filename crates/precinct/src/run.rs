@@ -14,8 +14,9 @@ use basile_domain::citations;
 use basile_domain::memory::{
     ENTITY_MAX_CHARS, EntityKind, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence,
     QUERY_MAX_CHARS, Refusal, RelationKind, SELECTOR_MAX_CHARS, Signal, check_entry, check_name,
-    check_note, check_proof, has_data, selector_used,
+    check_not_bare, check_note, check_proof, has_data, selector_used,
 };
+use basile_domain::plan::Plan;
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
 use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, render_cooccur, similar};
@@ -30,10 +31,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::Precinct;
+use crate::Write;
 use crate::cache;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
-use crate::toolset::{ToolKit, ToolSpec};
+use crate::toolset::{ToolKit, ToolSpec, memory_tools};
+
+mod pipeline;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 200_000;
@@ -74,14 +78,39 @@ struct Call {
     arguments: String,
 }
 
+/// What the gateway got for one source call.
+enum Outcome {
+    /// Stored as evidence. `cached_at` is set when the answer came from the source cache, so
+    /// no request reached the source.
+    Stored {
+        evidence_id: i64,
+        raw: String,
+        raw_chars: i64,
+        truncated: bool,
+        cached_at: Option<DateTime<Utc>>,
+    },
+    /// No evidence. `by_source` is true when the source answered with `isError` (it refused the
+    /// arguments), false when it could not be reached. `message` never holds source text other
+    /// than what `tool_error_message` keeps.
+    Failed { message: String, by_source: bool },
+}
+
 struct Ctx<'a> {
     p: &'a Precinct,
     run_id: Uuid,
     case_id: Uuid,
     actor: String,
-    /// The system prompt of the case kind.
-    system: &'static str,
+    /// The system prompt of the case kind followed by the catalog of the run's source tools.
+    system: String,
+    /// The declaration's prompts, kept for the pipeline's plan call and synthesis.
+    system_prompt: &'static str,
+    pipeline: Option<crate::Pipeline>,
+    /// Set once the run is in pipeline mode: the checked plan of its first round.
+    plan: Option<Plan>,
+    /// The native tool definitions, computed once so every request of the run sends the same bytes.
+    tools: Value,
     tool_kit: ToolKit,
+    writes: &'static [Write],
     toolset: Vec<ToolSpec>,
     /// Selectors of unverified map entries, read once when the run starts.
     unverified: Vec<String>,
@@ -137,14 +166,26 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     );
     drop(conn);
 
+    let catalog = prompt::catalog(&toolset);
+    let system = if catalog.is_empty() {
+        declaration.system_prompt.to_string()
+    } else {
+        format!("{}\n\n{catalog}", declaration.system_prompt)
+    };
+    let tools = prompt::tools_json(&prompt::native_tools(&toolset));
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
         p,
         run_id,
         case_id,
         actor,
-        system: declaration.system_prompt,
+        system,
+        system_prompt: declaration.system_prompt,
+        pipeline: declaration.pipeline,
+        plan: None,
+        tools,
         tool_kit: declaration.tool_kit,
+        writes: declaration.writes,
         toolset,
         unverified,
         history,
@@ -225,6 +266,9 @@ impl Ctx<'_> {
         if !self.set(RunStatus::Running, None, None, None).await? {
             return Ok(());
         }
+        if let Some(done) = self.prepare().await? {
+            return done;
+        }
         loop {
             if self.cancelled().await? {
                 return self.finish(RunStatus::Cancelled, None, None, None).await;
@@ -232,7 +276,7 @@ impl Ctx<'_> {
 
             let steps = self.steps().await?;
             if let Some((_, payload)) = steps.last().filter(|(kind, _)| kind == "conclusion") {
-                return self.resume_concluded(&steps, payload).await;
+                return self.resume_concluded(payload).await;
             }
             let pending = pending_calls(&steps);
             if !pending.is_empty() {
@@ -264,23 +308,11 @@ impl Ctx<'_> {
 
     /// A crash after the conclusion step but before the run state: finish from the log, without
     /// another model call.
-    async fn resume_concluded(
-        &self,
-        steps: &[(String, Value)],
-        conclusion: &Value,
-    ) -> anyhow::Result<()> {
-        let exhausted = steps
-            .iter()
-            .any(|(kind, p)| kind == "notice" && p["text"] == BUDGET_NOTICE);
+    async fn resume_concluded(&self, conclusion: &Value) -> anyhow::Result<()> {
         let unsupported: Vec<i64> =
             serde_json::from_value(conclusion["unsupported"].clone()).unwrap_or_default();
-        let status = if exhausted {
-            RunStatus::BudgetExhausted
-        } else {
-            RunStatus::Succeeded
-        };
         self.finish(
-            status,
+            RunStatus::Succeeded,
             conclusion["text"].as_str(),
             Some(&unsupported),
             None,
@@ -297,8 +329,7 @@ impl Ctx<'_> {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
         let messages = self.request_messages(steps).await?;
-        let tools = prompt::tools_json(&self.toolset);
-        let completion = match llm.chat(self.system, messages, tools).await {
+        let completion = match llm.chat(&self.system, messages, self.tools.clone()).await {
             Ok(completion) => completion,
             Err(error) => {
                 self.log_model_error(&error);
@@ -457,12 +488,12 @@ impl Ctx<'_> {
         Ok(Some(Ok(())))
     }
 
-    /// The model text with the platform confidence of the best live lead appended.
+    /// The model text with the platform confidence of the best live lead placed by [`place_confidence`].
     async fn with_confidence(&self, text: &str) -> anyhow::Result<String> {
         let mut conn = self.conn().await?;
         Ok(
             match leads::conclusion_confidence(&mut conn, self.case_id).await? {
-                Some(confidence) => format!("{text}\n\n{confidence}"),
+                Some(confidence) => place_confidence(text, &confidence),
                 None => text.to_string(),
             },
         )
@@ -488,10 +519,7 @@ impl Ctx<'_> {
         let answer = match self.p.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
-                match llm
-                    .chat(self.system, messages, prompt::tools_json(&self.toolset))
-                    .await
-                {
+                match llm.chat(&self.system, messages, self.tools.clone()).await {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
                         let mut text = completion.content.clone();
@@ -520,13 +548,10 @@ impl Ctx<'_> {
             json!({ "text": text, "unsupported": unsupported }),
         )
         .await?;
-        self.finish(
-            RunStatus::BudgetExhausted,
-            Some(&text),
-            Some(&unsupported),
-            None,
-        )
-        .await
+        // An answer was written, its `Limits` section says what the budget left unchecked: the
+        // turn succeeded. BudgetExhausted is kept for a turn that ends without an answer.
+        self.finish(RunStatus::Succeeded, Some(&text), Some(&unsupported), None)
+            .await
     }
 
     /// An internal memory tool: a `memory` step, no evidence row. It reads only what the run already
@@ -545,7 +570,106 @@ impl Ctx<'_> {
         .await
     }
 
+    /// Why a call of `spec` is refused, if it is. The stored toolset snapshot is not trusted
+    /// alone: the kit and the declared writes are checked again, then the budget.
+    fn refusal(&mut self, spec: &ToolSpec) -> Option<&'static str> {
+        if spec.source.is_empty()
+            && !memory_tools(self.tool_kit)
+                .iter()
+                .any(|t| t.name == spec.name)
+        {
+            return Some("tool not in this component's kit");
+        }
+        if write_of(spec).is_some_and(|w| !self.writes.contains(&w)) {
+            return Some("write not allowed for this component");
+        }
+        self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
+        if self.used.tool_calls >= self.budget.max_tool_calls
+            || self.used.seconds >= self.budget.max_seconds
+        {
+            return Some("budget reached");
+        }
+        None
+    }
+
+    /// A meta tool call is answered here (`mcp_tools`) or rewritten into the direct source call it
+    /// names (`mcp_call`); any other call passes through. The rewritten name then meets the
+    /// snapshot lookup of `handle_call` like a direct call, so no tool outside the run's snapshot
+    /// is reachable this way.
+    async fn resolve_meta(&mut self, call: Call) -> anyhow::Result<Option<Call>> {
+        if call.name != prompt::MCP_TOOLS && call.name != prompt::MCP_CALL {
+            return Ok(Some(call));
+        }
+        let args = if call.arguments.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null)
+        };
+        if call.name == prompt::MCP_TOOLS && args.is_object() {
+            let text = self.tool_schemas(&args);
+            self.step(
+                "memory",
+                json!({ "call_id": call.id, "name": call.name, "text": text }),
+            )
+            .await?;
+            return Ok(None);
+        }
+        let server = args["server"].as_str().unwrap_or_default();
+        let tool = args["tool"].as_str().unwrap_or_default();
+        let arguments = match &args["arguments"] {
+            Value::Null => Some(json!({})),
+            inner @ Value::Object(_) => Some(inner.clone()),
+            _ => None,
+        };
+        match arguments {
+            Some(arguments) if !server.is_empty() && !tool.is_empty() => Ok(Some(Call {
+                id: call.id,
+                name: format!("{server}__{tool}"),
+                arguments: arguments.to_string(),
+            })),
+            _ => {
+                self.step(
+                    "tool_error",
+                    json!({ "call_id": call.id, "name": call.name, "message": "invalid arguments" }),
+                )
+                .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The stored schemas of the snapshot tools named by an `mcp_tools` call, at most ten.
+    fn tool_schemas(&self, args: &Value) -> String {
+        let server = args["server"].as_str().unwrap_or_default();
+        let names = args["tools"].as_array().cloned().unwrap_or_default();
+        let found: Vec<Value> = names
+            .iter()
+            .filter_map(Value::as_str)
+            .take(10)
+            .map(|name| {
+                self.toolset
+                    .iter()
+                    .find(|s| !s.source.is_empty() && s.source == server && s.tool == name)
+                    .map_or_else(
+                        || json!({ "name": name, "error": "unknown tool" }),
+                        |s| json!({ "name": s.tool, "description": s.description, "input_schema": s.input_schema }),
+                    )
+            })
+            .collect();
+        Value::Array(found).to_string()
+    }
+
     async fn handle_call(&mut self, call: Call) -> anyhow::Result<()> {
+        if self.plan.is_some() {
+            return self.pipeline_call(call).await;
+        }
+        let Some(call) = self.resolve_meta(call).await? else {
+            return Ok(());
+        };
+        self.handle_resolved(call).await
+    }
+
+    async fn handle_resolved(&mut self, call: Call) -> anyhow::Result<()> {
         let answer = |kind: &'static str, key: &'static str, value: &str| {
             (
                 kind,
@@ -556,11 +680,8 @@ impl Ctx<'_> {
             let (kind, payload) = answer("rejected", "reason", "tool not available");
             return self.step(kind, payload).await;
         };
-        self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
-        if self.used.tool_calls >= self.budget.max_tool_calls
-            || self.used.seconds >= self.budget.max_seconds
-        {
-            let (kind, payload) = answer("rejected", "reason", "budget reached");
+        if let Some(reason) = self.refusal(&spec) {
+            let (kind, payload) = answer("rejected", "reason", reason);
             return self.step(kind, payload).await;
         }
         let arguments = if call.arguments.trim().is_empty() {
@@ -578,17 +699,17 @@ impl Ctx<'_> {
         }
 
         let mut conn = self.conn().await?;
-        let earlier = cases::evidence_for_case(&mut conn, self.case_id)
-            .await?
-            .into_iter()
-            .find(|e| {
-                e.run_id.0 == self.run_id
-                    && *e.source == *spec.source
-                    && *e.tool == *spec.tool
-                    && e.arguments.0 == arguments
-            });
+        let earlier = cases::repeated_call(
+            &mut conn,
+            self.case_id,
+            self.run_id,
+            &spec.source,
+            &spec.tool,
+            &arguments,
+        )
+        .await?;
         drop(conn);
-        if let Some(id) = earlier.and_then(|e| e.id.0) {
+        if let Some(id) = earlier {
             return self
                 .step(
                     "repeat",
@@ -597,19 +718,84 @@ impl Ctx<'_> {
                 .await;
         }
 
-        // After the toolset check above: a cached answer is only ever served to a run that is
-        // allowed to call the tool.
+        let outcome = self.gateway(&spec, &arguments).await?;
+        match outcome {
+            Outcome::Stored {
+                evidence_id,
+                raw,
+                raw_chars,
+                truncated,
+                cached_at,
+            } => {
+                if cached_at.is_none() {
+                    self.used.tool_calls += 1;
+                }
+                let hints = if self.tool_kit == ToolKit::Discovery {
+                    render_cooccur(&cooccur(&raw))
+                } else {
+                    String::new()
+                };
+                let mut payload = json!({
+                    "call_id": call.id,
+                    "name": call.name,
+                    "evidence_id": evidence_id,
+                    "raw_chars": raw_chars,
+                    "truncated": truncated,
+                });
+                if let Some(at) = cached_at {
+                    payload["cached_at"] = json!(at.to_rfc3339());
+                }
+                if !hints.is_empty() {
+                    payload["cooccur"] = json!(hints);
+                }
+                self.step("tool_result", payload).await
+            }
+            Outcome::Failed { message, by_source } => {
+                // A call the source refused fetched nothing: it is not charged to the tool-call budget,
+                // which would otherwise be spent on guessed parameters; tokens and wall time still
+                // bound a retry loop. The schema lets the model fix its arguments in one try.
+                if !by_source {
+                    self.used.tool_calls += 1;
+                }
+                let message = if by_source {
+                    format!(
+                        "{message} Input schema of {}: {}",
+                        spec.tool, spec.input_schema
+                    )
+                } else {
+                    message
+                };
+                let payload = json!({
+                    "call_id": call.id,
+                    "name": call.name,
+                    "message": message,
+                    "source": spec.source,
+                });
+                self.step("tool_error", payload).await
+            }
+        }
+    }
+
+    /// One source call through the cache, the source and the evidence store. The caller has
+    /// already checked the toolset snapshot and `refusal`, and counts the request itself.
+    async fn gateway(&mut self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
         let cache_key = spec
             .read
-            .then(|| cache::key(&spec.source, &spec.tool, &arguments, Utc::now()));
-        if self
-            .serve_cached(&call, &spec, &arguments, cache_key.as_ref())
-            .await?
+            .then(|| cache::key(&spec.source, &spec.tool, arguments, Utc::now()));
+        if let Some((key, _)) = &cache_key
+            && let Some(hit) = self.cached(key, &spec.source).await
         {
-            return Ok(());
+            let at = hit.fetched_at;
+            let evidence_id = self.store_evidence(spec, arguments.clone(), &hit).await?;
+            return Ok(Outcome::Stored {
+                evidence_id,
+                raw: hit.raw,
+                raw_chars: hit.raw_chars,
+                truncated: hit.truncated,
+                cached_at: Some(at),
+            });
         }
 
-        self.used.tool_calls += 1;
         let args = arguments.as_object().cloned().unwrap_or_default();
         let outcome = match self.p.mcp.snapshot().iter().find(|s| s.id == spec.source) {
             Some(server) => server.call_tool(&spec.tool, args).await,
@@ -624,64 +810,90 @@ impl Ctx<'_> {
                 } else {
                     "source unavailable"
                 };
-                self.count_use(&spec.source, &arguments, false).await;
-                let (kind, mut payload) = answer("tool_error", "message", message);
-                payload["source"] = json!(spec.source);
-                return self.step(kind, payload).await;
+                self.count_use(&spec.source, arguments, false).await;
+                return Ok(Outcome::Failed {
+                    message: message.to_string(),
+                    by_source: false,
+                });
             }
         };
         if result["isError"].as_bool().unwrap_or(false) {
-            self.count_use(&spec.source, &arguments, false).await;
-            let message = tool_error_message(&result);
-            let (kind, mut payload) = answer("tool_error", "message", &message);
-            payload["source"] = json!(spec.source);
-            return self.step(kind, payload).await;
+            self.count_use(&spec.source, arguments, false).await;
+            return Ok(Outcome::Failed {
+                message: tool_error_message(&result),
+                by_source: true,
+            });
         }
 
         // Scrubbed before hashing so the stored hash matches the stored text.
         let stored = redact(&cases::scrub(&extract_text(&result)));
-        self.count_answer(&spec.source, &arguments, &stored).await;
+        self.count_answer(&spec.source, arguments, &stored).await;
         let raw_chars = i64::try_from(stored.chars().count()).unwrap_or(i64::MAX);
         let (raw, truncated) = cap(&stored, RAW_MAX_CHARS);
         let fetched = Cached {
-            raw,
+            raw: raw.clone(),
             raw_chars,
             truncated,
             fetched_at: Utc::now(),
         };
-        self.cache_put(cache_key.as_ref(), &spec, &fetched).await;
-        self.add_result(&call, &spec, arguments, fetched, None)
-            .await
+        self.cache_put(cache_key.as_ref(), spec, &fetched).await;
+        let evidence_id = self
+            .store_evidence(spec, arguments.clone(), &fetched)
+            .await?;
+        Ok(Outcome::Stored {
+            evidence_id,
+            raw,
+            raw_chars,
+            truncated,
+            cached_at: None,
+        })
     }
 
-    /// Answer from the cache when it holds the key; false on a miss, without a key (not a read
-    /// tool) or when the cache fails. No source call is made, so no tool-call budget is used and no map counters are touched.
-    async fn serve_cached(
-        &mut self,
-        call: &Call,
-        spec: &ToolSpec,
-        arguments: &Value,
-        cache_key: Option<&(String, cache::Window)>,
-    ) -> anyhow::Result<bool> {
-        let Some((key, _)) = cache_key else {
-            return Ok(false);
-        };
+    /// A cache failure is logged and read as a miss.
+    async fn cached(&self, key: &str, source: &str) -> Option<Cached> {
         let found = async {
             let mut conn = self.conn().await?;
             anyhow::Ok(source_cache::get(&mut conn, key).await?)
         };
-        let hit = match found.await {
-            Ok(Some(hit)) => hit,
-            Ok(None) => return Ok(false),
-            Err(_) => {
-                tracing::warn!(run = %self.run_id, source = %spec.source, "source cache unavailable");
-                return Ok(false);
-            }
-        };
-        let at = hit.fetched_at;
-        self.add_result(call, spec, arguments.clone(), hit, Some(at))
-            .await?;
-        Ok(true)
+        found.await.unwrap_or_else(|_| {
+            tracing::warn!(run = %self.run_id, source, "source cache unavailable");
+            None
+        })
+    }
+
+    /// Store an answer as evidence of this case.
+    async fn store_evidence(
+        &mut self,
+        spec: &ToolSpec,
+        arguments: Value,
+        answer: &Cached,
+    ) -> anyhow::Result<i64> {
+        let via_unverified = self.unverified.iter().any(|s| selector_used(s, &arguments));
+        let mut conn = self.conn().await?;
+        let evidence_id = cases::add_evidence(
+            &mut conn,
+            NewEvidence {
+                case_id: self.case_id,
+                run_id: self.run_id,
+                source: spec.source.clone(),
+                tool: spec.tool.clone(),
+                arguments,
+                raw_sha256: format!("{:x}", Sha256::digest(answer.raw.as_bytes())),
+                compact: digest(
+                    &answer.raw,
+                    answer.truncated,
+                    self.settings.digest_max_chars,
+                ),
+                raw: answer.raw.clone(),
+                raw_chars: answer.raw_chars,
+                truncated: answer.truncated,
+                admission: "admitted".to_string(),
+                via_unverified,
+            },
+        )
+        .await?;
+        drop(conn);
+        Ok(evidence_id)
     }
 
     /// A failure is logged without the arguments or the answer and never fails the call.
@@ -704,63 +916,6 @@ impl Ctx<'_> {
         if stored.await.is_err() {
             tracing::warn!(run = %self.run_id, source = %spec.source, "source cache unavailable");
         }
-    }
-
-    /// Store an answer as evidence of this case and record the `tool_result` step.
-    async fn add_result(
-        &mut self,
-        call: &Call,
-        spec: &ToolSpec,
-        arguments: Value,
-        answer: Cached,
-        cached_at: Option<DateTime<Utc>>,
-    ) -> anyhow::Result<()> {
-        let Cached {
-            raw,
-            raw_chars,
-            truncated,
-            ..
-        } = answer;
-        let via_unverified = self.unverified.iter().any(|s| selector_used(s, &arguments));
-        let hints = if self.tool_kit == ToolKit::Discovery {
-            render_cooccur(&cooccur(&raw))
-        } else {
-            String::new()
-        };
-        let mut conn = self.conn().await?;
-        let evidence_id = cases::add_evidence(
-            &mut conn,
-            NewEvidence {
-                case_id: self.case_id,
-                run_id: self.run_id,
-                source: spec.source.clone(),
-                tool: spec.tool.clone(),
-                arguments,
-                raw_sha256: format!("{:x}", Sha256::digest(raw.as_bytes())),
-                compact: digest(&raw, truncated, self.settings.digest_max_chars),
-                raw,
-                raw_chars,
-                truncated,
-                admission: "admitted".to_string(),
-                via_unverified,
-            },
-        )
-        .await?;
-        drop(conn);
-        let mut payload = json!({
-            "call_id": call.id,
-            "name": call.name,
-            "evidence_id": evidence_id,
-            "raw_chars": raw_chars,
-            "truncated": truncated,
-        });
-        if let Some(at) = cached_at {
-            payload["cached_at"] = json!(at.to_rfc3339());
-        }
-        if !hints.is_empty() {
-            payload["cooccur"] = json!(hints);
-        }
-        self.step("tool_result", payload).await
     }
 }
 
@@ -1169,6 +1324,7 @@ impl Ctx<'_> {
             &configured,
         )
         .map_err(Refusal::message)?;
+        check_not_bare(&entity, &selector).map_err(Refusal::message)?;
 
         let evidence = match entry["evidence_id"].as_i64() {
             Some(id) => {
@@ -1226,9 +1382,18 @@ fn search_page(
     lines: usize,
     max: usize,
 ) -> String {
-    let pretty = basile_forensics::embedded_json(raw)
-        .or_else(|| basile_forensics::truncated_json(raw))
-        .and_then(|v| serde_json::to_string_pretty(&v).ok());
+    // JSON lines (VictoriaLogs, Loki raw) are one record per line already; pretty-printing
+    // would keep only the first object.
+    let non_empty = || raw.lines().filter(|l| !l.trim().is_empty());
+    let json_lines = non_empty().nth(1).is_some()
+        && non_empty().all(|l| serde_json::from_str::<Value>(l).is_ok());
+    let pretty = (!json_lines)
+        .then(|| {
+            basile_forensics::embedded_json(raw)
+                .or_else(|| basile_forensics::truncated_json(raw))
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        })
+        .flatten();
     let text = pretty.as_deref().unwrap_or(raw);
     let needle = query.map(str::to_lowercase);
     let total = text.lines().count();
@@ -1297,18 +1462,18 @@ async fn evidence_texts(
     conn: &mut PgConnection,
     case_id: Uuid,
 ) -> anyhow::Result<HashMap<i64, String>> {
-    Ok(cases::evidence_for_case(conn, case_id)
+    Ok(cases::evidence_summaries_for_case(conn, case_id)
         .await?
         .into_iter()
-        .filter_map(|e| {
-            let id = e.id.0?;
-            Some((
+        .map(|e| {
+            let id = e.id;
+            (
                 id,
                 format!(
                     "Evidence E-{id} from {}/{}:\n{}",
-                    &*e.source, &*e.tool, e.compact.0
+                    e.source, e.tool, e.compact
                 ),
-            ))
+            )
         })
         .collect())
 }
@@ -1350,7 +1515,7 @@ fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
         .filter(|(kind, _)| {
             matches!(
                 kind.as_str(),
-                "tool_result" | "tool_error" | "rejected" | "repeat" | "memory"
+                "tool_result" | "tool_error" | "rejected" | "repeat" | "memory" | "brief"
             )
         })
         .filter_map(|(_, payload)| payload["call_id"].as_str())
@@ -1412,9 +1577,78 @@ fn unverified_selectors(aliases: &[map::Alias], relations: &[relations::Relation
     selectors
 }
 
+/// The record kind a call of `spec` writes, if any. An internal tool not named here counts as a
+/// learned-entry write, so a new one is refused until a component declares it.
+fn write_of(spec: &ToolSpec) -> Option<Write> {
+    if !spec.source.is_empty() {
+        return Some(Write::Evidence);
+    }
+    match spec.tool.as_str() {
+        "memory_search" | "evidence_search" => None,
+        tool if leads::is_lead_tool(tool) => Some(Write::Lead),
+        _ => Some(Write::Learned),
+    }
+}
+
+/// The confidence goes at the end of the `## Retained lead` section, where the reader looks for
+/// it; appended after the last section it reads as part of the commands block.
+fn place_confidence(text: &str, confidence: &str) -> String {
+    let Some(heading) = text.match_indices("## ").map(|(at, _)| at).find(|&at| {
+        (at == 0 || text[..at].ends_with('\n'))
+            && text[at + 3..]
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("retained lead")
+    }) else {
+        return format!("{text}\n\n{confidence}");
+    };
+    let body = heading + 3;
+    let end = text[body..]
+        .find("\n## ")
+        .map_or(text.len(), |at| body + at);
+    let section = text[..end].trim_end();
+    format!("{section}\n\n{confidence}\n\n{}", text[end..].trim_start())
+        .trim_end()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confidence_lands_in_the_retained_lead_section() {
+        let text = "## Summary\nA.\n\n## Retained lead\nL-1 x\n\n## Commands for a human to run\n```\nls\n```";
+        assert_eq!(
+            place_confidence(text, "L-1 x: confidence ~30%"),
+            "## Summary\nA.\n\n## Retained lead\nL-1 x\n\nL-1 x: confidence ~30%\n\n## Commands for a human to run\n```\nls\n```"
+        );
+        assert_eq!(
+            place_confidence("## Retained lead\nL-1 x\n", "c"),
+            "## Retained lead\nL-1 x\n\nc"
+        );
+        assert_eq!(place_confidence("No sections.", "c"), "No sections.\n\nc");
+    }
+
+    #[test]
+    fn write_of_maps_each_tool_to_its_record_kind() {
+        let spec = |source: &str, tool: &str| ToolSpec {
+            name: tool.into(),
+            source: source.into(),
+            tool: tool.into(),
+            description: String::new(),
+            input_schema: json!({}),
+            read: false,
+        };
+
+        assert_eq!(write_of(&spec("s", "search")), Some(Write::Evidence));
+        assert_eq!(write_of(&spec("", "evidence_search")), None);
+        assert_eq!(write_of(&spec("", "memory_search")), None);
+        assert_eq!(write_of(&spec("", "lead_open")), Some(Write::Lead));
+        assert_eq!(write_of(&spec("", "memory_remember")), Some(Write::Learned));
+        assert_eq!(write_of(&spec("", "memory_propose")), Some(Write::Learned));
+        assert_eq!(write_of(&spec("", "memory_unknown")), Some(Write::Learned));
+    }
 
     fn numbered(n: usize) -> String {
         (1..=n)
@@ -1436,6 +1670,19 @@ mod tests {
         let some = search_page(&raw, Some("LINE 4"), 0, 7, 2, 3000);
         assert!(some.starts_with("[search] evidence 7: 1 matching lines of 5; page 0 of 1."));
         assert!(some.ends_with("\n4: line 4"), "{some}");
+    }
+
+    #[test]
+    fn search_reads_every_json_line() {
+        let raw = r#"{"_msg":"first","_time":"t1"}
+{"_msg":"ERROR: mirror failed","_time":"t2"}
+{"_msg":"third","_time":"t3"}"#;
+        let out = search_page(raw, Some("mirror failed"), 0, 1, 30, 3000);
+        assert!(out.contains("1 matching lines of 3"), "{out}");
+        assert!(
+            out.ends_with(r#"2: {"_msg":"ERROR: mirror failed","_time":"t2"}"#),
+            "{out}"
+        );
     }
 
     #[test]

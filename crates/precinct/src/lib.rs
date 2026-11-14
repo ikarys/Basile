@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod leads;
+pub mod limier;
 pub mod prompt;
 pub mod run;
 pub mod toolset;
@@ -25,13 +26,38 @@ pub struct Precinct {
     pub components: &'static [Declaration],
 }
 
+/// A kind of record a mission's tools can write. A call that would write a kind its component
+/// does not declare is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    /// The result of a source tool call.
+    Evidence,
+    /// Leads and their evidence links.
+    Lead,
+    /// Learned map entries and relations, and their misses.
+    Learned,
+}
+
+/// The prompts of a kind that runs the plan, fetch, synthesis pipeline.
+#[derive(Clone, Copy)]
+pub struct Pipeline {
+    /// System prompt of the plan call; the engine appends the plan's JSON Schema.
+    pub plan: &'static str,
+    /// Appended to the system prompt once the sources were fetched by code.
+    pub synthesis: &'static str,
+}
+
 /// What a component gives the engine: the case kind it runs and how a run of that kind is set up.
 pub struct Declaration {
     /// The `case.kind` this component runs.
     pub kind: &'static str,
     pub system_prompt: &'static str,
+    /// The prompts of pipeline mode; `None` keeps this kind on the tool loop.
+    pub pipeline: Option<Pipeline>,
     /// The internal tools a run of this kind is offered.
     pub tool_kit: ToolKit,
+    /// The record kinds this component's tools may write.
+    pub writes: &'static [Write],
 }
 
 impl Precinct {

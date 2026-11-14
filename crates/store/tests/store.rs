@@ -761,6 +761,7 @@ async fn case_create_writes_question_step() {
     assert_eq!(steps[0].seq.0, 0);
     assert_eq!(&*steps[0].kind, "question");
     assert_eq!(steps[0].payload.0["text"], "why is checkout slow?");
+    assert!(steps[0].payload.0.get("map_empty").is_none());
     assert_eq!(
         cases::run_for_case(&mut conn, case.id.0)
             .await
@@ -841,6 +842,61 @@ async fn admitted_ids_are_per_case() {
     let fetched = cases::get_evidence(&mut conn, held).await.unwrap().unwrap();
     assert_eq!(&*fetched.admission, "held");
     assert_eq!(fetched.raw_chars.0, 3);
+}
+
+#[tokio::test]
+async fn repeated_call_matches_only_same_run_and_arguments() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (_, _, case_a, run_a) = fresh_case(&mut conn).await;
+    let mut e = new_evidence(case_a.id.0, run_a.id.0, "admitted");
+    e.arguments = json!({"q": "x"});
+    let id = cases::add_evidence(&mut conn, e).await.unwrap();
+    assert_eq!(
+        cases::repeated_call(
+            &mut conn,
+            case_a.id.0,
+            run_a.id.0,
+            "logs",
+            "query",
+            &json!({"q": "x"}),
+        )
+        .await
+        .unwrap(),
+        Some(id)
+    );
+    assert_eq!(
+        cases::repeated_call(
+            &mut conn,
+            case_a.id.0,
+            run_a.id.0,
+            "logs",
+            "query",
+            &json!({"q": "y"}),
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        cases::repeated_call(
+            &mut conn,
+            case_a.id.0,
+            Uuid::new_v4(),
+            "logs",
+            "query",
+            &json!({"q": "x"}),
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    let summaries = cases::evidence_summaries_for_case(&mut conn, case_a.id.0)
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].id, id);
+    assert!(!summaries[0].compact.is_empty());
 }
 
 #[tokio::test]
@@ -1144,7 +1200,7 @@ async fn follow_up_run_is_refused_while_the_latest_run_is_active() {
     );
     assert_eq!(
         payload,
-        json!({"text": "and now?", "connectors": ["grafana"], "asked_at": null})
+        json!({"text": "and now?", "connectors": ["grafana"], "asked_at": null, "map_empty": true})
     );
 }
 

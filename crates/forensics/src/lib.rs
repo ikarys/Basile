@@ -2,6 +2,7 @@
 
 mod cooccur;
 mod digest;
+mod reduce;
 mod similar;
 
 pub use cooccur::{Pair, Role, cooccur, render_cooccur};
@@ -11,6 +12,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 pub use digest::digest;
+pub use reduce::{BRIEF_MAX_CHARS, Fetched, Limits, brief};
 
 /// (pattern, replacement). Order matters: structured credentials go first so the
 /// generic `secret_param` rules only see what is left.

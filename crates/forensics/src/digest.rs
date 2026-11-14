@@ -20,9 +20,10 @@ const ERROR_WORDS: [&str; 8] = [
     "refused",
     "denied",
 ];
-const MESSAGE_KEYS: [&str; 5] = ["message", "msg", "log", "line", "_message"];
+// `_msg` and `_time` are the VictoriaLogs field names.
+const MESSAGE_KEYS: [&str; 6] = ["message", "msg", "_msg", "log", "line", "_message"];
 const LABEL_OBJECTS: [&str; 3] = ["metric", "labels", "stream"];
-const TIME_KEYS: [&str; 3] = ["@timestamp", "timestamp", "time"];
+const TIME_KEYS: [&str; 4] = ["@timestamp", "timestamp", "time", "_time"];
 
 /// Reduce `raw` (already redacted) to at most `max_chars` characters. A result that fits after
 /// whitespace collapse is returned as `compact` would; otherwise the first line is a header
@@ -72,7 +73,7 @@ impl Ctx {
 
 /// Lines (with a weight each) added while they fit; when some do not, a trailer built from the
 /// skipped count and weight is reserved first so the total never exceeds `budget`.
-fn fill(
+pub(crate) fn fill(
     items: &[(String, usize)],
     budget: usize,
     trailer: impl Fn(usize, usize) -> String,
@@ -139,12 +140,12 @@ fn text_shape(raw: &str, ctx: &Ctx) -> String {
 
 // ---- JSON ----
 
-enum Parsed {
+pub(crate) enum Parsed {
     One(Value),
     Lines(Vec<Value>),
 }
 
-fn parse(raw: &str) -> Option<Parsed> {
+pub(crate) fn parse(raw: &str) -> Option<Parsed> {
     if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
         return Some(Parsed::One(v));
     }
@@ -160,7 +161,7 @@ fn parse(raw: &str) -> Option<Parsed> {
 
 /// Largest array of objects reachable within `MAX_DEPTH`. Arrays of arrays or scalars never
 /// qualify: that keeps a Prometheus `values` list from outranking the series list above it.
-fn largest<'a>(v: &'a Value, depth: usize, best: &mut Option<&'a [Value]>) {
+pub(crate) fn largest<'a>(v: &'a Value, depth: usize, best: &mut Option<&'a [Value]>) {
     match v {
         Value::Array(a) => {
             if a.first().is_some_and(Value::is_object) && best.is_none_or(|b| a.len() > b.len()) {
@@ -202,7 +203,7 @@ fn shape(parsed: Parsed, ctx: &Ctx) -> Option<String> {
     })
 }
 
-enum Kind {
+pub(crate) enum Kind {
     Series,
     Log,
     Records,
@@ -216,7 +217,7 @@ fn pair(v: &Value) -> Option<(&Value, &Value)> {
 }
 
 /// `[timestamp, x]` pairs held by an element: any array field of pairs, or a single `value` pair.
-fn pairs(el: &Value) -> Option<Vec<(&Value, &Value)>> {
+pub(crate) fn pairs(el: &Value) -> Option<Vec<(&Value, &Value)>> {
     let o = el.as_object()?;
     for v in o.values() {
         if let Value::Array(a) = v
@@ -228,7 +229,7 @@ fn pairs(el: &Value) -> Option<Vec<(&Value, &Value)>> {
     o.get("value").and_then(pair).map(|p| vec![p])
 }
 
-fn numeric(v: &Value) -> Option<f64> {
+pub(crate) fn numeric(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.parse().ok(),
@@ -247,7 +248,7 @@ fn message(el: &Value) -> Option<&str> {
     direct(o).or_else(|| direct(o.get("_source")?.as_object()?))
 }
 
-fn kind(el: &Value) -> Kind {
+pub(crate) fn kind(el: &Value) -> Kind {
     if let Some((_, x)) = pairs(el).and_then(|p| p.first().copied()) {
         if numeric(x).is_some() {
             return Kind::Series;
@@ -263,14 +264,14 @@ fn kind(el: &Value) -> Kind {
     }
 }
 
-fn vstr(v: &Value) -> String {
+pub(crate) fn vstr(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
 }
 
-fn labels(el: &Value) -> Vec<(String, String)> {
+pub(crate) fn labels(el: &Value) -> Vec<(String, String)> {
     let scalar = |v: &Value| match v {
         Value::String(_) | Value::Number(_) | Value::Bool(_) => Some(vstr(v)),
         _ => None,
@@ -296,23 +297,23 @@ fn labels(el: &Value) -> Vec<(String, String)> {
     out.into_iter().collect()
 }
 
-fn render_labels(set: &[(String, String)]) -> String {
+pub(crate) fn render_labels(set: &[(String, String)]) -> String {
     let joined: Vec<String> = set.iter().map(|(k, v)| format!("{k}={v}")).collect();
     cap(&joined.join(","), 200).0
 }
 
 // ---- Logs ----
 
-struct Entry {
-    ts: Option<String>,
-    line: String,
-    labels: usize,
+pub(crate) struct Entry {
+    pub(crate) ts: Option<String>,
+    pub(crate) line: String,
+    pub(crate) labels: usize,
 }
 
-type LabelSets = Vec<Vec<(String, String)>>;
+pub(crate) type LabelSets = Vec<Vec<(String, String)>>;
 
 /// Entries plus the label sets they index; set 0 is always empty.
-fn log_entries(items: &[Value]) -> (Vec<Entry>, LabelSets) {
+pub(crate) fn log_entries(items: &[Value]) -> (Vec<Entry>, LabelSets) {
     let mut sets: LabelSets = vec![Vec::new()];
     let mut entries = Vec::new();
     for el in items {
@@ -384,7 +385,7 @@ fn is_variable(tok: &str) -> bool {
         || (hex.len() >= 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn mask(tok: &str) -> String {
+pub(crate) fn mask(tok: &str) -> String {
     match tok.split_once('=') {
         Some((k, v)) if is_variable(v) => format!("{k}={MASK}"),
         Some(_) => tok.to_string(),
@@ -394,7 +395,7 @@ fn mask(tok: &str) -> String {
 }
 
 /// Entry index and its (capped) timestamp, if the shape has one.
-type Occurrence = (usize, Option<String>);
+pub(crate) type Occurrence = (usize, Option<String>);
 
 /// Timestamps decide when both sides have one (equal-width epoch or ISO strings sort as text,
 /// shorter epochs first); the entry index breaks ties and covers entries without a timestamp.
@@ -405,21 +406,21 @@ fn before(a: &Occurrence, b: &Occurrence) -> bool {
     }
 }
 
-fn shown(o: &Occurrence) -> String {
+pub(crate) fn shown(o: &Occurrence) -> String {
     o.1.clone().unwrap_or_else(|| (o.0 + 1).to_string())
 }
 
-struct Template {
-    tokens: Vec<String>,
-    count: usize,
-    first: Occurrence,
-    last: Occurrence,
-    example: String,
-    labels: Option<usize>,
-    error: bool,
+pub(crate) struct Template {
+    pub(crate) tokens: Vec<String>,
+    pub(crate) count: usize,
+    pub(crate) first: Occurrence,
+    pub(crate) last: Occurrence,
+    pub(crate) example: String,
+    pub(crate) labels: Option<usize>,
+    pub(crate) error: bool,
 }
 
-fn similar(a: &[String], b: &[String]) -> bool {
+pub(crate) fn similar(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).filter(|(x, y)| x != y).count() * 10 <= a.len() * 3
 }
 
@@ -443,7 +444,7 @@ fn absorb(t: &mut Template, g: Template) {
     t.error |= g.error;
 }
 
-fn templates(entries: &[Entry]) -> Vec<Template> {
+pub(crate) fn templates(entries: &[Entry]) -> Vec<Template> {
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut groups: Vec<Template> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
@@ -533,7 +534,7 @@ struct Series {
     runs: Vec<String>,
 }
 
-fn num(f: f64) -> String {
+pub(crate) fn num(f: f64) -> String {
     if f.fract() == 0.0 && f.abs() < 1e15 {
         return format!("{f:.0}");
     }
@@ -541,7 +542,7 @@ fn num(f: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn iso(t: &str) -> String {
+pub(crate) fn iso(t: &str) -> String {
     fn civil_from_days(z: i64) -> (i64, u32, u32) {
         let z = z + 719_468;
         let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -878,6 +879,17 @@ mod tests {
         let out = digest(&json_lines(), false, 1500);
         assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
         assert!(out.contains("300x"), "{out}");
+    }
+
+    #[test]
+    fn victorialogs_lines_are_logs_not_records() {
+        let raw = (0..120)
+            .map(|i| json!({"_msg":format!("Mirroring to proton {i}..."),"_stream":"{app=\"kopia\"}","_time":format!("2026-11-12T07:{:02}:00Z", i % 60),"level":"info"}).to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let out = digest(&raw, false, 1500);
+        assert!(first_line(&out).starts_with("[digest] logs:"), "{out}");
+        assert!(out.contains("120x"), "{out}");
     }
 
     #[test]

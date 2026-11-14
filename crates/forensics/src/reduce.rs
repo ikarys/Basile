@@ -1,0 +1,879 @@
+//! Counted facts for a model: window versus baseline, capped and cited, never verdicts.
+
+use crate::cap;
+use crate::digest::{
+    Entry, Kind, Parsed, Template, fill, iso, kind, labels, largest, log_entries, mask, num,
+    numeric, pairs, parse, render_labels, shown, similar, templates, vstr,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Upper bound on the rendered brief, in chars.
+pub const BRIEF_MAX_CHARS: usize = 12_000;
+
+const MAX_TEMPLATES: usize = 20;
+const MAX_SERIES: usize = 10;
+const MIN_POINTS: usize = 30;
+const PLAN_CHARS: usize = 400;
+const LIMITS_CHARS: usize = 2_000;
+const HEADING_CHARS: usize = 64;
+
+/// One fetched window result plus its optional baseline.
+#[derive(Clone, Copy)]
+pub struct Fetched<'a> {
+    /// Source name.
+    pub source: &'a str,
+    /// Entity name or keyword.
+    pub subject: &'a str,
+    /// Signal name, e.g. "errors".
+    pub signal: &'a str,
+    /// Evidence id of the window result.
+    pub evidence: i64,
+    /// Window result text.
+    pub raw: &'a str,
+    /// Baseline evidence id and raw text, if present.
+    pub baseline: Option<(i64, &'a str)>,
+}
+
+/// Plan-level limits that should be surfaced as facts.
+pub struct Limits<'a> {
+    /// What the plan could not resolve.
+    pub unknown: &'a [String],
+    /// Intents not run because a cap was reached.
+    pub not_run: &'a [String],
+    /// Sources that failed.
+    pub failed: &'a [String],
+    /// Selectors used that are not verified.
+    pub unverified: &'a [String],
+}
+
+/// Render a bounded brief from fetched results and limits.
+pub fn brief(plan: &str, fetched: &[Fetched<'_>], limits: &Limits<'_>) -> String {
+    let plan_line = plan_line(plan);
+    let limits_section = limits_section(limits);
+    let used = plan_line.chars().count() + limits_section.chars().count();
+    let remaining = BRIEF_MAX_CHARS.saturating_sub(used);
+    // ponytail: equal split; budget unused by a short block is not given to others.
+    let per_block = if fetched.is_empty() {
+        0
+    } else {
+        remaining / fetched.len()
+    };
+
+    let mut out = plan_line;
+    for f in fetched {
+        let heading = heading(f);
+        out.push('\n');
+        out.push_str(&heading);
+        let content = block(f, per_block.saturating_sub(heading.chars().count() + 1));
+        if !content.is_empty() {
+            out.push('\n');
+            out.push_str(&content);
+        }
+    }
+    out.push('\n');
+    out.push_str(&limits_section);
+    cap(&out, BRIEF_MAX_CHARS).0
+}
+
+fn plan_line(plan: &str) -> String {
+    let collapsed = plan.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("Plan: {}", cap(&collapsed, PLAN_CHARS).0)
+}
+
+fn heading(f: &Fetched) -> String {
+    format!(
+        "### {} · {} · {}",
+        cap(f.source, HEADING_CHARS).0,
+        cap(f.subject, HEADING_CHARS).0,
+        cap(f.signal, HEADING_CHARS).0
+    )
+}
+
+fn cite(f: &Fetched) -> String {
+    match f.baseline {
+        Some((b, _)) => format!("[E-{}] (baseline [E-{}])", f.evidence, b),
+        None => format!("[E-{}]", f.evidence),
+    }
+}
+
+fn limits_section(limits: &Limits) -> String {
+    let mut lines = vec!["### Limits".to_string()];
+    if !limits.unknown.is_empty() {
+        lines.push(format!(
+            "Unknown in the question: {}",
+            join_semi(limits.unknown)
+        ));
+    }
+    if !limits.not_run.is_empty() {
+        lines.push(format!("Not run: {}", join_semi(limits.not_run)));
+    }
+    if !limits.failed.is_empty() {
+        lines.push(format!("Failed sources: {}", join_semi(limits.failed)));
+    }
+    if !limits.unverified.is_empty() {
+        lines.push(format!(
+            "Unverified selectors: {}",
+            join_semi(limits.unverified)
+        ));
+    }
+    if lines.len() == 1 {
+        lines.push("None.".to_string());
+    }
+    cap(&lines.join("\n"), LIMITS_CHARS).0
+}
+
+fn join_semi(items: &[String]) -> String {
+    items.join("; ")
+}
+
+fn block(f: &Fetched, budget: usize) -> String {
+    let c = cite(f);
+    let base = f.baseline.map(|(_, raw)| rows(raw));
+    match rows(f.raw) {
+        Rows::Empty => format!("no data {c}"),
+        Rows::Logs(window) => {
+            let baseline = base.map(|b| match b {
+                Rows::Logs(e) => e,
+                _ => Vec::new(),
+            });
+            log_lines(&window, baseline.as_deref(), &c, budget)
+        }
+        Rows::Series(window) => {
+            let baseline = match base {
+                Some(Rows::Series(s)) => s,
+                _ => Vec::new(),
+            };
+            series_lines(&window, &baseline, &c, budget)
+        }
+        Rows::Records => records_lines(f.raw, &c, budget),
+    }
+}
+
+enum Rows {
+    Empty,
+    Logs(Vec<Entry>),
+    Series(Vec<SeriesData>),
+    Records,
+}
+
+fn rows(raw: &str) -> Rows {
+    // A result cut at capture is read up to its last complete value.
+    let parsed = parse(raw).or_else(|| crate::truncated_json(raw).map(Parsed::One));
+    let Some(parsed) = parsed else {
+        let entries = text_entries(raw);
+        return if entries.is_empty() {
+            Rows::Empty
+        } else {
+            Rows::Logs(entries)
+        };
+    };
+    let items = match parsed {
+        Parsed::Lines(v) => v,
+        Parsed::One(v) => {
+            let mut best = None;
+            largest(&v, 0, &mut best);
+            match best {
+                Some(a) => a.to_vec(),
+                // A one-line NDJSON result parses as a single object, not as lines.
+                None if v.is_object() => vec![v],
+                None => Vec::new(),
+            }
+        }
+    };
+    if items.first().is_some_and(is_hits) {
+        return Rows::Series(hits_data(&items));
+    }
+    match items.first().map(kind) {
+        None => Rows::Empty,
+        Some(Kind::Log) => Rows::Logs(log_entries(&items).0),
+        Some(Kind::Series) => Rows::Series(series_data(&items)),
+        Some(Kind::Records) => Rows::Records,
+    }
+}
+
+fn text_entries(raw: &str) -> Vec<Entry> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| Entry {
+            ts: None,
+            line: l.to_string(),
+            labels: 0,
+        })
+        .collect()
+}
+
+/// VictoriaLogs `hits`: parallel `timestamps` and `values` arrays, grouped by `fields`.
+fn is_hits(el: &Value) -> bool {
+    el.get("timestamps").is_some_and(Value::is_array)
+        && el.get("values").is_some_and(Value::is_array)
+}
+
+fn hits_data(items: &[Value]) -> Vec<SeriesData> {
+    items
+        .iter()
+        .filter(|el| is_hits(el))
+        .map(|el| {
+            let ts = el["timestamps"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let vs = el["values"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let points = ts
+                .iter()
+                .zip(vs)
+                .filter_map(|(t, x)| Some((vstr(t), numeric(x)?)))
+                .collect();
+            let labels = el.get("fields").map(labels).unwrap_or_default();
+            SeriesData {
+                labels: render_labels(&labels),
+                points,
+            }
+        })
+        .filter(|s| !s.points.is_empty())
+        .collect()
+}
+
+struct TemplateRow {
+    template: Template,
+    baseline: usize,
+}
+
+/// `baseline` is `None` when no baseline was fetched, empty when it returned nothing.
+fn log_lines(entries: &[Entry], baseline: Option<&[Entry]>, cite: &str, budget: usize) -> String {
+    if entries.is_empty() {
+        return format!("no data {cite}");
+    }
+    let mut rows: Vec<TemplateRow> = templates(entries)
+        .into_iter()
+        .map(|template| TemplateRow {
+            template,
+            baseline: 0,
+        })
+        .collect();
+    let mut unmatched = 0usize;
+    // ponytail: O(baseline lines × templates), index by key if it shows up in a profile
+    for e in baseline.unwrap_or_default() {
+        let tokens: Vec<String> = e.line.split_whitespace().map(mask).collect();
+        match rows
+            .iter_mut()
+            .find(|r| similar(&r.template.tokens, &tokens))
+        {
+            Some(r) => r.baseline += 1,
+            None => unmatched += 1,
+        }
+    }
+    let ratio = |r: &TemplateRow| (r.template.count as f64 + 1.0) / (r.baseline as f64 + 1.0);
+    rows.sort_by(|a, b| {
+        ratio(b)
+            .total_cmp(&ratio(a))
+            .then_with(|| b.template.count.cmp(&a.template.count))
+    });
+
+    let header = match baseline {
+        Some(b) => format!(
+            "{} lines in window, {} in baseline, {} templates {cite}",
+            entries.len(),
+            b.len(),
+            rows.len()
+        ),
+        None => format!("{} lines, {} templates {cite}", entries.len(), rows.len()),
+    };
+    let mut items: Vec<(String, usize)> = vec![(header, 0)];
+    for r in rows.iter().take(MAX_TEMPLATES) {
+        items.push((log_fact_line(r, baseline.is_some(), cite), r.template.count));
+    }
+    if let Some(rest) = rows.get(MAX_TEMPLATES..).filter(|r| !r.is_empty()) {
+        let m: usize = rest.iter().map(|r| r.template.count).sum();
+        items.push((
+            format!(
+                "{} other templates ({m} lines in window) ranked lower {cite}",
+                rest.len()
+            ),
+            m,
+        ));
+    }
+    if unmatched > 0 {
+        items.push((
+            format!("{unmatched} baseline lines match no window template {cite}"),
+            unmatched,
+        ));
+    }
+    fill(&items, budget, |n, _| format!("… {n} more {cite}"))
+}
+
+fn log_fact_line(r: &TemplateRow, has_baseline: bool, cite: &str) -> String {
+    let first = iso(&shown(&r.template.first));
+    let last = iso(&shown(&r.template.last));
+    let baseline_part = if has_baseline {
+        format!(", {} in baseline", r.baseline)
+    } else {
+        String::new()
+    };
+    let error_part = if r.template.error {
+        ", error words"
+    } else {
+        ""
+    };
+    format!(
+        "{} in window{baseline_part}, {first}..{last}{error_part}: {} {cite}",
+        r.template.count, r.template.example
+    )
+}
+
+struct SeriesData {
+    labels: String,
+    points: Vec<(String, f64)>,
+}
+
+fn series_data(items: &[Value]) -> Vec<SeriesData> {
+    items
+        .iter()
+        .filter_map(|el| {
+            let p = pairs(el)?;
+            let points: Vec<(String, f64)> = p
+                .iter()
+                .filter_map(|(t, x)| Some((vstr(t), numeric(x)?)))
+                .collect();
+            (!points.is_empty()).then_some(SeriesData {
+                labels: render_labels(&labels(el)),
+                points,
+            })
+        })
+        .collect()
+}
+
+struct SeriesRow {
+    labels: String,
+    window: SeriesStats,
+    baseline: Option<SeriesStats>,
+    comparable: bool,
+    rel_key: f64,
+    step_key: f64,
+}
+
+struct SeriesStats {
+    n: usize,
+    min: f64,
+    max: f64,
+    mean: f64,
+    last: f64,
+    step: f64,
+    step_from: f64,
+    step_to: f64,
+    step_at: String,
+}
+
+fn series_lines(
+    window: &[SeriesData],
+    baseline: &[SeriesData],
+    cite: &str,
+    budget: usize,
+) -> String {
+    if window.is_empty() {
+        return format!("no data {cite}");
+    }
+    let baseline_index: BTreeMap<String, usize> = baseline
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.labels.clone(), i))
+        .fold(BTreeMap::new(), |mut m, (k, i)| {
+            m.entry(k).or_insert(i);
+            m
+        });
+
+    let mut rows: Vec<SeriesRow> = window
+        .iter()
+        .map(|w| {
+            let w_stats = stats(&w.points);
+            let b_stats = baseline_index
+                .get(&w.labels)
+                .and_then(|&i| baseline.get(i))
+                .map(|b| stats(&b.points));
+            let comparable =
+                w_stats.n >= MIN_POINTS && b_stats.as_ref().is_some_and(|b| b.n >= MIN_POINTS);
+            let rel_key = match &b_stats {
+                Some(b) if comparable => relative_key(w_stats.mean, b.mean),
+                _ => 0.0,
+            };
+            // A job pushed once per run has one point per period: its flip (exit code 0 -> 143)
+            // is a change of the last value against the baseline, not a step inside the window.
+            let shift = b_stats
+                .as_ref()
+                .map_or(0.0, |b| finite(w_stats.last - b.last).abs());
+            let step_key = w_stats.step.max(shift)
+                / w_stats
+                    .mean
+                    .abs()
+                    .max(b_stats.as_ref().map_or(0.0, |b| b.mean.abs()))
+                    .max(1e-12);
+            SeriesRow {
+                labels: w.labels.clone(),
+                window: w_stats,
+                baseline: b_stats,
+                comparable,
+                rel_key,
+                step_key,
+            }
+        })
+        .collect();
+
+    // ponytail: one score for both kinds (relative change of the mean, or relative step or shift
+    // when too few points to compare); a z-score per series would need more points than we get.
+    let score = |r: &SeriesRow| if r.comparable { r.rel_key } else { r.step_key };
+    rows.sort_by(|a, b| {
+        score(b)
+            .total_cmp(&score(a))
+            .then_with(|| a.labels.cmp(&b.labels))
+    });
+
+    let points: usize = window.iter().map(|s| s.points.len()).sum();
+    let header = format!("{} series, {points} points in window {cite}", window.len());
+    let mut items: Vec<(String, usize)> = vec![(header, 0)];
+    for r in rows.iter().take(MAX_SERIES) {
+        items.push((series_fact_line(r, cite), r.window.n));
+    }
+    if rows.len() > MAX_SERIES {
+        items.push((
+            format!(
+                "{} other series ranked lower {cite}",
+                rows.len() - MAX_SERIES
+            ),
+            0,
+        ));
+    }
+    fill(&items, budget, |n, _| format!("… {n} more {cite}"))
+}
+
+fn stats(points: &[(String, f64)]) -> SeriesStats {
+    let n = points.len();
+    let min = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let max = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    let sum = points.iter().map(|p| p.1).sum::<f64>();
+    let mean = finite(sum / n as f64);
+    let last = points.last().map(|p| p.1).unwrap_or(0.0);
+    let (step, step_from, step_to, step_at) = points.windows(2).fold(
+        (
+            0.0,
+            last,
+            last,
+            points.last().map(|p| p.0.clone()).unwrap_or_default(),
+        ),
+        |best, w| {
+            let s = finite(w[1].1 - w[0].1).abs();
+            if s > best.0 {
+                (s, w[0].1, w[1].1, w[1].0.clone())
+            } else {
+                best
+            }
+        },
+    );
+    SeriesStats {
+        n,
+        min: finite(min),
+        max: finite(max),
+        mean,
+        last: finite(last),
+        step,
+        step_from: finite(step_from),
+        step_to: finite(step_to),
+        step_at,
+    }
+}
+
+fn relative_key(mean_w: f64, mean_b: f64) -> f64 {
+    if mean_b == 0.0 {
+        return f64::MAX;
+    }
+    finite((mean_w - mean_b) / mean_b.abs()).abs()
+}
+
+fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
+    let w = &r.window;
+    let window_part = format!(
+        "window n={} min={} max={} mean={} last={}",
+        w.n,
+        num(w.min),
+        num(w.max),
+        num(w.mean),
+        num(w.last)
+    );
+    let baseline_part = r
+        .baseline
+        .as_ref()
+        .map(|b| {
+            format!(
+                "; baseline n={} min={} max={} mean={} last={}",
+                b.n,
+                num(b.min),
+                num(b.max),
+                num(b.mean),
+                num(b.last)
+            )
+        })
+        .unwrap_or_default();
+
+    let compare_part = match &r.baseline {
+        Some(b) if r.comparable && b.mean == 0.0 => format!("; mean from 0 to {}", num(w.mean)),
+        Some(b) if r.comparable => format!("; mean {:+.1}%", relative_percent(w.mean, b.mean)),
+        _ => "; too few points to compare".to_string(),
+    };
+
+    format!(
+        "{{{}}} {window_part}{baseline_part}{compare_part}; largest step {}->{} at {} {cite}",
+        r.labels,
+        num(w.step_from),
+        num(w.step_to),
+        iso(&w.step_at)
+    )
+}
+
+fn relative_percent(mean_w: f64, mean_b: f64) -> f64 {
+    if mean_b == 0.0 {
+        return 0.0;
+    }
+    finite((mean_w - mean_b) / mean_b.abs()) * 100.0
+}
+
+fn records_lines(raw: &str, cite: &str, budget: usize) -> String {
+    let digest_lines = crate::digest(raw, false, budget)
+        .lines()
+        .map(|l| format!("{l} {cite}"))
+        .collect::<Vec<_>>();
+    fill(
+        &digest_lines.into_iter().map(|l| (l, 0)).collect::<Vec<_>>(),
+        budget,
+        |n, _| format!("… {n} more {cite}"),
+    )
+}
+
+fn finite(f: f64) -> f64 {
+    if f.is_finite() { f } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn limits() -> Limits<'static> {
+        Limits {
+            unknown: &[],
+            not_run: &[],
+            failed: &[],
+            unverified: &[],
+        }
+    }
+
+    fn log_raw(lines: &[&str]) -> String {
+        lines
+            .iter()
+            .map(|m| {
+                json!({
+                    "_msg": m,
+                    "_time": "2024-01-01T00:00:00Z",
+                    "_stream": "s"
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn series_raw(series: &[(&str, &[&str])]) -> String {
+        let result = series
+            .iter()
+            .map(|(label, values)| {
+                json!({
+                    "metric": {"job": label},
+                    "values": values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| json!([1_731_376_800 + i, v]))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "status": "success",
+            "data": {"resultType": "matrix", "result": result}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn same_input_same_brief_and_numbers_are_masked() {
+        let lines: Vec<String> = (0..100)
+            .map(|i| format!("snapshot {i} of /data/x took {i}s id={i:012x}"))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let raw = log_raw(&refs);
+        let f = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &raw,
+            baseline: None,
+        };
+        let a = brief("plan", &[f], &limits());
+        let b = brief("plan", &[f], &limits());
+        assert_eq!(a, b);
+        assert!(a.contains("100 in window"));
+    }
+
+    #[test]
+    fn ratio_orders_templates() {
+        let mut window = vec!["event alpha"; 50];
+        window.extend(["event beta"; 10]);
+        let baseline = ["event alpha"; 50];
+        let raw = log_raw(&window);
+        let base = log_raw(&baseline);
+        let f = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &raw,
+            baseline: Some((2, &base)),
+        };
+        let out = brief("plan", &[f], &limits());
+        let b = out.find("event beta").expect("beta line");
+        let a = out.find("event alpha").expect("alpha line");
+        assert!(b < a);
+    }
+
+    #[test]
+    fn templates_and_series_are_capped() {
+        let lines: Vec<String> = (0..30)
+            .map(|i| format!("event {}", "x".repeat(i + 1)))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let raw = log_raw(&refs);
+        let f = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &raw,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("10 other templates"));
+        let fact_lines = out
+            .lines()
+            .filter(|l| l.contains(" in window,") && !l.contains("other templates"))
+            .count();
+        assert_eq!(fact_lines, MAX_TEMPLATES);
+
+        let names: Vec<String> = (0..15).map(|i| format!("job{i}")).collect();
+        let values = vec!["1"; 40];
+        let series_refs: Vec<(&str, &[&str])> = names
+            .iter()
+            .map(|l| (l.as_str(), values.as_slice()))
+            .collect();
+        let raw = series_raw(&series_refs);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 3,
+            raw: &raw,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("5 other series"));
+        let fact_lines = out.lines().filter(|l| l.contains("window n=")).count();
+        assert_eq!(fact_lines, MAX_SERIES);
+    }
+
+    #[test]
+    fn single_point_status_flip_outranks_small_drifts() {
+        let names: Vec<String> = (0..12).map(|i| format!("node{i:02}")).collect();
+        let drift_w = vec!["105"; 40];
+        let drift_b = vec!["100"; 40];
+        let mut window: Vec<(&str, &[&str])> = names
+            .iter()
+            .map(|n| (n.as_str(), drift_w.as_slice()))
+            .collect();
+        let mut baseline: Vec<(&str, &[&str])> = names
+            .iter()
+            .map(|n| (n.as_str(), drift_b.as_slice()))
+            .collect();
+        window.push(("zz_exit_code", &["143"]));
+        baseline.push(("zz_exit_code", &["0"]));
+        let (window, baseline) = (series_raw(&window), series_raw(&baseline));
+        let f = Fetched {
+            source: "vm",
+            subject: "kopia",
+            signal: "status",
+            evidence: 1,
+            raw: &window,
+            baseline: Some((2, &baseline)),
+        };
+        let out = brief("plan", &[f], &limits());
+        let first = out
+            .lines()
+            .find(|l| l.contains("window n="))
+            .unwrap_or_default();
+        assert!(first.contains("zz_exit_code"), "{out}");
+    }
+
+    #[test]
+    fn too_few_points_is_said() {
+        let window = series_raw(&[("job", &["1"; 10])]);
+        let baseline = series_raw(&[("job", &["1"; 10])]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window,
+            baseline: Some((2, &baseline)),
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("too few points to compare"));
+        assert!(!out.contains("mean +"));
+
+        let window = series_raw(&[("job", &["2"; 40])]);
+        let baseline = series_raw(&[("job", &["1"; 40])]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window,
+            baseline: Some((2, &baseline)),
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("mean +100.0%"));
+    }
+
+    #[test]
+    fn hits_and_truncated_results_are_read() {
+        let hits = r#"{"hits":[{"fields":{},"timestamps":["2026-11-12T00:00:00Z","2026-11-12T01:00:00Z"],"values":[3,120],"total":123}]}"#;
+        let f = Fetched {
+            source: "vl",
+            subject: "kopia",
+            signal: "activity",
+            evidence: 1,
+            raw: hits,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(
+            out.contains("largest step 3->120 at 2026-11-12T01:00:00Z"),
+            "{out}"
+        );
+
+        let cut = r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"a"},"values":[[1794462000,"1"],[1794462300,"0"]]},{"metric":{"__name__":"b"},"values":[[17944"#;
+        let f = Fetched { raw: cut, ..f };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("__name__=a"), "{out}");
+    }
+
+    #[test]
+    fn baseline_only_lines_are_counted() {
+        let window = log_raw(&["event window"]);
+        let baseline = log_raw(&["event baseline"; 7]);
+        let f = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window,
+            baseline: Some((2, &baseline)),
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(
+            out.contains("7 baseline lines match no window template"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn brief_is_bounded_and_every_fact_cited() {
+        let lines: Vec<String> = (0..3000)
+            .map(|j| format!("event {}", "x".repeat(j + 1)))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let raw = log_raw(&refs);
+        let fetched: Vec<Fetched> = (1..=12)
+            .map(|i| Fetched {
+                source: "vl",
+                subject: "host",
+                signal: "errors",
+                evidence: i,
+                raw: &raw,
+                baseline: None,
+            })
+            .collect();
+        let long = vec!["a".repeat(100); 100];
+        let limits = Limits {
+            unknown: &long,
+            not_run: &long,
+            failed: &long,
+            unverified: &long,
+        };
+        let out = brief("plan", &fetched, &limits);
+        assert!(out.chars().count() <= BRIEF_MAX_CHARS);
+
+        let mut in_limits = false;
+        for line in out.lines() {
+            if line.starts_with("### Limits") {
+                in_limits = true;
+            }
+            if in_limits || line.starts_with("Plan:") || line.starts_with("###") {
+                continue;
+            }
+            assert!(line.contains("[E-"));
+        }
+    }
+
+    #[test]
+    fn hostile_input_does_not_panic() {
+        let raw1 = "\u{0}{{[\"x";
+        let f1 = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: raw1,
+            baseline: None,
+        };
+        let _ = brief("plan", &[f1], &limits());
+
+        let raw2 = "{".repeat(1024 * 1024);
+        let f2 = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 2,
+            raw: &raw2,
+            baseline: None,
+        };
+        let out2 = brief("plan", &[f2], &limits());
+        assert!(out2.chars().count() <= BRIEF_MAX_CHARS);
+
+        let f3 = Fetched {
+            source: "vl",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: "",
+            baseline: None,
+        };
+        let out3 = brief("plan", &[f3], &limits());
+        assert!(out3.contains("no data [E-1]"));
+    }
+
+    #[test]
+    fn limits_none_when_empty() {
+        let out = brief("plan", &[], &limits());
+        assert!(out.ends_with("### Limits\nNone."));
+    }
+}

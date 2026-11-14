@@ -11,7 +11,131 @@ use serde_json::{Value, json};
 use crate::toolset::ToolSpec;
 
 /// Stored as a `notice` step when a run hits its budget; see [`earlier_turn`].
-pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far.";
+pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far, and list under `Limits` what you could not check.";
+
+/// The two meta tools that stand for every source tool; see [`native_tools`].
+pub const MCP_TOOLS: &str = "mcp_tools";
+pub const MCP_CALL: &str = "mcp_call";
+
+/// The tools sent natively to the model: the internal ones, plus the two meta tools when the
+/// snapshot holds a source tool. Source tools reach the model only through [`catalog`].
+pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
+    let mut tools: Vec<ToolSpec> = specs
+        .iter()
+        .filter(|s| s.source.is_empty())
+        .cloned()
+        .collect();
+
+    if specs.iter().any(|s| !s.source.is_empty()) {
+        tools.push(ToolSpec {
+            name: MCP_TOOLS.to_string(),
+            source: String::new(),
+            tool: MCP_TOOLS.to_string(),
+            description: "Get the full input schemas of source tools from the catalog in the system prompt. Use it when the parameters shown there are not enough."
+                .to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string"},
+                    "tools": {"type": "array", "items": {"type": "string"}, "maxItems": 10}
+                },
+                "required": ["server", "tools"]
+            }),
+            read: false,
+        });
+        tools.push(ToolSpec {
+            name: MCP_CALL.to_string(),
+            source: String::new(),
+            tool: MCP_CALL.to_string(),
+            description: "Call a source tool from the catalog in the system prompt. `arguments` follows that tool's input schema."
+                .to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "server": {"type": "string"},
+                    "tool": {"type": "string"},
+                    "arguments": {"type": "object"}
+                },
+                "required": ["server", "tool"]
+            }),
+            read: false,
+        });
+    }
+
+    tools
+}
+
+/// One line per source tool, sorted, for the system prompt. Empty without a source tool.
+pub fn catalog(specs: &[ToolSpec]) -> String {
+    let mut source_specs: Vec<&ToolSpec> = specs.iter().filter(|s| !s.source.is_empty()).collect();
+    if source_specs.is_empty() {
+        return String::new();
+    }
+
+    source_specs.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.tool.cmp(&b.tool)));
+
+    let mut lines = vec![
+        "Source tools. Call them with mcp_call; get a full input schema with mcp_tools. `?` marks an optional parameter."
+            .to_string(),
+    ];
+    let mut current_source = String::new();
+
+    for spec in source_specs {
+        if spec.source != current_source {
+            lines.push(format!("- {}:", spec.source));
+            current_source = spec.source.clone();
+        }
+
+        let params = catalog_params(&spec.input_schema);
+        let desc = first_sentence(&spec.description);
+        if desc.is_empty() {
+            lines.push(format!("  - {}({})", spec.tool, params));
+        } else {
+            lines.push(format!("  - {}({}): {}", spec.tool, params, desc));
+        }
+    }
+
+    lines.join("\n")
+}
+
+fn catalog_params(schema: &Value) -> String {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return String::new();
+    };
+
+    let required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<std::collections::HashSet<_>>()
+        });
+
+    let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
+    keys.sort();
+
+    keys.iter()
+        .map(|key| {
+            if required.as_ref().is_some_and(|r| r.contains(key)) {
+                key.to_string()
+            } else {
+                format!("{key}?")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn first_sentence(desc: &str) -> String {
+    let end = [desc.find(". "), desc.find('\n')]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(desc.len());
+    desc[..end].trim().chars().take(120).collect()
+}
 
 /// The OpenAI `tools` array. Sorted by name; `parameters` is the server's schema as declared.
 pub fn tools_json(specs: &[ToolSpec]) -> Value {
@@ -46,6 +170,9 @@ fn tool_message(payload: &Value, content: String) -> Value {
 /// lives here, not in the system prompt, so changing it never invalidates the cached prefix.
 /// Runs stored before `connectors` existed read as having none. `asked_at` is frozen at insert so
 /// the model can resolve "last night" without a volatile clock breaking the cache.
+/// Model-facing notice for an empty environment map.
+pub const EMPTY_MAP_NOTICE: &str = "The environment map has no entry for the sources of this turn: no discovery has been run on them, so stream, job and index names are unknown. List the names once per source (one listing call each) before querying, use the names exactly as returned, never guess a name twice, and record every selector that works with the memory tools you have.";
+
 pub fn question_text(payload: &Value) -> String {
     let ids: Vec<&str> = payload["connectors"]
         .as_array()
@@ -65,6 +192,10 @@ pub fn question_text(payload: &Value) -> String {
             out.push_str("\n\n");
             out.push_str(section);
         }
+    }
+    if payload["map_empty"] == true {
+        out.push_str("\n\n");
+        out.push_str(EMPTY_MAP_NOTICE);
     }
     out
 }
@@ -157,6 +288,10 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
                     format!("Already collected as E-{id}; reuse that evidence."),
                 ))
             }
+            // The first round's brief is what the model reads after the question; a
+            // `limier_fetch` brief answers that call.
+            "brief" if payload["call_id"].is_string() => Some(tool_message(payload, text(payload, "text"))),
+            "brief" => Some(json!({ "role": "user", "content": text(payload, "text") })),
             _ => None,
         })
         .collect()
@@ -194,6 +329,97 @@ mod tests {
 
     fn step(kind: &str, payload: Value) -> (String, Value) {
         (kind.to_string(), payload)
+    }
+
+    #[test]
+    fn brief_steps_render_as_user_then_tool() {
+        let compact = HashMap::new();
+        let user = messages(&[step("brief", json!({ "text": "brief text" }))], &compact);
+        assert_eq!(
+            user,
+            vec![json!({ "role": "user", "content": "brief text" })]
+        );
+
+        let tool = messages(
+            &[step(
+                "brief",
+                json!({ "text": "brief text", "call_id": "c1" }),
+            )],
+            &compact,
+        );
+        assert_eq!(
+            tool,
+            vec![json!({
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "brief text"
+            })]
+        );
+    }
+
+    #[test]
+    fn native_tools_hide_source_tools() {
+        let source = spec("source_tool");
+        let internal = ToolSpec {
+            name: "memory_search".into(),
+            source: String::new(),
+            tool: "memory_search".into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            read: true,
+        };
+
+        let mut mixed: Vec<String> = native_tools(&[source.clone(), internal.clone()])
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        mixed.sort();
+        assert_eq!(mixed, vec!["mcp_call", "mcp_tools", "memory_search"]);
+
+        let only_internal = native_tools(&[internal]);
+        assert_eq!(
+            only_internal
+                .iter()
+                .map(|s| s.tool.clone())
+                .collect::<Vec<_>>(),
+            vec!["memory_search"]
+        );
+    }
+
+    #[test]
+    fn catalog_lists_tools_with_optional_marks() {
+        let vm = ToolSpec {
+            name: "vm__query".into(),
+            source: "vm".into(),
+            tool: "query".into(),
+            description: "Run a query. Long details.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "step": {"type": "integer"}
+                },
+                "required": ["q"]
+            }),
+            read: true,
+        };
+        let a = spec("a");
+
+        let text = catalog(&[vm.clone(), a.clone()]);
+        assert!(text.contains("- vm:\n  - query(q, step?): Run a query"));
+        assert!(text.contains("- s:\n  - a(): d"));
+        assert!(text.find("- s:").unwrap() < text.find("- vm:").unwrap());
+        assert_eq!(text, catalog(&[vm, a]));
+
+        let internal = ToolSpec {
+            name: "memory_search".into(),
+            source: String::new(),
+            tool: "memory_search".into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            read: true,
+        };
+        assert_eq!(catalog(&[internal]), "");
     }
 
     fn spec(name: &str) -> ToolSpec {
@@ -313,6 +539,14 @@ mod tests {
             question_text(&empty),
             "q\n\nSources enabled for this turn: a."
         );
+    }
+
+    #[test]
+    fn question_text_warns_when_the_map_is_empty() {
+        let payload = json!({ "text": "q", "connectors": ["a"], "map_empty": true });
+        assert!(question_text(&payload).ends_with(EMPTY_MAP_NOTICE));
+        let plain = json!({ "text": "q", "connectors": ["a"] });
+        assert!(!question_text(&plain).contains(EMPTY_MAP_NOTICE));
     }
 
     #[test]

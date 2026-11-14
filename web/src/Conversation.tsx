@@ -104,11 +104,6 @@ const LeadsIcon = () => (
     <path d="M2.5 8h4M6.5 8l3-4.5h4M6.5 8l3 4.5h4M13.5 3.5l-1.5-1M13.5 12.5l-1.5 1" />
   </Icon>
 );
-const TimelineIcon = () => (
-  <Icon>
-    <path d="M5 3v10M5 4h7M5 8h5M5 12h6" />
-  </Icon>
-);
 
 /** The answer of a finished turn as a standalone Markdown report, citations numbered like on screen. */
 function downloadReport(question: string, run: RunView, evidence: EvidenceView[], c: Messages["caseView"]) {
@@ -144,21 +139,153 @@ function CallLine({ call, result }: { call: { name: string; arguments: unknown }
   );
 }
 
+/** Who produced a step: the model (billed in tokens) or code (not billed). */
+function By({ llm }: { llm: boolean }) {
+  const { t } = useI18n();
+  return (
+    <span
+      title={llm ? t.caseView.byLlmHelp : t.caseView.byScriptHelp}
+      className={`mr-1.5 rounded border px-1 text-[11px] uppercase ${llm ? "border-signal/50 text-signal" : "border-rule text-drift"}`}
+    >
+      {llm ? "LLM" : "script"}
+    </span>
+  );
+}
+
+function PipelineSteps({
+  steps,
+  calls,
+  results,
+}: {
+  steps: StepView[];
+  calls: { id: string; name: string; arguments: unknown }[];
+  results: Map<string | undefined, StepView>;
+}) {
+  const { t } = useI18n();
+  const c = t.caseView;
+  const fetchSteps = steps.filter((s) => s.kind === "fetch");
+  const firstFetchSeq = fetchSteps.length > 0 ? fetchSteps[0].seq : undefined;
+  return (
+    <>
+      {steps.map((step) => {
+        if (step.kind === "plan") {
+          const plan = step.plan;
+          return (
+            <details key={step.seq} className="mt-1">
+              <summary className="cursor-pointer text-[13px] text-fog">
+                <By llm />
+                {plan ? c.planMade : c.planRefused(step.refused ?? "")}
+              </summary>
+              {plan && (
+                <ul className="mt-1 text-[13px] text-drift">
+                  {(
+                    [
+                      [c.planEntities, plan.entities.map((e) => `${e.name} (${e.kind})`)],
+                      [c.planWindow, [`${plan.window.start} – ${plan.window.end}`]],
+                      [c.planSignals, plan.signals],
+                      [c.planKeywords, plan.keywords],
+                      [c.planUnknown, plan.unknown],
+                    ] as const
+                  )
+                    .filter(([, items]) => items.length > 0)
+                    .map(([label, items]) => (
+                      <li key={label} className="py-0.5">
+                        <span className="text-fog">{label}</span> {items.join(", ")}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </details>
+          );
+        }
+        if (step.kind === "fetch") {
+          if (step.seq !== firstFetchSeq) return null;
+          const cached = fetchSteps.filter((s) => s.cached === true).length;
+          const errors = fetchSteps.filter((s) => s.error !== undefined && s.error !== null).length;
+          return (
+            <details key={`fetch-${step.seq}`} className="mt-1">
+              <summary className="cursor-pointer text-[13px] text-fog">
+                <By llm={false} />
+                {c.fetchSummary(fetchSteps.length, cached, errors)}
+              </summary>
+              <ul className="mt-1">
+                {fetchSteps.map((fetch) => (
+                  <li key={fetch.seq} className="py-1 text-[13px]">
+                    <span className="font-medium text-fog">{fetch.source ?? ""}</span>{" "}
+                    <span className="text-drift">{fetch.tool ?? ""}</span>{" "}
+                    <code className="break-all text-drift">{JSON.stringify(fetch.arguments)}</code>
+                    <span className="block text-drift">
+                      {fetch.error !== undefined && fetch.error !== null
+                        ? c.outcomeError(fetch.error)
+                        : fetch.cached === true
+                          ? c.fetchCached
+                          : c.fetchStored}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          );
+        }
+        if (step.kind === "brief") {
+          return (
+            <details key={step.seq} className="mt-1">
+              <summary className="cursor-pointer text-[13px] text-fog">
+                <By llm={false} />
+                {c.briefTitle}
+              </summary>
+              <div className="mt-1 whitespace-pre-wrap text-[13px] text-drift">{step.text}</div>
+              {step.limits !== undefined && step.limits.length > 0 && (
+                <div className="mt-1 text-[13px]">
+                  <span className="text-fog">{c.briefLimits}</span>
+                  <ul className="mt-1 list-disc pl-5 text-drift">
+                    {step.limits.map((limit, index) => (
+                      <li key={index}>{limit}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </details>
+          );
+        }
+        return null;
+      })}
+      {calls.length > 0 && (
+        <>
+          <p className="mt-2 text-[13px] text-fog">
+            <By llm />
+            {c.synthesisCalls}
+          </p>
+          <ul className="mt-1">
+            {calls.map((call) => (
+              <CallLine key={call.id} call={call} result={results.get(call.id)} />
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
 function Turn({
   run,
   steps,
   evidence,
   onCite,
+  discovery,
 }: {
   run: RunView;
   steps: StepView[];
   evidence: EvidenceView[];
   onCite: (evidenceId: number) => void;
+  discovery: boolean;
 }) {
   const { t, formatNumber } = useI18n();
   const c = t.caseView;
   const running = !TERMINAL.includes(run.status);
   const calls = steps.flatMap((s) => (s.kind === "assistant" ? (s.tool_calls ?? []) : []));
+  const pipeline = steps.some((s) => s.kind === "plan");
+  const modelCalls = steps.filter((s) => s.kind === "assistant" || s.kind === "plan" || s.kind === "conclusion").length;
   const results = new Map(
     steps.filter((s) => RESULT_KINDS.includes(s.kind) && s.call_id !== undefined).map((s) => [s.call_id, s]),
   );
@@ -181,6 +308,9 @@ function Turn({
       <div className="ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-xl border border-rule bg-deck-2 px-4 py-3 text-sm">
         {questionStep(steps)?.text}
       </div>
+      {!discovery && questionStep(steps)?.map_empty === true && (
+        <p role="status" className="ml-auto max-w-[85%] text-[13px] text-signal">{c.mapEmpty}</p>
+      )}
       <div className="max-w-[95%] rounded-xl border border-rule bg-deck/40 px-4 py-3">
         {running ? (
           <p role="status" className="text-sm text-drift">
@@ -216,12 +346,15 @@ function Turn({
         <details className="mt-3 border-t border-rule pt-2">
           <summary className="cursor-pointer text-[13px] text-drift">
             {c.turnSummary(
-              c.toolCalls(calls.length),
+              pipeline ? c.requests(run.used.requests ?? 0) : c.toolCalls(calls.length),
+              modelCalls,
               formatNumber(seconds),
               formatNumber(run.used.tokens, { notation: "compact", maximumFractionDigits: 1 }),
             )}
           </summary>
-          {calls.length === 0 ? (
+          {pipeline ? (
+            <PipelineSteps steps={steps} calls={calls} results={results} />
+          ) : calls.length === 0 ? (
             <p className="mt-1 text-[13px] text-drift">{c.noCalls}</p>
           ) : (
             <ul className="mt-1">
@@ -339,54 +472,6 @@ function SourcesPanel({
   );
 }
 
-type TimelineEntry = { key: string; at: string; label: string };
-
-function timelineOf(
-  runs: RunView[],
-  steps: Record<string, StepView[]>,
-  connectorNames: (ids: string[]) => string,
-  c: ReturnType<typeof useI18n>["t"]["caseView"],
-): TimelineEntry[] {
-  return runs.flatMap((run) => {
-    const own = steps[run.id] ?? run.steps;
-    const entries: TimelineEntry[] = own.flatMap((step): TimelineEntry[] => {
-      const key = `${run.id}-${step.seq}`;
-      const entry = (label: string, suffix = ""): TimelineEntry => ({ key: key + suffix, at: step.created_at, label });
-      switch (step.kind) {
-        case "question":
-          return [
-            entry(
-              step.connectors && step.connectors.length > 0
-                ? c.askedWith(connectorNames(step.connectors))
-                : c.askedWithout,
-            ),
-          ];
-        case "assistant":
-          return (step.tool_calls ?? []).map((call) => entry(c.called(call.name), `-${call.id}`));
-        case "rejected":
-          return [entry(c.rejected(step.name ?? ""))];
-        case "tool_error":
-          return [entry(c.failed(step.name ?? ""))];
-        case "memory":
-          return [entry(`${step.name ?? ""}: ${memorySummary(step, c)}`)];
-        case "conclusion":
-          return [entry(c.answered)];
-        default:
-          return [];
-      }
-    });
-    const ending =
-      run.status === "cancelled" ? c.endedCancelled
-      : run.status === "failed" ? c.endedFailed
-      : run.status === "budget_exhausted" ? c.endedBudget
-      : null;
-    if (ending !== null && own.length > 0) {
-      entries.push({ key: `${run.id}-end`, at: own[own.length - 1].created_at, label: ending });
-    }
-    return entries;
-  });
-}
-
 /** The first budget dimension the run reached; tool calls when none shows (the final answer is not counted). */
 function budgetLimit(run: RunView): "tool_calls" | "tokens" | "seconds" {
   const { used, budget } = run;
@@ -478,7 +563,7 @@ export default function Conversation({
   id: string | null;
   onOpen: (path: string) => void;
 }) {
-  const { t, formatNumber, formatDate, errorMessage } = useI18n();
+  const { t, formatNumber, errorMessage } = useI18n();
   const teams = askableTeams(me);
   const [pickedTeam, setPickedTeam] = useState(teams[0]?.team_id ?? "");
   const [detail, setDetail] = useState<CaseDetail | null>(null);
@@ -655,8 +740,6 @@ export default function Conversation({
     }
   };
 
-  const connectorNames = (ids: string[]) =>
-    ids.map((connector) => available?.find((a) => a.id === connector)?.name ?? connector).join(", ");
   const cite = (evidenceId: number) => {
     setTab("sources");
     setFocusSource(evidenceId);
@@ -683,7 +766,6 @@ export default function Conversation({
     );
   }
 
-  const timeline = timelineOf(runs, steps, connectorNames, t.caseView);
   const tabs = [
     ...(discovery
       ? []
@@ -739,30 +821,6 @@ export default function Conversation({
             content: <LeadsPanel detail={detail} csrf={me.csrf_token} onChanged={refresh} onCite={cite} />,
           },
         ]),
-    {
-      id: "timeline",
-      label: t.caseView.timeline,
-      icon: <TimelineIcon />,
-      content:
-        timeline.length === 0 ? (
-          <p className="text-sm text-drift">{t.caseView.noTimeline}</p>
-        ) : (
-          <ol className="ml-1.5 border-l border-rule">
-            {timeline.map((entry) => (
-              <li key={entry.key} className="relative pb-3 pl-5 text-[13px] last:pb-0">
-                <span
-                  aria-hidden="true"
-                  className="absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-harbor bg-signal"
-                />
-                <time className="block text-xs text-drift">
-                  {formatDate(entry.at, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                </time>
-                {entry.label}
-              </li>
-            ))}
-          </ol>
-        ),
-    },
   ];
 
   return (
@@ -786,6 +844,7 @@ export default function Conversation({
                 steps={steps[run.id] ?? run.steps}
                 evidence={evidence}
                 onCite={cite}
+                discovery={discovery}
               />
             ))}
           </div>

@@ -1,0 +1,897 @@
+//! Pipeline mode of a run: plan, Limier round, brief, and the `limier_fetch` follow-up.
+
+use basile_domain::memory::has_data;
+use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal};
+use basile_forensics::{Fetched, Limits, brief, cap};
+use basile_store::{map, relations};
+use chrono::Utc;
+use serde_json::{Value, json};
+
+use super::{Call, Ctx, Outcome, sources_of};
+use crate::limier::{self, Backend};
+use crate::prompt;
+use crate::toolset::ToolSpec;
+
+/// Source requests of one round, listing and baseline requests included.
+const MAX_REQUESTS: u32 = 20;
+/// `limier_fetch` calls per run.
+const MAX_FOLLOW_UPS: usize = 2;
+/// `evidence_search` calls during synthesis: the brief already holds the counted facts, and each
+/// call resends the whole conversation.
+const MAX_SEARCHES: usize = 3;
+/// Plan refusals before the run falls back to the tool loop.
+const MAX_REFUSALS: usize = 2;
+/// Model text of a refused plan kept in its step, for the retry.
+const PLAN_TEXT_MAX_CHARS: usize = 4_000;
+/// Aliases of related entities tried per (entity, source) at widening step 2.
+const RELATED_MAX: usize = 3;
+pub(super) const LIMIER_FETCH: &str = "limier_fetch";
+const EVIDENCE_SEARCH: &str = "evidence_search";
+
+/// `evidence_search` calls answered so far in this run.
+fn searches(steps: &[(String, Value)]) -> usize {
+    steps
+        .iter()
+        .filter(|(kind, payload)| kind == "memory" && payload["name"] == EVIDENCE_SEARCH)
+        .count()
+}
+
+/// The run's sources that have an adapter, in `sources_of` order, read from their snapshot tool names.
+fn adapted(toolset: &[ToolSpec]) -> Vec<(String, Backend)> {
+    sources_of(toolset)
+        .into_iter()
+        .filter_map(|source| {
+            let names: Vec<&str> = toolset
+                .iter()
+                .filter(|s| s.source == source)
+                .map(|s| s.tool.as_str())
+                .collect();
+            limier::backend(&names).map(|backend| (source, backend))
+        })
+        .collect()
+}
+
+/// The `limier_fetch` tool definition: the plan schema, `window` and `sources` optional.
+fn fetch_tool() -> ToolSpec {
+    ToolSpec {
+        name: LIMIER_FETCH.to_string(),
+        source: String::new(),
+        tool: LIMIER_FETCH.to_string(),
+        description: "Fetch more data: code queries the sources for these entities and signals and returns a new brief. window and sources default to the plan's. At most 2 calls per run."
+            .to_string(),
+        input_schema: plan::schema(),
+        read: false,
+    }
+}
+
+/// The arguments of a `limier_fetch` call with the plan's window and sources filled in when absent.
+fn with_defaults(mut args: Value, plan: &Plan) -> Value {
+    if !args.is_object() {
+        return args;
+    }
+    if args["window"].is_null() {
+        args["window"] = serde_json::to_value(plan.window).unwrap_or(Value::Null);
+    }
+    if args["sources"].is_null() {
+        args["sources"] = serde_json::to_value(&plan.sources).unwrap_or(Value::Null);
+    }
+    args
+}
+
+struct Round {
+    requests: u32,
+    fetched: Vec<Hit>,
+    not_run: Vec<String>,
+    failed: Vec<String>,
+    unknown: Vec<String>,
+    used_selectors: Vec<String>,
+}
+
+struct Hit {
+    source: String,
+    subject: String,
+    signal: Signal,
+    evidence: i64,
+    raw: String,
+    baseline: Option<(i64, String)>,
+}
+
+impl Ctx<'_> {
+    /// Before the loop: enter pipeline mode, plan and run the first round when the run is new,
+    /// or read the mode back from the log on resume. `Some` ends the run with that outcome.
+    pub(super) async fn prepare(&mut self) -> anyhow::Result<Option<anyhow::Result<()>>> {
+        let mut steps = self.steps().await?;
+        if steps.iter().any(|(kind, _)| kind == "fallback") {
+            return Ok(None);
+        }
+        if let Some((_, payload)) = steps
+            .iter()
+            .rev()
+            .find(|(kind, payload)| kind == "plan" && payload["plan"].is_object())
+        {
+            let plan: Plan = serde_json::from_value(payload["plan"].clone())?;
+            self.enter(plan.clone());
+            let has_brief = steps
+                .iter()
+                .any(|(kind, payload)| kind == "brief" && payload["call_id"].is_null());
+            if !has_brief {
+                self.round(&plan, None).await?;
+            }
+            return Ok(None);
+        }
+        if steps.iter().any(|(kind, _)| kind == "assistant") {
+            return Ok(None);
+        }
+        if self.pipeline.is_none() || self.p.llm.is_none() || adapted(&self.toolset).is_empty() {
+            return Ok(None);
+        }
+
+        loop {
+            let refusals = steps
+                .iter()
+                .filter(|(kind, payload)| kind == "plan" && payload["refused"].is_string())
+                .count();
+            if refusals >= MAX_REFUSALS {
+                self.step("fallback", json!({ "reason": "plan refused twice" }))
+                    .await?;
+                return Ok(None);
+            }
+
+            let Some(llm) = self.p.llm.clone() else {
+                return Ok(None);
+            };
+            let completion = match self.plan_call(&steps, &llm).await {
+                Ok(completion) => completion,
+                Err(error) => {
+                    self.log_model_error(&error);
+                    return Ok(Some(self.fail("model_error").await));
+                }
+            };
+            self.record(&completion, llm.model()).await?;
+            let text = completion.content;
+            let adapted_ids = adapted(&self.toolset)
+                .into_iter()
+                .map(|(source, _)| source)
+                .collect::<Vec<_>>();
+            let checked = match basile_connectors::llm::extract_json(&text) {
+                Some(value) => plan::check(&value.to_string(), Utc::now(), &adapted_ids),
+                None => Err(PlanRefusal::NotAnObject),
+            };
+            match checked {
+                Err(refusal) => {
+                    self.plan_refused_step(&text, refusal).await?;
+                    steps = self.steps().await?;
+                }
+                Ok(plan) => {
+                    self.step("plan", json!({ "plan": plan, "refused": null }))
+                        .await?;
+                    self.enter(plan.clone());
+                    self.round(&plan, None).await?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    async fn plan_call(
+        &self,
+        steps: &[(String, Value)],
+        llm: &basile_connectors::llm::Llm,
+    ) -> anyhow::Result<basile_connectors::llm::Completion> {
+        let Some(pipeline) = self.pipeline else {
+            anyhow::bail!("no pipeline prompts");
+        };
+        let system = format!(
+            "{}\n\nJSON Schema of the plan:\n{}",
+            pipeline.plan,
+            plan::schema()
+        );
+        let question = steps
+            .iter()
+            .find(|(kind, _)| kind == "question")
+            .map(|(_, payload)| prompt::question_text(payload))
+            .unwrap_or_default();
+        let sources = adapted(&self.toolset)
+            .iter()
+            .map(|(source, backend)| match backend {
+                Backend::Metrics => format!("{source} (metrics)"),
+                Backend::Logs => format!("{source} (logs)"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut messages = self.history.clone();
+        messages.push(json!({
+            "role": "user",
+            "content": format!("{question}\n\nSources with an adapter: {sources}."),
+        }));
+        for (_, payload) in steps.iter().filter(|(kind, _)| kind == "plan") {
+            if let Some(refused) = payload["refused"].as_str() {
+                let text = payload["text"].as_str().unwrap_or_default();
+                messages.push(json!({ "role": "assistant", "content": text }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!("Plan refused: {refused} Answer with the corrected JSON object only."),
+                }));
+            }
+        }
+        llm.chat(&system, messages, json!([])).await
+    }
+
+    async fn plan_refused_step(&mut self, text: &str, refusal: PlanRefusal) -> anyhow::Result<()> {
+        self.step(
+            "plan",
+            json!({
+                "plan": null,
+                "refused": refusal.message(),
+                "text": cap(text, PLAN_TEXT_MAX_CHARS).0,
+            }),
+        )
+        .await
+    }
+
+    /// Pipeline mode from now on: no catalog, the kit's internal tools plus `limier_fetch`.
+    fn enter(&mut self, plan: Plan) {
+        // The shared prompt comes first so the cached prefix is the tool loop's.
+        self.system = match self.pipeline {
+            Some(pipeline) => format!("{}\n\n{}", self.system_prompt, pipeline.synthesis),
+            None => self.system_prompt.to_string(),
+        };
+        let mut tools = self
+            .toolset
+            .iter()
+            .filter(|s| s.source.is_empty())
+            .cloned()
+            .collect::<Vec<_>>();
+        tools.push(fetch_tool());
+        self.tools = prompt::tools_json(&tools);
+        self.plan = Some(plan);
+    }
+
+    /// A tool call in pipeline mode: `limier_fetch`, or an internal tool through the normal path.
+    pub(super) async fn pipeline_call(&mut self, call: Call) -> anyhow::Result<()> {
+        if call.name == LIMIER_FETCH {
+            return self.limier_fetch(call).await;
+        }
+        if call.name == EVIDENCE_SEARCH {
+            let steps = self.steps().await?;
+            if searches(&steps) >= MAX_SEARCHES {
+                return self
+                    .step(
+                        "rejected",
+                        json!({
+                            "call_id": call.id,
+                            "name": call.name,
+                            "reason": "search budget reached: answer from the brief and the results you have",
+                        }),
+                    )
+                    .await;
+            }
+        }
+        if self
+            .toolset
+            .iter()
+            .any(|s| s.name == call.name && s.source.is_empty())
+        {
+            return self.handle_resolved(call).await;
+        }
+        self.step(
+            "rejected",
+            json!({ "call_id": call.id, "name": call.name, "reason": "tool not available" }),
+        )
+        .await
+    }
+
+    async fn limier_fetch(&mut self, call: Call) -> anyhow::Result<()> {
+        let steps = self.steps().await?;
+        let follow_ups = steps
+            .iter()
+            .filter(|(kind, payload)| kind == "brief" && payload["call_id"].is_string())
+            .count();
+        if follow_ups >= MAX_FOLLOW_UPS {
+            return self
+                .step(
+                    "rejected",
+                    json!({
+                        "call_id": call.id,
+                        "name": call.name,
+                        "reason": "follow-up budget reached",
+                    }),
+                )
+                .await;
+        }
+        let args = if call.arguments.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null)
+        };
+        let Some(args) = args.as_object().cloned() else {
+            return self
+                .step(
+                    "tool_error",
+                    json!({
+                        "call_id": call.id,
+                        "name": call.name,
+                        "message": "invalid arguments",
+                    }),
+                )
+                .await;
+        };
+        let Some(plan) = self.plan.clone() else {
+            anyhow::bail!("pipeline mode without a plan");
+        };
+        let args = with_defaults(Value::Object(args), &plan);
+        let adapted_ids = adapted(&self.toolset)
+            .into_iter()
+            .map(|(source, _)| source)
+            .collect::<Vec<_>>();
+        let checked = plan::check(&args.to_string(), Utc::now(), &adapted_ids);
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(refusal) => {
+                return self
+                    .step(
+                        "tool_error",
+                        json!({
+                            "call_id": call.id,
+                            "name": call.name,
+                            "message": refusal.message(),
+                        }),
+                    )
+                    .await;
+            }
+        };
+        self.round(&checked, Some(&call)).await
+    }
+
+    /// One Limier round: fetch steps for every request, then the brief step. `call` is the
+    /// `limier_fetch` call it answers, if any.
+    async fn round(&mut self, plan: &Plan, call: Option<&Call>) -> anyhow::Result<()> {
+        let mut round = Round {
+            requests: 0,
+            fetched: Vec::new(),
+            not_run: Vec::new(),
+            failed: Vec::new(),
+            unknown: plan.unknown.clone(),
+            used_selectors: Vec::new(),
+        };
+        let mut conn = self.conn().await?;
+        let aliases = map::usable(&mut conn, &self.run_sources()).await?;
+        let relations = relations::usable(&mut conn).await?;
+        drop(conn);
+
+        for entity in &plan.entities {
+            for (source, backend) in adapted(&self.toolset) {
+                if !plan.sources.iter().any(|s| s == &source) {
+                    continue;
+                }
+                match backend {
+                    Backend::Metrics => {
+                        let alias = aliases
+                            .iter()
+                            .find(|a| a.entity == entity.name && a.source == source)
+                            .map(|a| a.selector.as_str());
+                        for signal in &plan.signals {
+                            let widening = if signal == &Signal::Activity && alias.is_none() {
+                                5
+                            } else {
+                                1
+                            };
+                            for req in
+                                limier::metrics_requests(&entity.name, alias, *signal, &plan.window)
+                            {
+                                self.window_request(
+                                    &mut round,
+                                    &source,
+                                    &entity.name,
+                                    &req,
+                                    widening,
+                                    &plan.window,
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                    Backend::Logs => {
+                        let found = self
+                            .find_selector(
+                                &mut round,
+                                &source,
+                                entity,
+                                &aliases,
+                                &relations,
+                                &plan.window,
+                            )
+                            .await?;
+                        let Some((selector, level)) = found else {
+                            round
+                                .unknown
+                                .push(format!("{}: no logs stream found on {source}", entity.name));
+                            continue;
+                        };
+                        for signal in &plan.signals {
+                            if signal == &Signal::Activity {
+                                continue;
+                            }
+                            for req in limier::logs_requests(
+                                &selector,
+                                *signal,
+                                &plan.window,
+                                &plan.keywords,
+                            ) {
+                                self.window_request(
+                                    &mut round,
+                                    &source,
+                                    &entity.name,
+                                    &req,
+                                    level,
+                                    &plan.window,
+                                )
+                                .await?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let unverified: Vec<String> = self
+            .unverified
+            .iter()
+            .filter(|selector| {
+                round
+                    .used_selectors
+                    .iter()
+                    .any(|used| used.contains(selector.as_str()))
+            })
+            .cloned()
+            .collect();
+        let plan_sentence = {
+            let entities = plan
+                .entities
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let signals = plan
+                .signals
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sources = plan.sources.join(", ");
+            let mut sentence = format!(
+                "{entities} over {} to {}, signals {}, sources {}",
+                plan.window.start.to_rfc3339(),
+                plan.window.end.to_rfc3339(),
+                signals,
+                sources
+            );
+            if !plan.keywords.is_empty() {
+                sentence.push_str(&format!(", keywords {}", plan.keywords.join(", ")));
+            }
+            sentence
+        };
+        let fetched_refs: Vec<Fetched<'_>> = round
+            .fetched
+            .iter()
+            .map(|hit| Fetched {
+                source: hit.source.as_str(),
+                subject: hit.subject.as_str(),
+                signal: hit.signal.as_str(),
+                evidence: hit.evidence,
+                raw: hit.raw.as_str(),
+                baseline: hit.baseline.as_ref().map(|(id, raw)| (*id, raw.as_str())),
+            })
+            .collect();
+        let text = brief(
+            &plan_sentence,
+            &fetched_refs,
+            &Limits {
+                unknown: &round.unknown,
+                not_run: &round.not_run,
+                failed: &round.failed,
+                unverified: &unverified,
+            },
+        );
+        let evidence_ids: Vec<i64> = round
+            .fetched
+            .iter()
+            .flat_map(|hit| {
+                [Some(hit.evidence), hit.baseline.as_ref().map(|(id, _)| *id)]
+                    .into_iter()
+                    .flatten()
+            })
+            .collect();
+        let mut limits = round.unknown;
+        limits.extend(round.not_run);
+        limits.extend(round.failed);
+        limits.extend(unverified);
+        let mut payload = json!({
+            "text": text,
+            "evidence_ids": evidence_ids,
+            "limits": limits,
+        });
+        if let Some(call) = call {
+            payload["call_id"] = json!(call.id);
+            payload["name"] = json!(call.name);
+        }
+        self.used.rounds += 1;
+        self.step("brief", payload).await
+    }
+
+    async fn window_request(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        subject: &str,
+        req: &limier::Request,
+        widening: u8,
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<()> {
+        let Some(stored) = self.request(round, source, req, widening).await? else {
+            return Ok(());
+        };
+        let (evidence, raw) = stored;
+        // Metrics always get one: an empty window next to a busy baseline is the finding.
+        let always = req.tool == "query_range";
+        let baseline = if always || has_data(&raw) {
+            let baseline_req = limier::baseline(req, window);
+            self.request(round, source, &baseline_req, widening).await?
+        } else {
+            None
+        };
+        round.fetched.push(Hit {
+            source: source.to_string(),
+            subject: subject.to_string(),
+            signal: req.signal,
+            evidence,
+            raw,
+            baseline,
+        });
+        Ok(())
+    }
+
+    async fn find_selector(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        entity: &PlanEntity,
+        aliases: &[map::Alias],
+        relations: &[relations::Relation],
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<Option<(String, u8)>> {
+        let own = aliases
+            .iter()
+            .filter(|a| a.entity == entity.name && a.source == source)
+            .map(|a| a.selector.as_str())
+            .collect::<Vec<_>>();
+        for (index, selector) in own.iter().enumerate() {
+            let level = if index == 0 { 1 } else { 2 };
+            if let Some(found) = self
+                .probe(round, source, entity, selector, level, window)
+                .await?
+            {
+                return Ok(Some(found));
+            }
+        }
+
+        let related = relations
+            .iter()
+            .filter(|r| r.from_name == entity.name || r.to_name == entity.name)
+            .flat_map(|r| [r.from_name.as_str(), r.to_name.as_str()])
+            .filter(|name| *name != entity.name)
+            .collect::<Vec<_>>();
+        let mut related_selectors: Vec<&str> = Vec::new();
+        for name in related {
+            for alias in aliases
+                .iter()
+                .filter(|a| a.entity == name && a.source == source)
+                .map(|a| a.selector.as_str())
+            {
+                if !related_selectors.contains(&alias) {
+                    related_selectors.push(alias);
+                }
+            }
+            if related_selectors.len() >= RELATED_MAX {
+                break;
+            }
+        }
+        for selector in related_selectors {
+            if let Some(found) = self
+                .probe(round, source, entity, selector, 2, window)
+                .await?
+            {
+                return Ok(Some(found));
+            }
+        }
+
+        let fields = self.listing_fields(round, source, window).await?;
+        for field in fields {
+            let values = self
+                .listing_values(round, source, &field, &entity.name, window)
+                .await?;
+            for candidate in values {
+                if let Some(found) = self
+                    .probe(round, source, entity, &candidate, 3, window)
+                    .await?
+                {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn probe(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        entity: &PlanEntity,
+        selector: &str,
+        level: u8,
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<Option<(String, u8)>> {
+        let req = limier::logs_requests(selector, Signal::Activity, window, &[])
+            .into_iter()
+            .next();
+        let Some(req) = req else {
+            return Ok(None);
+        };
+        let Some(stored) = self.request(round, source, &req, level).await? else {
+            return Ok(None);
+        };
+        let (evidence, raw) = stored;
+        if !has_data(&raw) {
+            return Ok(None);
+        }
+        // Steps 1 and 2 used selectors the map already holds; only listing finds something new.
+        if level >= 3 {
+            self.learn(entity, source, selector, evidence).await;
+        }
+        let baseline = self
+            .request(round, source, &limier::baseline(&req, window), level)
+            .await?;
+        round.fetched.push(Hit {
+            source: source.to_string(),
+            subject: entity.name.clone(),
+            signal: Signal::Activity,
+            evidence,
+            raw,
+            baseline,
+        });
+        Ok(Some((selector.to_string(), level)))
+    }
+
+    async fn listing_fields(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<Vec<String>> {
+        let req = limier::field_names_request(window);
+        let Some(stored) = self.request(round, source, &req, 3).await? else {
+            return Ok(Vec::new());
+        };
+        let (_, raw) = stored;
+        Ok(limier::pick_fields(&raw))
+    }
+
+    async fn listing_values(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        field: &str,
+        name: &str,
+        window: &basile_domain::plan::Window,
+    ) -> anyhow::Result<Vec<String>> {
+        let req = limier::field_values_request(field, window);
+        let Some(stored) = self.request(round, source, &req, 3).await? else {
+            return Ok(Vec::new());
+        };
+        let (_, raw) = stored;
+        Ok(limier::candidates(&raw, field, name))
+    }
+
+    /// One request through the gateway, written as a `fetch` step. `None` when it was not run,
+    /// was refused or failed; the reason goes to the round's limits.
+    async fn request(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        req: &limier::Request,
+        widening: u8,
+    ) -> anyhow::Result<Option<(i64, String)>> {
+        let Some(spec) = self
+            .toolset
+            .iter()
+            .find(|s| s.source == source && s.tool == req.tool)
+            .cloned()
+        else {
+            round
+                .failed
+                .push(format!("{source}/{}: tool not in this turn", req.tool));
+            return Ok(None);
+        };
+        // The cap is checked before the cache, so a request past the cap is skipped even if it
+        // would have been a cache hit.
+        if round.requests >= MAX_REQUESTS {
+            round.not_run.push(format!(
+                "{} on {source} ({})",
+                req.signal.as_str(),
+                req.tool
+            ));
+            return Ok(None);
+        }
+        if let Some(reason) = self.refusal(&spec) {
+            self.step(
+                "fetch",
+                json!({
+                    "source": source,
+                    "tool": req.tool,
+                    "arguments": req.arguments,
+                    "widening": widening,
+                    "error": reason,
+                }),
+            )
+            .await?;
+            round
+                .failed
+                .push(format!("{source}/{}: {reason}", req.tool));
+            return Ok(None);
+        }
+        round.used_selectors.push(
+            req.arguments["query"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+        // Sequential; the spec's 4 in flight per source when a round's wall time matters.
+        let outcome = self.gateway(&spec, &req.arguments).await?;
+        match outcome {
+            Outcome::Stored {
+                evidence_id,
+                raw,
+                cached_at,
+                ..
+            } => {
+                if cached_at.is_none() {
+                    round.requests += 1;
+                    self.used.requests += 1;
+                }
+                self.step(
+                    "fetch",
+                    json!({
+                        "source": source,
+                        "tool": req.tool,
+                        "arguments": req.arguments,
+                        "widening": widening,
+                        "evidence_id": evidence_id,
+                        "cached": cached_at.is_some(),
+                    }),
+                )
+                .await?;
+                Ok(Some((evidence_id, raw)))
+            }
+            Outcome::Failed { message, .. } => {
+                round.requests += 1;
+                self.used.requests += 1;
+                self.step(
+                    "fetch",
+                    json!({
+                        "source": source,
+                        "tool": req.tool,
+                        "arguments": req.arguments,
+                        "widening": widening,
+                        "error": message,
+                        "cached": false,
+                    }),
+                )
+                .await?;
+                round
+                    .failed
+                    .push(format!("{source}/{}: {message}", req.tool));
+                Ok(None)
+            }
+        }
+    }
+
+    /// Store a selector found by widening as a learned alias, proven by the evidence of the
+    /// probe that returned data; from then on it counts as unverified in this run.
+    async fn learn(&mut self, entity: &PlanEntity, source: &str, selector: &str, evidence_id: i64) {
+        let entry = json!({
+            "entity": entity.name,
+            "kind": entity.kind.as_str(),
+            "source": source,
+            "selector": selector,
+            "evidence_id": evidence_id,
+        });
+        let stored = match self.conn().await {
+            Ok(mut conn) => self.store_entry(&mut conn, &entry, "learned").await.is_ok(),
+            Err(_) => false,
+        };
+        match stored {
+            true => self.unverified.push(selector.to_string()),
+            false => {
+                tracing::warn!(run = %self.run_id, source, "learned alias not stored");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use basile_domain::memory::EntityKind;
+    use basile_domain::plan::Window;
+
+    fn spec(source: &str, tool: &str) -> ToolSpec {
+        ToolSpec {
+            name: tool.to_string(),
+            source: source.to_string(),
+            tool: tool.to_string(),
+            description: String::new(),
+            input_schema: json!({}),
+            read: false,
+        }
+    }
+
+    #[test]
+    fn searches_counts_answered_evidence_searches() {
+        let steps = vec![
+            ("memory".to_string(), json!({ "name": "evidence_search" })),
+            ("memory".to_string(), json!({ "name": "memory_search" })),
+            ("rejected".to_string(), json!({ "name": "evidence_search" })),
+            ("memory".to_string(), json!({ "name": "evidence_search" })),
+        ];
+        assert_eq!(searches(&steps), 2);
+    }
+
+    #[test]
+    fn adapted_reads_backends() {
+        let toolset = vec![
+            spec("vm", "query_range"),
+            spec("vm", "series"),
+            spec("vl", "query"),
+            spec("vl", "hits"),
+            spec("vl", "stream_field_values"),
+            spec("other", "search"),
+        ];
+        assert_eq!(
+            adapted(&toolset),
+            vec![
+                ("vl".to_string(), Backend::Logs),
+                ("vm".to_string(), Backend::Metrics),
+            ]
+        );
+    }
+
+    #[test]
+    fn fetch_defaults_fill_window_and_sources() {
+        let plan = Plan {
+            entities: vec![PlanEntity {
+                name: "api".to_string(),
+                kind: EntityKind::Service,
+            }],
+            window: Window {
+                start: Utc::now(),
+                end: Utc::now(),
+            },
+            signals: vec![Signal::Activity],
+            sources: vec!["vl".to_string()],
+            keywords: Vec::new(),
+            unknown: Vec::new(),
+        };
+        let filled = with_defaults(json!({}), &plan);
+        assert_eq!(filled["window"], serde_json::to_value(plan.window).unwrap());
+        assert_eq!(filled["sources"], json!(["vl"]));
+
+        let own = json!({
+            "window": {
+                "start": "2024-01-01T00:00:00Z",
+                "end": "2024-01-02T00:00:00Z"
+            }
+        });
+        let kept = with_defaults(own, &plan);
+        assert_eq!(kept["window"]["start"], "2024-01-01T00:00:00Z");
+    }
+}

@@ -17,7 +17,8 @@ pub const MAP_MAX_ENTITIES: usize = 200;
 pub const MAP_MAX_RELATIONS: usize = 8;
 
 /// What an environment entity is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EntityKind {
     Service,
     Namespace,
@@ -126,6 +127,7 @@ pub enum Refusal {
     EntityLength,
     SelectorLength,
     SelectorTooShort,
+    BareSelector,
     ControlCharacter,
     NoteLength,
     UnknownKind,
@@ -145,6 +147,9 @@ impl Refusal {
             Self::EntityLength => "The entity name must be 1 to 128 characters.",
             Self::SelectorLength => "The selector must be 1 to 512 characters.",
             Self::SelectorTooShort => "The selector must be at least 3 characters.",
+            Self::BareSelector => {
+                "A bare word that does not contain the entity name is a label name, not a selector: give the filter that returns this entity, such as {job=\"x\"} or field:\"x\"."
+            }
             Self::ControlCharacter => {
                 "Entity names and selectors cannot contain line breaks or other control characters."
             }
@@ -213,6 +218,22 @@ pub fn check_entry(
     Ok(kind)
 }
 
+/// Refuses a learned selector that is a bare word not containing the entity name: a label
+/// name such as `job` is in the arguments of the listing that returned it, so it would pass the
+/// proof, yet it selects nothing. Not applied to manual entries, whose author knows the source.
+pub fn check_not_bare(entity: &str, selector: &str) -> Result<(), Refusal> {
+    let entity = entity.trim().to_lowercase();
+    let selector = selector.trim().to_lowercase();
+    let bare = selector.chars().all(is_word)
+        && !selector.contains(entity.as_str())
+        && !entity.contains(selector.as_str());
+    if bare {
+        Err(Refusal::BareSelector)
+    } else {
+        Ok(())
+    }
+}
+
 /// Validate a free-text note on a source.
 pub fn check_note(body: &str) -> Result<(), Refusal> {
     if chars_in(body, NOTE_MAX_CHARS) {
@@ -239,13 +260,50 @@ pub fn check_proof(
     if ev.source != source {
         return Err(Refusal::SourceMismatch);
     }
-    if !selector_used(selector, ev.arguments) {
+    if !selector_used(selector, ev.arguments) && !listed(selector, &ev) {
         return Err(Refusal::SelectorNotInArguments);
     }
     if !has_data(ev.raw) {
         return Err(Refusal::NoData);
     }
     Ok(())
+}
+
+/// `key="value"` or `key:value`, braces and quotes optional; anything richer is `None`.
+fn single_matcher(selector: &str) -> Option<(&str, &str)> {
+    let s = selector.trim();
+    let inner = s
+        .strip_prefix('{')
+        .and_then(|x| x.strip_suffix('}'))
+        .unwrap_or(s);
+    let op_pos = inner.find(['=', ':'])?;
+    // `=~`, `==` and `:=` are not plain matchers; `!=` fails the key check.
+    if matches!(inner.as_bytes().get(op_pos + 1), Some(b'=' | b'~')) {
+        return None;
+    }
+    let key = inner.get(..op_pos)?.trim();
+    let rest = inner.get(op_pos + 1..)?.trim();
+    if key.is_empty() || !key.chars().all(is_word) {
+        return None;
+    }
+    let value = rest
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(rest);
+    let plain = |c: char| !matches!(c, '"' | '{' | '}' | ',' | '=') && !c.is_whitespace();
+    if value.is_empty() || !value.chars().all(plain) {
+        return None;
+    }
+    Some((key, value))
+}
+
+/// One listing of a label's values (the arguments name the label, the result holds the value)
+/// proves the selector of every value it returned.
+fn listed(selector: &str, ev: &ProofEvidence<'_>) -> bool {
+    let Some((key, value)) = single_matcher(selector) else {
+        return false;
+    };
+    selector_used(key, ev.arguments) && token_in(ev.raw, value)
 }
 
 /// True when `selector` is a token-bounded substring of a string value in `arguments`.
@@ -444,6 +502,49 @@ mod tests {
     }
 
     #[test]
+    fn bare_label_names_are_refused() {
+        let ksm = "kube-state-metrics";
+        assert_eq!(check_not_bare(ksm, "job"), Err(Refusal::BareSelector));
+        assert_eq!(
+            check_not_bare(ksm, "kubernetes.pod_namespace"),
+            Err(Refusal::BareSelector)
+        );
+        assert_eq!(check_not_bare(ksm, r#"{job="kube-state-metrics"}"#), Ok(()));
+        assert_eq!(check_not_bare(ksm, "kube-state"), Ok(()));
+        assert_eq!(check_not_bare("kopia", "logs-kopia-2026"), Ok(()));
+    }
+
+    #[test]
+    fn a_listing_proves_single_matcher_selectors() {
+        let arguments = json!({"label": "job"});
+        let proof = |sel: &str| {
+            let ev = ProofEvidence {
+                source: "loki",
+                arguments: &arguments,
+                raw: r#"["apiserver","kubelet"]"#,
+            };
+            check_proof("loki", sel, Some(ev))
+        };
+        for sel in [
+            r#"{job="kubelet"}"#,
+            r#"job="kubelet""#,
+            "job:kubelet",
+            r#"{job = "kubelet"}"#,
+        ] {
+            assert_eq!(proof(sel), Ok(()), "{sel}");
+        }
+        for sel in [
+            r#"{job="nope"}"#,
+            r#"{job=~"kube.*"}"#,
+            r#"{job="kubelet",x="y"}"#,
+            r#"{instance="kubelet"}"#,
+            r#"{job="kube"}"#,
+        ] {
+            assert_eq!(proof(sel), Err(Refusal::SelectorNotInArguments), "{sel}");
+        }
+    }
+
+    #[test]
     fn name_check_accepts_short_names() {
         assert_eq!(check_name("db"), Ok(()));
         assert_eq!(check_name(""), Err(Refusal::EntityLength));
@@ -463,14 +564,17 @@ mod tests {
             ok("a", "service", "loki", &"a".repeat(513)),
             Err(Refusal::SelectorLength)
         );
-        assert_eq!(ok("a", "galaxy", "loki", "xyz"), Err(Refusal::UnknownKind));
         assert_eq!(
-            ok("a", "service", "tempo", "xyz"),
+            ok("xyz", "galaxy", "loki", "xyz"),
+            Err(Refusal::UnknownKind)
+        );
+        assert_eq!(
+            ok("xyz", "service", "tempo", "xyz"),
             Err(Refusal::UnknownSource)
         );
-        assert_eq!(ok("a", "service", "loki", "xyz"), Ok(EntityKind::Service));
+        assert_eq!(ok("xyz", "service", "loki", "xyz"), Ok(EntityKind::Service));
         assert_eq!(
-            ok(&"é".repeat(128), "service", "loki", "xyz"),
+            ok(&"é".repeat(128), "service", "loki", "{app=\"x\"}"),
             Ok(EntityKind::Service)
         );
     }

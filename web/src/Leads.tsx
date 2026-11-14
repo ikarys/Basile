@@ -159,6 +159,8 @@ function Lead({
   const l = t.leads;
   const { busy, error, run } = useAction(onChanged);
   const [asking, setAsking] = useState(false);
+  const [retaining, setRetaining] = useState(false);
+  const canRetain = detail.rights.close && detail.case.status === "open" && lead.status !== "refuted" && lead.status !== "dismissed";
   const canDismiss = detail.rights.act && detail.case.status === "open" && lead.status !== "dismissed";
   const forCount = lead.links.filter((k) => k.stance === "for").length;
   const againstCount = lead.links.length - forCount;
@@ -213,6 +215,14 @@ function Lead({
               </li>
             ))}
           </ul>
+        )}
+        {canRetain && (
+          <button type="button" onClick={() => setRetaining(true)} className={`mr-2 ${BUTTON}`}>
+            {l.retain}
+          </button>
+        )}
+        {retaining && (
+          <CloseDialog detail={detail} csrf={csrf} onChanged={onChanged} onDismiss={() => setRetaining(false)} lead={lead.id} />
         )}
         {canDismiss &&
           (asking ? (
@@ -319,18 +329,20 @@ function CloseDialog({
   csrf,
   onChanged,
   onDismiss,
+  lead,
 }: {
   detail: CaseDetail;
   csrf: string;
   onChanged: () => Promise<unknown>;
   onDismiss: () => void;
+  lead?: number;
 }) {
   const { t } = useI18n();
   const l = t.leads;
   const { busy, error, run } = useAction(onChanged);
   const dialog = useRef<HTMLDialogElement>(null);
   const [outcome, setOutcome] = useState<Outcome>("solved");
-  const [retained, setRetained] = useState("");
+  const [retained, setRetained] = useState(lead === undefined ? "" : String(lead));
   const live = detail.leads.filter((lead) => lead.status !== "refuted" && lead.status !== "dismissed");
   const needsLead = outcome === "solved";
   useEffect(() => dialog.current?.showModal(), []);
