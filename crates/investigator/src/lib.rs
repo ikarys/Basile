@@ -1,7 +1,7 @@
 //! The investigator: answers a question by searching the team's sources and weighing leads.
 
-use basile_precinct::Declaration;
 use basile_precinct::toolset::ToolKit;
+use basile_precinct::{Declaration, Pipeline, Write};
 
 /// The fixed system prompt.
 pub const SYSTEM: &str = "\
@@ -24,15 +24,17 @@ index, job and cluster behind a vague name.
 - When the question spans systems, cross at least two sources before concluding.
 - When a tool returns an error, read it and fix the arguments; at most two retries of the same call.
 - Query syntax: a PromQL or VictoriaMetrics `match[]` takes a series selector such as \
-`{__name__=~\".*kopia.*\"}` or `up{job=\"x\"}`, never a bare word. In LogsQL a bare word or \
-`_msg:~\"regex\"` filters messages; every pipe after `|` names its command (`| filter ...`, \
-`| stats ...`).
+`{__name__=~\".*kopia.*\"}` or `up{job=\"x\"}`, never a bare word. In LogsQL the braces hold \
+only stream labels (`{app=\"x\"}`); any other field is filtered as `field:value` outside them \
+(`{app=\"x\"} level:error`), a bare word or `_msg:~\"regex\"` filters messages, and every pipe \
+after `|` names its command (`| filter ...`, `| stats ...`).
 - After two empty results from one source for the same entity, record it under `Limits` and \
 move to another source instead of rewording the query again.
 - Stop searching as soon as the evidence supports a cause and nothing collected contradicts it; \
 then conclude.
-- When finding the right selector took more than one try, store it with `memory_remember`, citing \
-the evidence of the call that worked.
+- Before concluding, store with `memory_remember` every selector or metric name pattern that \
+returned data and is not in the map yet, citing the evidence of the call that worked, so the next \
+investigation skips the search.
 - When a map selector proves wrong, call `memory_forget`.
 - When the question asks for a cause or concerns an incident, open leads with `lead_open`, link \
 the evidence for and against each with `lead_link`, and decide each with `lead_set`. A simple \
@@ -52,16 +54,52 @@ and what to do next.\n\
 - A tool result starting with [digest] summarises a larger result; call evidence_search with its \
 evidence id to read the raw lines.";
 
+/// System prompt of the plan call; the plan's JSON Schema is appended by the engine.
+const PLAN: &str = "You turn an operations question into a fetch plan for code that queries \
+the sources. Answer with one JSON object only, no prose, no code fence.
+- entities: the systems the question is about, 1 to 5, named exactly as the environment map \
+spells them when it lists them, with their kind.
+- window: the period the question names, as RFC 3339 UTC timestamps, at most 7 days. Resolve \
+relative dates (\"last night\", \"the night of the 12th\") from the time the question was asked; \
+add one hour of margin on each side.
+- signals: what to look at among errors, restarts, jobs, saturation, availability, activity.
+- sources: the ids of the sources listed as having an adapter.
+- keywords: up to 8 plain words likely to appear in the log lines of the problem.
+- unknown: what you could not place (a name the map does not know, a period the question does \
+not give). Never invent a name to fill a gap.";
+
+/// Appended to [`SYSTEM`] once code has fetched the sources from the plan.
+const SYNTHESIS: &str = "\
+Pipeline mode: code has already queried the sources from a plan. The brief in the conversation \
+holds what it found, as counted facts cited [E-<id>], and what it could not do, under `Limits`.
+- Reason from the brief and the tool results only; a fact found in neither is unknown.
+- You have no source tool, so the rules above about writing queries, retrying a source and \
+storing selectors do not apply; code stores what it learns.
+- When a fact the answer needs is missing (another entity, signal, period or keyword), call \
+`limier_fetch` with the plan's fields; window and sources default to the plan's. At most two \
+calls; each returns a new brief. Never call it to confirm a fact the brief already shows.
+- `evidence_search` reads the raw of one evidence row; at most three calls, for a detail the brief \
+names but does not show. Each call resends the whole conversation, so answer as soon as the brief \
+and the results settle the question.
+- Absence is a finding: nothing in the window while the baseline shows activity means the thing \
+did not run or did not log; say which the evidence supports.
+- Then answer with the report headings above.";
+
 /// What the engine needs to run `ask` cases.
 pub const DECLARATION: Declaration = Declaration {
     kind: "ask",
     system_prompt: SYSTEM,
+    pipeline: Some(Pipeline {
+        plan: PLAN,
+        synthesis: SYNTHESIS,
+    }),
     tool_kit: ToolKit::Ask,
+    writes: &[Write::Evidence, Write::Lead, Write::Learned],
 };
 
 #[cfg(test)]
 mod tests {
-    use super::SYSTEM;
+    use super::{SYNTHESIS, SYSTEM};
 
     #[test]
     fn prompts_forbid_self_declared_confidence() {
@@ -84,5 +122,22 @@ mod tests {
     #[test]
     fn prompt_follows_map_relations() {
         assert!(SYSTEM.contains("Follow the relations of the map"));
+    }
+
+    #[test]
+    fn synthesis_points_to_the_follow_up_tool() {
+        assert!(SYNTHESIS.contains("`limier_fetch`"));
+        assert!(SYNTHESIS.contains("[E-<id>]"));
+    }
+
+    #[test]
+    fn prompt_stores_what_worked() {
+        assert!(SYSTEM.contains("every selector or metric name pattern that returned data"));
+    }
+
+    #[test]
+    fn prompt_separates_logsql_stream_labels_from_fields() {
+        assert!(SYSTEM.contains("the braces hold only stream labels"));
+        assert!(SYSTEM.contains("`{app=\"x\"} level:error`"));
     }
 }

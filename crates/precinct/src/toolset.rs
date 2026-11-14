@@ -77,8 +77,10 @@ pub struct ToolSpec {
 }
 
 /// A listed tool is untrusted input that is sent to the model on every turn, so its size is capped.
-const DESCRIPTION_MAX_CHARS: usize = 1_000;
+const DESCRIPTION_MAX_CHARS: usize = 400;
 const SCHEMA_MAX_CHARS: usize = 4_000;
+/// Schema descriptions are truncated before the whole schema is size-capped.
+const SCHEMA_DESCRIPTION_MAX_CHARS: usize = 160;
 
 /// Function names must be `^[A-Za-z0-9_-]{1,64}$` for OpenAI-compatible APIs.
 fn function_safe(name: &str) -> bool {
@@ -86,6 +88,67 @@ fn function_safe(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Schema nodes drop non-essential keys and shorten descriptions; name maps keep their keys.
+fn compact_schema(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, val) in map {
+                if matches!(
+                    key.as_str(),
+                    "title" | "pattern" | "examples" | "$schema" | "$comment"
+                ) {
+                    continue;
+                }
+
+                // These values are name -> schema maps, not schema nodes themselves.
+                if matches!(
+                    key.as_str(),
+                    "properties" | "patternProperties" | "$defs" | "definitions"
+                ) {
+                    match val {
+                        serde_json::Value::Object(children) => {
+                            let mut child_map = serde_json::Map::new();
+                            for (name, child) in children {
+                                child_map.insert(name, compact_schema(child));
+                            }
+                            out.insert(key, serde_json::Value::Object(child_map));
+                        }
+                        other => {
+                            out.insert(key, compact_schema(other));
+                        }
+                    }
+                    continue;
+                }
+
+                if key == "description" {
+                    match val {
+                        serde_json::Value::String(s) => {
+                            out.insert(
+                                key,
+                                serde_json::Value::String(
+                                    s.chars().take(SCHEMA_DESCRIPTION_MAX_CHARS).collect(),
+                                ),
+                            );
+                        }
+                        other => {
+                            out.insert(key, compact_schema(other));
+                        }
+                    }
+                    continue;
+                }
+
+                out.insert(key, compact_schema(val));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(compact_schema).collect())
+        }
+        other => other,
+    }
 }
 
 /// An oversized schema is replaced by an open object rather than cut, which would be invalid.
@@ -118,7 +181,7 @@ fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[(String, bool)]) -
                     .chars()
                     .take(DESCRIPTION_MAX_CHARS)
                     .collect(),
-                input_schema: capped_schema(tool.input_schema),
+                input_schema: capped_schema(compact_schema(tool.input_schema)),
                 read,
             })
         })
@@ -575,6 +638,46 @@ mod tests {
         assert_eq!(
             specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             ["src__b"]
+        );
+    }
+
+    #[test]
+    fn schemas_are_compacted() {
+        let long = "a".repeat(300);
+        let schema = serde_json::json!({
+            "title": "top",
+            "type": "object",
+            "properties": {
+                "end": {
+                    "title": "end",
+                    "pattern": "^x$",
+                    "description": long,
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        });
+
+        let compact = compact_schema(schema);
+
+        assert!(compact.get("title").is_none());
+        let end = compact["properties"]["end"].as_object().unwrap();
+        assert!(end.get("title").is_none());
+        assert!(end.get("pattern").is_none());
+        assert_eq!(
+            end.get("description")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            SCHEMA_DESCRIPTION_MAX_CHARS
+        );
+        assert_eq!(
+            compact["properties"]["title"]["type"].as_str(),
+            Some("string")
         );
     }
 

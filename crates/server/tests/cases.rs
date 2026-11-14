@@ -414,6 +414,24 @@ async fn steps_never_carry_raw_tool_output() {
     )
     .await
     .expect("hostile step");
+    for (kind, visible) in [
+        ("fetch", json!({ "evidence_id": evidence, "tool": "query" })),
+        (
+            "brief",
+            json!({ "text": "1 error [E-1]", "evidence_ids": [evidence] }),
+        ),
+        (
+            "plan",
+            json!({ "plan": { "entities": [] }, "refused": null }),
+        ),
+    ] {
+        let mut payload = visible;
+        payload["raw"] = json!(MARKER);
+        payload["text"] = payload.get("text").cloned().unwrap_or(json!(MARKER));
+        cases::append_step(&mut conn, run, kind, payload)
+            .await
+            .expect("hostile pipeline step");
+    }
     drop(conn);
     finish(&state, run).await;
 
@@ -426,6 +444,7 @@ async fn steps_never_carry_raw_tool_output() {
     )
     .await;
     assert!(detail.contains("tool_result") && detail.contains("log line"));
+    assert!(detail.contains("1 error [E-1]") && detail.contains("\"tool\":\"query\""));
     assert!(!detail.contains(MARKER), "{detail}");
     assert!(!detail.contains("raw_sha256"));
 

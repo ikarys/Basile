@@ -439,6 +439,8 @@ export interface Dimensions {
   tool_calls: number;
   tokens: number;
   seconds: number;
+  requests?: number;
+  rounds?: number;
 }
 
 export interface RunView {
@@ -452,6 +454,15 @@ export interface RunView {
   unsupported_citations: number[] | null;
 }
 
+export interface Plan {
+  entities: { name: string; kind: string }[];
+  window: { start: string; end: string };
+  signals: string[];
+  sources: string[];
+  keywords: string[];
+  unknown: string[];
+}
+
 /** A step as the server exposes it: only the fields listed per kind, all others absent. */
 export interface StepView {
   seq: number;
@@ -459,6 +470,7 @@ export interface StepView {
   created_at: string;
   text?: string;
   connectors?: string[];
+  map_empty?: boolean;
   content?: string;
   tool_calls?: { id: string; name: string; arguments: unknown }[];
   unsupported?: number[];
@@ -469,6 +481,16 @@ export interface StepView {
   truncated?: boolean;
   reason?: string;
   message?: string;
+  plan?: Plan | null;
+  refused?: string | null;
+  source?: string;
+  tool?: string;
+  arguments?: unknown;
+  widening?: number;
+  cached?: boolean;
+  error?: string;
+  evidence_ids?: number[];
+  limits?: string[];
 }
 
 export interface EvidenceView {

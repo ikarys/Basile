@@ -166,6 +166,8 @@ async fn insert_run(
         serde_json::json!({ "text": question, "connectors": connectors, "asked_at": asked_at });
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
+    } else if !connectors.is_empty() {
+        payload["map_empty"] = Value::Bool(true);
     }
     if !leads.is_empty() {
         payload["leads"] = Value::String(leads.to_string());
@@ -491,6 +493,100 @@ pub async fn evidence_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result
         vec![SqlValue::Uuid(case_id)],
     )
     .await
+}
+
+/// Evidence without its raw text, for the model's context and the case page.
+#[derive(Clone, Debug, Serialize)]
+pub struct EvidenceSummary {
+    pub id: i64,
+    pub run_id: Uuid,
+    pub source: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub collected_at: DateTime<Utc>,
+    pub raw_chars: i64,
+    pub truncated: bool,
+    pub compact: String,
+    pub admission: String,
+}
+
+/// Evidence summaries for the model's context and the case page.
+pub async fn evidence_summaries_for_case(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+) -> Result<Vec<EvidenceSummary>> {
+    let rows = sqlx::query_as::<_, (
+        i64,
+        Uuid,
+        String,
+        String,
+        Value,
+        DateTime<Utc>,
+        i64,
+        bool,
+        String,
+        String,
+    )>(
+        "SELECT id, run_id, source, tool, arguments, collected_at, raw_chars, truncated, compact, admission \
+         FROM evidence WHERE case_id = $1 ORDER BY id"
+    )
+    .bind(case_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                run_id,
+                source,
+                tool,
+                arguments,
+                collected_at,
+                raw_chars,
+                truncated,
+                compact,
+                admission,
+            )| {
+                EvidenceSummary {
+                    id,
+                    run_id,
+                    source,
+                    tool,
+                    arguments,
+                    collected_at,
+                    raw_chars,
+                    truncated,
+                    compact,
+                    admission,
+                }
+            },
+        )
+        .collect())
+}
+
+/// Id of the evidence an identical call already produced in this run, if any.
+pub async fn repeated_call(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+    run_id: Uuid,
+    source: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Option<i64>> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM evidence WHERE case_id = $1 AND run_id = $2 AND source = $3 AND tool = $4 \
+         AND arguments = $5 ORDER BY id LIMIT 1",
+    )
+    .bind(case_id)
+    .bind(run_id)
+    .bind(source)
+    .bind(tool)
+    .bind(scrub_json(arguments.clone()))
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)
 }
 
 /// One evidence row by id.

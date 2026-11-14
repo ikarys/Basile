@@ -234,7 +234,7 @@ fn query_then_propose(src: &str, proposal: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn discovery_proposes_entries_one_refused() {
     let marker = Uuid::new_v4().simple().to_string();
-    let (entity, absent) = (format!("checkout-{marker}"), format!("absent-{marker}"));
+    let (entity, absent) = (format!("checkout-{marker}"), format!("app=absent-{marker}"));
     let (e, a) = (entity.clone(), absent.clone());
     let (fx, _) = fx(move |src| {
         let entry = |entity: &str, selector: &str| {
@@ -393,7 +393,10 @@ async fn discovery_uses_its_own_system_prompt() {
         .await
         .expect("run");
     let sent = fx.llm.lock().expect("lock").clone();
-    assert_eq!(sent[0]["messages"][0]["content"], basile_discovery::SYSTEM);
+    let content = sent[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(content.starts_with(basile_discovery::SYSTEM));
 }
 
 #[tokio::test]

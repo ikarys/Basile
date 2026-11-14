@@ -340,11 +340,12 @@ async fn authorized_case(
 
 /// Payload keys a client may see, per step kind, as `run.rs` writes them. Anything else is
 /// dropped, so raw tool output (which lives in `evidence.raw`) cannot reach a step view. The one
-/// deliberate exception is `memory` text: `evidence_search` pages, redacted and at most
-/// `search_max_chars`, shown to the same case audience.
+/// deliberate exceptions are `memory` text (`evidence_search` pages, redacted and at most
+/// `search_max_chars`) and `brief` text (counts and masked log templates built by the reducer),
+/// both shown to the same case audience. A refused plan's model text stays hidden.
 fn visible_keys(kind: &str) -> &'static [&'static str] {
     match kind {
-        "question" => &["text", "connectors"],
+        "question" => &["text", "connectors", "map_empty"],
         "notice" => &["text"],
         "assistant" => &["content", "tool_calls"],
         "conclusion" => &["text", "unsupported"],
@@ -353,6 +354,17 @@ fn visible_keys(kind: &str) -> &'static [&'static str] {
         "rejected" => &["call_id", "name", "reason"],
         "tool_error" => &["call_id", "name", "message"],
         "memory" => &["call_id", "name", "text"],
+        "plan" => &["plan", "refused"],
+        "fetch" => &[
+            "source",
+            "tool",
+            "arguments",
+            "widening",
+            "evidence_id",
+            "cached",
+            "error",
+        ],
+        "brief" => &["call_id", "name", "text", "evidence_ids", "limits"],
         _ => &[],
     }
 }
@@ -449,11 +461,7 @@ async fn detail(
     for run in cases::runs_for_case(&mut conn, id).await? {
         runs.push(run_view(&mut conn, &run).await?);
     }
-    let evidence = cases::evidence_for_case(&mut conn, id)
-        .await?
-        .iter()
-        .map(EvidenceView::try_from)
-        .collect::<ApiResult<Vec<_>>>()?;
+    let evidence = cases::evidence_summaries_for_case(&mut conn, id).await?;
     let snap = snapshot(&mut conn, id).await.map_err(ApiError::Internal)?;
     let lead_views: Vec<Value> = snap
         .leads

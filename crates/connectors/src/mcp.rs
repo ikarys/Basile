@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::CallToolRequestParams;
-use rmcp::service::RunningService;
+use rmcp::service::{Peer, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt};
@@ -16,6 +16,8 @@ pub struct McpServer {
     pub url: String,
     token: Option<String>,
     allowed_tools: Option<Vec<String>>,
+    /// The open session, shared by every clone of this server; `None` until first use.
+    session: Arc<tokio::sync::Mutex<Option<RunningService<RoleClient, ()>>>>,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -122,6 +124,7 @@ pub fn from_yaml(
             url: entry.url,
             token,
             allowed_tools: entry.allowed_tools,
+            session: Arc::default(),
         });
     }
 
@@ -202,6 +205,7 @@ impl McpServer {
             url,
             token,
             allowed_tools,
+            session: Arc::default(),
         }
     }
 
@@ -245,27 +249,72 @@ impl McpServer {
             .map_err(|_| anyhow::anyhow!("mcp server {}: timed out after 120 s", self.id))?
     }
 
-    async fn connect(&self) -> anyhow::Result<RunningService<RoleClient, ()>> {
+    /// Open the session on first use and reuse it until the transport closes.
+    async fn peer(&self) -> anyhow::Result<(Peer<RoleClient>, bool)> {
+        let mut session = self.session.lock().await;
+
+        if let Some(service) = session.as_ref() {
+            let peer = service.peer();
+            if !peer.is_transport_closed() {
+                return Ok((peer.clone(), true));
+            }
+        }
+
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.clone());
         if let Some(token) = &self.token {
             config = config.auth_header(token.clone());
         }
 
         let transport = StreamableHttpClientTransport::from_config(config);
-        let client = ()
+        let service = ()
             .serve(transport)
             .await
             .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id))?;
 
-        Ok(client)
+        let peer = service.peer().clone();
+        *session = Some(service);
+        Ok((peer, false))
+    }
+
+    /// Drop the stored service so its drop guard cancels the background task.
+    async fn drop_session(&self) {
+        self.session.lock().await.take();
+    }
+
+    // A server-answered error leaves the session usable; anything else does not.
+    fn session_broken(e: &rmcp::service::ServiceError) -> bool {
+        !matches!(e, rmcp::service::ServiceError::McpError(_))
+    }
+
+    async fn with_session<T, F, Fut>(&self, op: F) -> anyhow::Result<T>
+    where
+        F: Fn(Peer<RoleClient>) -> Fut,
+        Fut: std::future::Future<Output = Result<T, rmcp::service::ServiceError>>,
+    {
+        let (peer, reused) = self.peer().await?;
+
+        match op(peer).await {
+            Ok(value) => Ok(value),
+            Err(e) => {
+                if Self::session_broken(&e) {
+                    self.drop_session().await;
+                    // A reused session may have died since the last call: retry once on a fresh one.
+                    if reused {
+                        let (peer, _) = self.peer().await?;
+                        return op(peer)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id));
+                    }
+                }
+                Err(anyhow::anyhow!("mcp server {}: {e}", self.id))
+            }
+        }
     }
 
     async fn list_tools_inner(&self) -> anyhow::Result<Vec<McpTool>> {
-        let client = self.connect().await?;
-        let tools = client
-            .list_all_tools()
-            .await
-            .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id))?;
+        let tools = self
+            .with_session(|peer| async move { peer.list_all_tools().await })
+            .await?;
 
         let mut out: Vec<McpTool> = tools
             .into_iter()
@@ -283,7 +332,6 @@ impl McpServer {
             .collect();
 
         out.sort_by(|a, b| a.name.cmp(&b.name));
-        let _ = client.cancel().await;
 
         Ok(out)
     }
@@ -293,24 +341,21 @@ impl McpServer {
         name: &str,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> anyhow::Result<serde_json::Value> {
-        let client = self.connect().await?;
-
         let params = {
             let mut params = CallToolRequestParams::new(name.to_string());
             params.arguments = Some(args);
             params
         };
+        // The closure may run twice (one retry), so each attempt gets its own copy.
+        let result = self
+            .with_session(|peer| {
+                let params = params.clone();
+                async move { peer.call_tool(params).await }
+            })
+            .await?;
 
-        let result = client
-            .call_tool(params)
-            .await
-            .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id))?;
-
-        let value = serde_json::to_value(&result)
-            .map_err(|e| anyhow::anyhow!("mcp server {}: serialize tool result: {e}", self.id))?;
-
-        let _ = client.cancel().await;
-        Ok(value)
+        serde_json::to_value(&result)
+            .map_err(|e| anyhow::anyhow!("mcp server {}: serialize tool result: {e}", self.id))
     }
 }
 
@@ -427,13 +472,13 @@ mod tests {
 
     #[test]
     fn debug_does_not_contain_token() {
-        let server = McpServer {
-            id: "a".into(),
-            name: "A".into(),
-            url: "http://127.0.0.1/mcp".into(),
-            token: Some("secret".into()),
-            allowed_tools: None,
-        };
+        let server = McpServer::new(
+            "a".into(),
+            "A".into(),
+            "http://127.0.0.1/mcp".into(),
+            Some("secret".into()),
+            None,
+        );
         let debug = format!("{server:?}");
         assert!(!debug.contains("secret"));
         assert!(debug.contains("<redacted>"));
@@ -441,13 +486,13 @@ mod tests {
 
     #[tokio::test]
     async fn call_tool_outside_allowlist_fails_without_connecting() {
-        let server = McpServer {
-            id: "a".into(),
-            name: "A".into(),
-            url: "http://127.0.0.1:9/mcp".into(),
-            token: None,
-            allowed_tools: Some(vec!["allowed".into()]),
-        };
+        let server = McpServer::new(
+            "a".into(),
+            "A".into(),
+            "http://127.0.0.1:9/mcp".into(),
+            None,
+            Some(vec!["allowed".into()]),
+        );
 
         let err = server
             .call_tool("other", serde_json::Map::new())
@@ -456,17 +501,33 @@ mod tests {
         assert!(err.to_string().contains("not allowed"));
     }
 
+    #[test]
+    fn clones_share_the_session() {
+        let a = McpServer::new(
+            "a".into(),
+            "A".into(),
+            "http://127.0.0.1/mcp".into(),
+            None,
+            None,
+        );
+        let b = a.clone();
+        let c = McpServer::new(
+            "c".into(),
+            "C".into(),
+            "http://127.0.0.1/mcp".into(),
+            None,
+            None,
+        );
+
+        assert!(Arc::ptr_eq(&a.session, &b.session));
+        assert!(!Arc::ptr_eq(&a.session, &c.session));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn lists_tools_from_live_server() {
         let url = std::env::var("MCP_TEST_URL").expect("MCP_TEST_URL is set");
-        let server = McpServer {
-            id: "live".into(),
-            name: "Live".into(),
-            url,
-            token: None,
-            allowed_tools: None,
-        };
+        let server = McpServer::new("live".into(), "Live".into(), url, None, None);
 
         let tools = server.list_tools().await.unwrap();
         assert!(!tools.is_empty());

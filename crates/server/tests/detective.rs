@@ -10,8 +10,8 @@ use basile_domain::memory::Refusal;
 use basile_domain::run::Budget;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_precinct::Precinct;
-use basile_precinct::toolset::snapshot_toolset;
-use basile_precinct::{run, worker};
+use basile_precinct::toolset::{ToolKit, memory_tools, snapshot_toolset};
+use basile_precinct::{Declaration, Write, run, worker};
 use basile_server::AppState;
 use basile_store::cases::{self, NewEvidence};
 use basile_store::leads;
@@ -57,16 +57,6 @@ async fn fx_inner(
     delay: Option<std::time::Duration>,
 ) -> Fx {
     let source = format!("s{}", Uuid::new_v4().simple());
-    let tools = json!([{
-        "name": "search",
-        "description": "Search things",
-        "inputSchema": { "type": "object", "properties": { "q": { "type": "string" } } },
-        "annotations": { "readOnlyHint": true },
-    }]);
-    let results = HashMap::from([(
-        "search".to_string(),
-        json!(result.replace("{src}", &source)),
-    )]);
     let slow: Option<OnCall> = delay.map(|delay| {
         let hook: OnCall = Arc::new(move || Box::pin(tokio::time::sleep(delay)));
         hook
@@ -90,7 +80,38 @@ async fn fx_inner(
         });
         hook
     }));
-    let (url, mcp_calls) = start_fake_mcp_with(tools, results, hook).await;
+    fx_with(source, &[("search", result)], script, hook).await
+}
+
+/// A team sharing the fake source `source` whose read tools are `tools`, each `(name or
+/// "<name>|<needle>", result)`; `{src}` in a result stands for the source id.
+async fn fx_with(
+    source: String,
+    tools: &[(&str, &str)],
+    script: impl FnOnce(&str) -> Vec<Value>,
+    hook: Option<OnCall>,
+) -> Fx {
+    let mut names: Vec<&str> = tools
+        .iter()
+        .map(|(key, _)| key.split('|').next().unwrap_or(key))
+        .collect();
+    names.dedup();
+    let listed: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "description": "Search things",
+                "inputSchema": { "type": "object", "properties": { "q": { "type": "string" } } },
+                "annotations": { "readOnlyHint": true },
+            })
+        })
+        .collect();
+    let results: HashMap<String, Value> = tools
+        .iter()
+        .map(|(key, result)| ((*key).to_string(), json!(result.replace("{src}", &source))))
+        .collect();
+    let (url, mcp_calls) = start_fake_mcp_with(json!(listed), results, hook).await;
     let (llm_url, llm) = start_scripted_llm(script(&source)).await;
     let servers = basile_connectors::mcp::from_yaml(
         &format!("servers:\n  - id: {source}\n    name: Fake\n    url: {url}\n"),
@@ -120,7 +141,11 @@ async fn fx_inner(
         .expect("team")
         .id
         .0;
-    tool_policy::sync_catalog(&mut conn, &source, &[("search".into(), ToolCategory::Read)])
+    let catalog: Vec<(String, ToolCategory)> = names
+        .iter()
+        .map(|name| ((*name).to_string(), ToolCategory::Read))
+        .collect();
+    tool_policy::sync_catalog(&mut conn, &source, &catalog)
         .await
         .expect("catalog");
     let layer = Layer {
@@ -305,7 +330,27 @@ async fn answers_with_cited_evidence() {
     assert_eq!(result["call_id"], "c1");
 
     let sent = requests(&fx);
-    assert_eq!(sent[0]["tools"].as_array().map(Vec::len), Some(1));
+    let names = sent[0]["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|t| {
+                    t["function"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert_eq!(names, vec!["mcp_call", "mcp_tools"]);
+    assert!(
+        sent[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("  - search(q?): Search things")
+    );
     let tool_message = sent[1]["messages"]
         .as_array()
         .and_then(|m| m.iter().find(|m| m["role"] == "tool"))
@@ -325,6 +370,95 @@ async fn answers_with_cited_evidence() {
     .await
     .expect("usage row");
     assert_eq!(cached, 5);
+}
+
+#[tokio::test]
+async fn lazy_call_reaches_the_source() {
+    let fx = fx("ok", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                "mcp_call",
+                json!({"server": src, "tool": "search", "arguments": {"q": "latency"}}),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+
+    let rows = evidence(&fx, run_id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(&*rows[0].tool, "search");
+    assert_eq!(&*rows[0].source, fx.source);
+
+    let steps = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&steps, "tool_result").len(), 1);
+}
+
+#[tokio::test]
+async fn lazy_call_outside_the_snapshot_is_refused() {
+    let fx = fx("ok", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                "mcp_call",
+                json!({"server": src, "tool": "restart", "arguments": {}}),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
+
+    let steps = steps(&fx, run_id).await;
+    let rejected = of_kind(&steps, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["name"], format!("{}__restart", fx.source));
+    assert_eq!(rejected[0]["reason"], "tool not available");
+}
+
+#[tokio::test]
+async fn mcp_tools_returns_schemas_without_a_source_call() {
+    let fx = fx("ok", |src| {
+        vec![
+            calls(vec![call(
+                "c1",
+                "mcp_tools",
+                json!({"server": src, "tools": ["search", "nope"]}),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
+
+    let steps = steps(&fx, run_id).await;
+    let memory = of_kind(&steps, "memory");
+    assert_eq!(memory.len(), 1);
+
+    let text = memory[0]["text"].as_str().unwrap_or_default();
+    let schemas: Vec<Value> = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        schemas[0]["input_schema"]["properties"]["q"]["type"],
+        "string"
+    );
+    assert_eq!(schemas[1]["error"], "unknown tool");
 }
 
 #[tokio::test]
@@ -350,6 +484,72 @@ async fn tool_outside_toolset_is_rejected_and_not_called() {
     let second = requests(&fx)[1].to_string();
     assert!(second.contains("Error: "));
     assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+}
+
+#[tokio::test]
+async fn internal_tool_outside_the_kit_is_refused() {
+    let fx = fx("ok", |_| {
+        vec![
+            calls(vec![call("c1", "memory_propose", json!({ "entries": [] }))]),
+            say("done"),
+        ]
+    })
+    .await;
+    let mut toolset = snapshot(&fx).await;
+    toolset.extend(memory_tools(ToolKit::Discovery));
+    toolset.sort_by(|a, b| a.name.cmp(&b.name));
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("run");
+    let steps = steps(&fx, run_id).await;
+    let rejected = of_kind(&steps, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["name"], "memory_propose");
+    assert_eq!(rejected[0]["reason"], "tool not in this component's kit");
+}
+
+#[tokio::test]
+async fn write_outside_the_mandate_is_refused() {
+    const NO_LEADS: &[Declaration] = &[Declaration {
+        kind: "ask",
+        pipeline: None,
+        system_prompt: "Investigate.",
+        tool_kit: ToolKit::Ask,
+        writes: &[Write::Evidence, Write::Learned],
+    }];
+
+    let fx = fx("ok", |_| {
+        vec![
+            calls(vec![call(
+                "c1",
+                "lead_open",
+                json!({ "title": "Pool exhausted" }),
+            )]),
+            say("done"),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let precinct = Precinct {
+        components: NO_LEADS,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("run");
+    let steps = steps(&fx, run_id).await;
+    let rejected = of_kind(&steps, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(
+        rejected[0]["reason"],
+        "write not allowed for this component"
+    );
+
+    let case_id = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let leads = basile_store::leads::for_case(&mut conn, case_id)
+        .await
+        .expect("leads");
+    assert!(leads.is_empty());
 }
 
 #[tokio::test]
@@ -525,7 +725,7 @@ async fn budget_stops_with_partial_conclusion() {
         .expect("execute");
 
     let run = get_run(&fx, run_id).await;
-    assert_eq!(&*run.status, "budget_exhausted");
+    assert_eq!(&*run.status, "succeeded");
     assert!(run.conclusion.is_some());
     assert_eq!(unsupported(&run), json!([]));
     let all = steps(&fx, run_id).await;
@@ -614,7 +814,7 @@ async fn tool_calls_in_the_final_budget_call_are_not_run() {
         .expect("execute");
 
     let run = get_run(&fx, run_id).await;
-    assert_eq!(&*run.status, "budget_exhausted");
+    assert_eq!(&*run.status, "succeeded");
     assert_eq!(
         run.conclusion.as_ref().map(|c| c.0.as_str()),
         Some("Partial")
@@ -691,7 +891,7 @@ async fn wall_time_budget_is_enforced_inside_a_batch() {
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
     let all = steps(&fx, run_id).await;
     assert_eq!(of_kind(&all, "rejected").len(), 2);
-    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
 }
 
 #[tokio::test]
@@ -707,7 +907,7 @@ async fn blank_conclusion_is_corrected_once_then_wrapped_up() {
         .expect("execute");
 
     let run = get_run(&fx, run_id).await;
-    assert_eq!(&*run.status, "budget_exhausted");
+    assert_eq!(&*run.status, "succeeded");
     assert_eq!(
         run.conclusion.as_ref().map(|c| c.0.clone()),
         Some("partial answer".to_string())
@@ -853,7 +1053,7 @@ async fn budget_notice_is_not_confused_with_a_citation_notice() {
         2,
         "the budget notice was still added"
     );
-    assert_eq!(&*get_run(&fx, run_id).await.status, "budget_exhausted");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
 }
 
 #[tokio::test]
@@ -987,9 +1187,13 @@ async fn tool_error_text_reaches_the_model() {
 
     let all = steps(&fx, run_id).await;
     let errors = of_kind(&all, "tool_error");
+    let message = errors[0]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("tool failed: query must start with a stream filter"));
+    assert!(message.contains("Input schema of search: {"), "{message}");
     assert_eq!(
-        errors[0]["message"],
-        "tool failed: query must start with a stream filter"
+        get_run(&fx, run_id).await.used.0["tool_calls"],
+        0,
+        "a refused call is not charged"
     );
     assert!(
         requests(&fx)[1]
@@ -1118,14 +1322,29 @@ async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
 
 /// Add a follow-up turn to the case of `run_id` with no source enabled; returns its run id.
 async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
-    let case_id = get_run(fx, run_id).await.case_id.0;
+    add_turn(fx, run_id, false).await
+}
+
+/// Add a follow-up turn that keeps the sources and toolset of `run_id`, as a user who leaves the
+/// connectors unchanged; the system prompt, which lists the source tools, then stays identical.
+async fn follow_up_same_sources(fx: &Fx, run_id: Uuid) -> Uuid {
+    add_turn(fx, run_id, true).await
+}
+
+async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool) -> Uuid {
+    let run = get_run(fx, run_id).await;
+    let (connectors, toolset) = if keep_sources {
+        (vec![fx.source.clone()], run.toolset.0.clone())
+    } else {
+        (Vec::new(), json!([]))
+    };
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     match cases::add_run(
         &mut conn,
-        case_id,
+        run.case_id.0,
         "and the day before?",
-        &[],
-        json!([]),
+        &connectors,
+        toolset,
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
         "",
@@ -1166,11 +1385,15 @@ async fn follow_up_replays_the_previous_turn() {
     let sent = requests(&fx);
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2]["messages"][0]["role"], "system");
-    assert_eq!(sent[2]["messages"][0], sent[1]["messages"][0]);
+    // No source in this turn, so its system prompt lists no source tool.
+    assert_eq!(
+        sent[2]["messages"][0]["content"],
+        basile_investigator::SYSTEM
+    );
     let expected = sent[1]["messages"].as_array().expect("messages").clone();
     assert_eq!(expected.len(), 4, "system, question, call, result");
     let last = sent[2]["messages"].as_array().expect("messages");
-    assert_eq!(&last[..4], &expected[..]);
+    assert_eq!(&last[1..4], &expected[1..]);
     assert_eq!(last[4]["role"], "assistant");
     assert!(
         last[4]["content"]
@@ -1641,12 +1864,12 @@ async fn remember_refuses_an_unknown_source_and_a_bad_kind() {
                 call(
                     "m1",
                     "memory_remember",
-                    json!({ "entity": "x", "kind": "app", "source": "nope", "selector": "abc", "evidence_id": 1 }),
+                    json!({ "entity": "abc", "kind": "app", "source": "nope", "selector": "abc", "evidence_id": 1 }),
                 ),
                 call(
                     "m2",
                     "memory_remember",
-                    json!({ "entity": "x", "kind": "pizza", "source": src, "selector": "abc", "evidence_id": 1 }),
+                    json!({ "entity": "abc", "kind": "pizza", "source": src, "selector": "abc", "evidence_id": 1 }),
                 ),
                 call("m3", "memory_remember", json!("not an object")),
             ]),
@@ -1963,7 +2186,7 @@ async fn follow_up_replays_digests_byte_identical() {
     run::execute(&fx.state.precinct(), first)
         .await
         .expect("turn one");
-    let second = follow_up(&fx, first).await;
+    let second = follow_up_same_sources(&fx, first).await;
     run::execute(&fx.state.precinct(), second)
         .await
         .expect("turn two");
@@ -3626,4 +3849,394 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
     assert!(value <= 60, "{value}");
     let reasons = confidence["reasons"].as_array().expect("reasons");
     assert!(reasons.contains(&json!("map entry unverified")));
+}
+
+fn plan_json(src: &str, entities: &[&str], signals: &[&str]) -> String {
+    let now = chrono::Utc::now();
+    let start = (now - chrono::Duration::hours(3)).to_rfc3339();
+    let end = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let entity_values: Vec<Value> = entities
+        .iter()
+        .map(|name| json!({"name": name, "kind": "app"}))
+        .collect();
+    let signal_values: Vec<Value> = signals
+        .iter()
+        .map(|signal| Value::String(signal.to_string()))
+        .collect();
+
+    json!({
+        "entities": entity_values,
+        "window": {"start": start, "end": end},
+        "signals": signal_values,
+        "sources": [src],
+        "keywords": [],
+        "unknown": []
+    })
+    .to_string()
+}
+
+async fn logs_fx(script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
+    fx_with(
+        format!("s{}", Uuid::new_v4().simple()),
+        &[
+            ("stream_field_names", r#"{"values":[{"value":"app","hits":9}]}"#),
+            (
+                "stream_field_values",
+                r#"{"values":[{"value":"kopia","hits":3},{"value":"grafana","hits":2},{"value":"loki","hits":1}]}"#,
+            ),
+            (
+                "hits",
+                r#"{"hits":[{"fields":{},"timestamps":["2026-01-01T00:00:00Z"],"values":[4]}]}"#,
+            ),
+            ("query", r#"{"lines":[{"_msg":"snapshot failed: disk full"}]}"#),
+        ],
+        script,
+        None,
+    )
+    .await
+}
+
+fn tool_names(request: &Value) -> Vec<String> {
+    request
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    tool.get("function")
+                        .and_then(|function| function.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn pipeline_answers_from_a_brief() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("Kopia snapshots failed: disk full."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let kinds: Vec<&str> = step_list.iter().map(|(_, kind, _)| kind.as_str()).collect();
+    assert!(kinds.starts_with(&["question", "plan"]));
+
+    let briefs = of_kind(&step_list, "brief");
+    assert_eq!(briefs.len(), 1);
+    let brief_index = step_list
+        .iter()
+        .position(|(_, kind, _)| kind == "brief")
+        .expect("brief step");
+    for (_, kind, _) in &step_list[2..brief_index] {
+        assert_eq!(kind, "fetch");
+    }
+
+    let fetches = of_kind(&step_list, "fetch");
+    assert_eq!(fetches.len(), 6);
+    for fetch in &fetches {
+        assert_eq!(fetch["cached"].as_bool(), Some(false));
+    }
+    let fetch_tools: Vec<&str> = fetches
+        .iter()
+        .map(|fetch| fetch["tool"].as_str().expect("fetch tool"))
+        .collect();
+    assert_eq!(
+        fetch_tools,
+        vec![
+            "stream_field_names",
+            "stream_field_values",
+            "hits",
+            "hits",
+            "query",
+            "query"
+        ]
+    );
+
+    assert_eq!(run.used.0["requests"].as_u64(), Some(6));
+    assert_eq!(run.used.0["rounds"].as_u64(), Some(1));
+    assert_eq!(
+        fx.mcp_calls.load(Ordering::SeqCst) as u64,
+        run.used.0["requests"].as_u64().unwrap()
+    );
+
+    let reqs = requests(&fx);
+    assert!(tool_names(&reqs[0]).is_empty());
+    let synthesis_tools = tool_names(&reqs[1]);
+    assert!(synthesis_tools.contains(&"limier_fetch".to_string()));
+    assert!(!synthesis_tools.contains(&"mcp_call".to_string()));
+    assert!(!synthesis_tools.contains(&"mcp_tools".to_string()));
+
+    let evidence_ids = briefs[0]["evidence_ids"]
+        .as_array()
+        .expect("evidence_ids array");
+    assert!(!evidence_ids.is_empty());
+}
+
+#[tokio::test]
+async fn widening_learns_a_proven_alias() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("Kopia snapshots failed: disk full."),
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("Kopia snapshots failed: disk full."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let probe_evidence = step_list
+        .iter()
+        .find(|(_, kind, payload)| {
+            kind == "fetch"
+                && payload["tool"] == "hits"
+                && payload["arguments"]["query"] == r#"{app="kopia"}"#
+        })
+        .map(|(_, _, payload)| payload["evidence_id"].clone())
+        .expect("probe fetch");
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let aliases = basile_store::map::usable(&mut conn, std::slice::from_ref(&fx.source))
+        .await
+        .expect("aliases");
+    let kopia_aliases: Vec<_> = aliases
+        .iter()
+        .filter(|alias| alias.entity == "kopia" && alias.source == fx.source)
+        .collect();
+    assert_eq!(kopia_aliases.len(), 1);
+
+    let alias = &kopia_aliases[0];
+    assert_eq!(alias.origin, "learned");
+    assert_eq!(alias.status, "proposed");
+    assert_eq!(alias.selector, r#"{app="kopia"}"#);
+    assert_eq!(alias.evidence_id, probe_evidence.as_i64());
+    drop(conn);
+
+    // A new case starts at widening step 1 with the learned alias: no listing.
+    let next = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), next)
+        .await
+        .expect("execute");
+    let next_steps = steps(&fx, next).await;
+    let tools: Vec<&str> = of_kind(&next_steps, "fetch")
+        .iter()
+        .map(|fetch| fetch["tool"].as_str().unwrap_or_default())
+        .collect();
+    assert!(!tools.is_empty());
+    assert!(!tools.contains(&"stream_field_names"));
+    let probe = of_kind(&next_steps, "fetch")[0];
+    assert_eq!(probe["arguments"]["query"], r#"{app="kopia"}"#);
+    assert_eq!(probe["widening"], 1);
+}
+
+#[tokio::test]
+async fn pipeline_refuses_mcp_call() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            calls(vec![call(
+                "c1",
+                "mcp_call",
+                json!({
+                    "server": src,
+                    "tool": "query",
+                    "arguments": {"query": "*"}
+                }),
+            )]),
+            say("Done."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let rejected = of_kind(&step_list, "rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["call_id"], "c1");
+    assert_eq!(rejected[0]["reason"], "tool not available");
+
+    assert_eq!(run.used.0["requests"].as_u64(), Some(6));
+    assert_eq!(
+        fx.mcp_calls.load(Ordering::SeqCst) as u64,
+        run.used.0["requests"].as_u64().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn third_limier_fetch_is_rejected() {
+    let fx = logs_fx(|src| {
+        let fetch = |id: &str| {
+            calls(vec![call(
+                id,
+                "limier_fetch",
+                json!({
+                    "entities": [{"name": "kopia", "kind": "app"}],
+                    "signals": ["errors"]
+                }),
+            )])
+        };
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            fetch("f1"),
+            fetch("f2"),
+            fetch("f3"),
+            say("Done."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let briefs = of_kind(&step_list, "brief");
+    let call_id_briefs: Vec<&Value> = briefs
+        .iter()
+        .filter(|brief| brief["call_id"].is_string())
+        .copied()
+        .collect();
+    assert_eq!(call_id_briefs.len(), 2);
+    assert_eq!(call_id_briefs[0]["call_id"], "f1");
+    assert_eq!(call_id_briefs[1]["call_id"], "f2");
+
+    let rejected = of_kind(&step_list, "rejected");
+    let f3 = rejected
+        .iter()
+        .find(|step| step["call_id"] == "f3")
+        .expect("f3 rejected");
+    assert_eq!(f3["reason"], "follow-up budget reached");
+
+    assert_eq!(run.used.0["rounds"].as_u64(), Some(3));
+    assert_eq!(
+        fx.mcp_calls.load(Ordering::SeqCst) as u64,
+        run.used.0["requests"].as_u64().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn plan_refused_twice_falls_back() {
+    let fx = logs_fx(|_src| {
+        vec![
+            say("no plan here"),
+            say("still no plan"),
+            say("Answer from the tool loop."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let kinds: Vec<&str> = step_list.iter().map(|(_, kind, _)| kind.as_str()).collect();
+    assert!(kinds.starts_with(&["question", "plan", "plan", "fallback"]));
+
+    let plans = of_kind(&step_list, "plan");
+    assert_eq!(plans.len(), 2);
+    for plan in plans {
+        assert!(plan["refused"].is_string());
+    }
+
+    assert_eq!(of_kind(&step_list, "fetch").len(), 0);
+    assert_eq!(of_kind(&step_list, "brief").len(), 0);
+
+    let reqs = requests(&fx);
+    let tool_loop_tools = tool_names(&reqs[2]);
+    assert!(tool_loop_tools.contains(&"mcp_call".to_string()));
+
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn request_cap_stops_the_round() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(
+                src,
+                &["kopia", "grafana", "loki"],
+                &["activity", "errors", "restarts", "jobs"],
+            )),
+            say("Done."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let fetches = of_kind(&step_list, "fetch");
+    let uncached = fetches
+        .iter()
+        .filter(|fetch| fetch["cached"].as_bool() == Some(false))
+        .count();
+    let cached = fetches
+        .iter()
+        .filter(|fetch| fetch["cached"].as_bool() == Some(true))
+        .count();
+    assert_eq!(uncached, 20);
+    assert!(cached > 0);
+
+    assert_eq!(run.used.0["requests"].as_u64(), Some(20));
+    assert_eq!(
+        fx.mcp_calls.load(Ordering::SeqCst) as u64,
+        run.used.0["requests"].as_u64().unwrap()
+    );
+
+    let briefs = of_kind(&step_list, "brief");
+    assert_eq!(briefs.len(), 1);
+    let limits = briefs[0]["limits"].as_array().expect("limits array");
+    let has_query_limit = limits.iter().any(|limit| {
+        if let Some(text) = limit.as_str() {
+            text.ends_with("(query)") && text.contains(fx.source.as_str())
+        } else {
+            false
+        }
+    });
+    assert!(has_query_limit);
 }

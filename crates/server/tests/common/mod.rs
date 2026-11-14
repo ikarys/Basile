@@ -257,7 +257,8 @@ pub fn cookie_named(cookies: &[String], name: &str) -> Option<String> {
 }
 
 /// A fake MCP server over streamable HTTP that answers with plain JSON: initialize, the
-/// initialized notification, tools/list and tools/call. `results` maps a tool name to the text
+/// initialized notification, tools/list and tools/call. `results` maps a tool name, or
+/// `<tool>|<needle>` matched against the call's arguments (first in key order), to the text
 /// its call returns (a JSON string value) or, for any other value, to its serialized form.
 /// Returns the URL and a counter of `tools/call` requests.
 pub async fn start_fake_mcp(
@@ -304,7 +305,22 @@ pub async fn start_fake_mcp_with(
                     if let Some(hook) = &on_call {
                         hook().await;
                     }
-                    let text = match results.get(req["params"]["name"].as_str().unwrap_or("")) {
+                    // A `<tool>|<needle>` key wins when the call's arguments contain the needle.
+                    let name = req["params"]["name"].as_str().unwrap_or("");
+                    let arguments = req["params"]["arguments"].to_string();
+                    let mut keyed: Vec<&String> = results
+                        .keys()
+                        .filter(|key| {
+                            key.split_once('|').is_some_and(|(tool, needle)| {
+                                tool == name && arguments.contains(needle)
+                            })
+                        })
+                        .collect();
+                    keyed.sort();
+                    let text = match keyed
+                        .first()
+                        .map_or_else(|| results.get(name), |k| results.get(*k))
+                    {
                         Some(Value::String(text)) => text.clone(),
                         Some(other) => other.to_string(),
                         None => "no result scripted".to_string(),

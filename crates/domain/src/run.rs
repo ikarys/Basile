@@ -74,10 +74,15 @@ impl Budget {
 
 /// Resources a run has consumed so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Used {
     pub tool_calls: u32,
     pub tokens: u64,
     pub seconds: u64,
+    /// Source requests made by Limier rounds; a cache hit is not a request.
+    pub requests: u32,
+    /// Limier rounds run: the first one and each `limier_fetch`.
+    pub rounds: u32,
 }
 
 #[cfg(test)]
