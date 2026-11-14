@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Keep Node out of the runtime image.
-FROM node:24-bookworm-slim AS web
+FROM node:25-bookworm-slim AS web
 WORKDIR /app/web
 # Install dependencies before sources so unchanged manifests reuse cache.
 COPY web/package.json web/package-lock.json ./
