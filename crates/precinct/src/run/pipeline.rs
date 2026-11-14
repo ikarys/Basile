@@ -123,32 +123,94 @@ fn allowed_sources(toolset: &[ToolSpec]) -> Vec<String> {
     sources
 }
 
-/// The generic tool listing for the plan prompt, capped as a whole.
+/// The generic tool listing for the plan prompt, capped as a whole; one compact line per tool,
+/// sources interleaved so the cap cuts every source alike instead of dropping the last ones.
 fn generic_tools_section(specs: &[&ToolSpec]) -> String {
     let mut section = String::from(
         "Sources without an adapter: write `calls` for them, using only these read tools.\n",
     );
     // Room for the closing "(N more tools not listed)" line.
     let budget = GENERIC_TOOLS_MAX_CHARS.saturating_sub(40);
-    for (index, spec) in specs.iter().enumerate() {
-        let schema = serde_json::to_string(&spec.input_schema).unwrap_or_default();
+    let ordered = round_robin(specs);
+    for (index, spec) in ordered.iter().enumerate() {
         let line = format!(
-            "- {}/{}: {} Input schema: {}\n",
+            "- {}/{}: {} Args: {}\n",
             spec.source,
             spec.tool,
-            cap(&spec.description, 300).0,
-            cap(&schema, 1500).0
+            one_line(&spec.description, 160),
+            tool_args(&spec.input_schema)
         );
         if section.chars().count() + line.chars().count() > budget {
             section.push_str(&format!(
                 "({} more tools not listed)\n",
-                specs.len() - index
+                ordered.len() - index
             ));
             break;
         }
         section.push_str(&line);
     }
     section
+}
+
+/// `text` on one line, capped: the listing is line-based.
+fn one_line(text: &str, max_chars: usize) -> String {
+    cap(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        max_chars,
+    )
+    .0
+}
+
+/// Top-level arguments as `name*:type (hint)`, `*` marking required ones; `plan::check` still
+/// validates calls against the full schema.
+fn tool_args(schema: &Value) -> String {
+    let required = schema["required"].as_array();
+    let args: Vec<String> = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, prop)| {
+            let star = if required.is_some_and(|r| r.iter().any(|v| v == name.as_str())) {
+                "*"
+            } else {
+                ""
+            };
+            let kind = match prop["enum"].as_array() {
+                Some(values) => values
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                None => prop["type"].as_str().unwrap_or("any").to_string(),
+            };
+            let hint = one_line(prop["description"].as_str().unwrap_or(""), 40);
+            if hint.is_empty() {
+                format!("{name}{star}:{kind}")
+            } else {
+                format!("{name}{star}:{kind} ({hint})")
+            }
+        })
+        .collect();
+    if args.is_empty() {
+        "none".to_string()
+    } else {
+        args.join("; ")
+    }
+}
+
+/// Tools interleaved by source, keeping each source's tool order and the sources' first-seen order.
+fn round_robin<'a>(specs: &[&'a ToolSpec]) -> Vec<&'a ToolSpec> {
+    let mut groups: Vec<Vec<&'a ToolSpec>> = Vec::new();
+    for spec in specs {
+        match groups.iter_mut().find(|g| g[0].source == spec.source) {
+            Some(group) => group.push(spec),
+            None => groups.push(vec![spec]),
+        }
+    }
+    let depth = groups.iter().map(Vec::len).max().unwrap_or(0);
+    (0..depth)
+        .flat_map(|i| groups.iter().filter_map(move |g| g.get(i).copied()))
+        .collect()
 }
 
 /// The `limier_fetch` tool definition: the plan schema, `window` and `sources` optional.
@@ -1104,6 +1166,62 @@ mod tests {
             input_schema: json!({}),
             read: true,
         }
+    }
+
+    #[test]
+    fn generic_listing_interleaves_sources() {
+        let specs = [
+            spec_read("a", "x"),
+            spec_read("a", "y"),
+            spec_read("a", "z"),
+            spec_read("b", "w"),
+        ];
+        let refs: Vec<&ToolSpec> = specs.iter().collect();
+        let section = generic_tools_section(&refs);
+        let tools: Vec<&str> = section
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.strip_prefix("- ")?.split(':').next())
+            .collect();
+        assert_eq!(tools, ["a/x", "b/w", "a/y", "a/z"]);
+    }
+
+    #[test]
+    fn generic_listing_compacts_schemas() {
+        let mut spec = spec_read("s", "t");
+        spec.description = "Run a\n  query.".to_string();
+        spec.input_schema = json!({
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": { "type": "string", "description": "LogsQL expression" },
+                "limit": { "type": "integer" },
+                "mode": { "enum": ["fast", "slow"] }
+            }
+        });
+        let section = generic_tools_section(&[&spec]);
+        assert!(section.contains("- s/t: Run a query. Args: "));
+        assert!(section.contains("query*:string (LogsQL expression)"));
+        assert!(section.contains("limit:integer"));
+        assert!(section.contains("mode:fast|slow"));
+        assert!(!section.contains("\"properties\""));
+    }
+
+    #[test]
+    fn generic_listing_keeps_every_source_under_the_cap() {
+        let mut specs = Vec::new();
+        for (source, count) in [("a", 80), ("b", 3)] {
+            for i in 0..count {
+                let mut spec = spec_read(source, &format!("tool_{i}"));
+                spec.description = "x".repeat(160);
+                specs.push(spec);
+            }
+        }
+        let refs: Vec<&ToolSpec> = specs.iter().collect();
+        let section = generic_tools_section(&refs);
+        assert!(section.contains("- b/tool_2:"));
+        assert!(section.contains("more tools not listed"));
+        assert!(section.chars().count() <= GENERIC_TOOLS_MAX_CHARS);
     }
 
     #[test]
