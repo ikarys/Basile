@@ -50,8 +50,16 @@ jobs:
       - run: cd web && npm ci
       - run: cargo fmt --all --check
       - run: cargo deny check licenses bans sources
-      - run: just lint
-      - run: just test
+      - run: set -o pipefail; just lint 2>&1 | tee -a /tmp/check.log
+      - run: set -o pipefail; just test 2>&1 | tee -a /tmp/check.log
+      # Job logs are only readable in the web UI; the failing tail goes to the pull request instead.
+      - if: failure() && github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          URL: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          tail -c 6000 /tmp/check.log | jq -Rs '{body: ("check failed, end of the log:\n```\n" + . + "\n```")}' \
+            | curl -sSf -X POST -H "Authorization: token $TOKEN" -H 'Content-Type: application/json' -d @- "$URL" >/dev/null
 
   web:
     runs-on: docker
