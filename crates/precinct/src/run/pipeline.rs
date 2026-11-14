@@ -557,12 +557,7 @@ impl Ctx<'_> {
                                 if signal == &Signal::Activity {
                                     continue;
                                 }
-                                for req in limier::logs_requests(
-                                    &selector,
-                                    *signal,
-                                    &plan.window,
-                                    &plan.keywords,
-                                ) {
+                                for req in limier::logs_requests(&selector, *signal, &plan.window) {
                                     self.window_request(
                                         &mut round,
                                         &source,
@@ -877,7 +872,7 @@ impl Ctx<'_> {
         level: u8,
         window: &basile_domain::plan::Window,
     ) -> anyhow::Result<Option<(String, u8)>> {
-        let req = limier::logs_requests(selector, Signal::Activity, window, &[])
+        let req = limier::logs_requests(selector, Signal::Activity, window)
             .into_iter()
             .next();
         let Some(req) = req else {

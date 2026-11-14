@@ -124,12 +124,7 @@ pub fn metrics_requests(
 }
 
 /// Logs requests for one selector (a LogsQL filter already proven or built by `candidates`) and signal.
-pub fn logs_requests(
-    selector: &str,
-    signal: Signal,
-    window: &Window,
-    keywords: &[String],
-) -> Vec<Request> {
+pub fn logs_requests(selector: &str, signal: Signal, window: &Window) -> Vec<Request> {
     // Word filters are case-sensitive in LogsQL; real lines say ERROR, Error, PANIC, FATAL.
     let signal_part = match signal {
         Signal::Errors => Some(
@@ -140,16 +135,12 @@ pub fn logs_requests(
         Signal::Activity => None,
         Signal::Saturation | Signal::Availability => return Vec::new(),
     };
-    let keyword_part = keyword_part(keywords);
     let mut parts = Vec::new();
     if !selector.is_empty() {
         parts.push(selector.to_string());
     }
     if let Some(part) = signal_part {
         parts.push(part.to_string());
-    }
-    if let Some(part) = &keyword_part {
-        parts.push(part.clone());
     }
     let query = parts.join(" ");
     match signal {
@@ -367,18 +358,6 @@ fn metric_arguments(query: &str, window: &Window) -> Value {
     })
 }
 
-fn keyword_part(keywords: &[String]) -> Option<String> {
-    if keywords.is_empty() {
-        return None;
-    }
-    let items = keywords
-        .iter()
-        .map(|keyword| format!("i(\"{}\")", escape_logs_string(keyword)))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    Some(format!("({items})"))
-}
-
 fn escape_logs_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -496,13 +475,13 @@ mod tests {
         let w = window();
         let selector = r#"{kubernetes.container_name="kopia"}"#;
 
-        let errors = logs_requests(selector, Signal::Errors, &w, &["snapshot".to_string()]);
+        let errors = logs_requests(selector, Signal::Errors, &w);
         assert_eq!(
             errors,
             vec![Request {
                 tool: "query".to_string(),
                 arguments: json!({
-                    "query": r#"{kubernetes.container_name="kopia"} (i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*)) (i("snapshot"))"#,
+                    "query": r#"{kubernetes.container_name="kopia"} (i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*))"#,
                     "start": "2026-11-11T20:00:00Z",
                     "end": "2026-11-12T12:00:00Z",
                     "limit": 1000
@@ -511,7 +490,7 @@ mod tests {
             }]
         );
 
-        let activity = logs_requests(selector, Signal::Activity, &w, &[]);
+        let activity = logs_requests(selector, Signal::Activity, &w);
         assert_eq!(
             activity,
             vec![Request {
@@ -526,7 +505,7 @@ mod tests {
             }]
         );
 
-        assert!(logs_requests(selector, Signal::Saturation, &w, &[]).is_empty());
+        assert!(logs_requests(selector, Signal::Saturation, &w).is_empty());
     }
 
     #[test]
