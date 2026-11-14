@@ -11,6 +11,9 @@ pub(crate) const SHIFT_R2: f64 = 0.8;
 /// Modified z-score threshold for robust outliers.
 pub(crate) const OUTLIER_Z: f64 = 3.5;
 
+/// Outliers are rare by definition; more than this share means a level change, not outliers.
+pub(crate) const MAX_OUTLIER_SHARE_DIVISOR: usize = 10;
+
 /// One mean shift: the split that best explains the series as two constant levels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shift {
@@ -32,8 +35,9 @@ pub fn mean_shift(xs: &[f64]) -> Option<Shift> {
     }
 
     // Centering keeps sum-of-squares precise on large values such as byte counters.
-    let offset = xs.iter().sum::<f64>() / xs.len() as f64;
-    let centered: Vec<f64> = xs.iter().map(|x| x - offset).collect();
+    let original = xs;
+    let offset = original.iter().sum::<f64>() / original.len() as f64;
+    let centered: Vec<f64> = original.iter().map(|x| x - offset).collect();
     let xs = centered.as_slice();
     let n = xs.len();
     let total_sum: f64 = xs.iter().sum();
@@ -71,10 +75,13 @@ pub fn mean_shift(xs: &[f64]) -> Option<Shift> {
         }
     }
 
-    let before = best_sum / best_k as f64;
-    let after = (total_sum - best_sum) / (n - best_k) as f64;
+    // Centered means drive the t statistic; original means avoid a -0 after shifting back.
+    let centered_before = best_sum / best_k as f64;
+    let centered_after = (total_sum - best_sum) / (n - best_k) as f64;
+    let before = original[..best_k].iter().sum::<f64>() / best_k as f64;
+    let after = original[best_k..].iter().sum::<f64>() / (n - best_k) as f64;
     let total_sse = total_ssq - total_sum * total_sum / n as f64;
-    if before == after || best_sse > (1.0 - SHIFT_R2) * total_sse {
+    if centered_before == centered_after || best_sse > (1.0 - SHIFT_R2) * total_sse {
         return None;
     }
 
@@ -85,20 +92,22 @@ pub fn mean_shift(xs: &[f64]) -> Option<Shift> {
     let t = if denom == 0.0 {
         f64::INFINITY
     } else {
-        (after - before).abs() / denom
+        (centered_after - centered_before).abs() / denom
     };
 
     (t >= SHIFT_T).then_some(Shift {
         at: best_k,
-        before: before + offset,
-        after: after + offset,
+        before,
+        after,
         t,
     })
 }
 
 /// Robust outliers (Iglewicz and Hoaglin modified z-score): points with
 /// 0.6745 * |x - median| / MAD > OUTLIER_Z, where median and MAD come from `reference`
-/// (the baseline when there is one, else the series itself). Returns the indices into `xs`.
+/// (the baseline when there is one, else the series itself). Returns the indices into `xs`,
+/// sorted by |x - median| descending (ties: index ascending). Returns empty when the flagged
+/// count exceeds max(1, xs.len() / MAX_OUTLIER_SHARE_DIVISOR): many outliers mean a level change.
 /// MAD == 0: returns the indices of points different from the median only if the reference has
 /// at least MIN_SEGMENT points (a flat reference makes any change an outlier), else empty.
 pub fn outliers(xs: &[f64], reference: &[f64]) -> Vec<usize> {
@@ -117,23 +126,36 @@ pub fn outliers(xs: &[f64], reference: &[f64]) -> Vec<usize> {
     let med = median(ref_values);
     let mad = mad(ref_values, med);
 
-    if mad == 0.0 {
+    let mut flagged: Vec<usize> = if mad == 0.0 {
         if ref_values.len() < MIN_SEGMENT {
             return Vec::new();
         }
-        return xs
-            .iter()
+        xs.iter()
             .enumerate()
             .filter(|&(_, &x)| x != med)
             .map(|(i, _)| i)
-            .collect();
+            .collect()
+    } else {
+        xs.iter()
+            .enumerate()
+            .filter(|&(_, &x)| 0.6745 * (x - med).abs() / mad > OUTLIER_Z)
+            .map(|(i, _)| i)
+            .collect()
+    };
+
+    // A majority of points cannot be outliers; that pattern is a level change.
+    let max_outliers = (xs.len() / MAX_OUTLIER_SHARE_DIVISOR).max(1);
+    if flagged.len() > max_outliers {
+        return Vec::new();
     }
 
-    xs.iter()
-        .enumerate()
-        .filter(|&(_, &x)| 0.6745 * (x - med).abs() / mad > OUTLIER_Z)
-        .map(|(i, _)| i)
-        .collect()
+    flagged.sort_by(|&a, &b| {
+        (xs[b] - med)
+            .abs()
+            .total_cmp(&(xs[a] - med).abs())
+            .then_with(|| a.cmp(&b))
+    });
+    flagged
 }
 
 fn sample_variance(sum: f64, ssq: f64, n: usize) -> f64 {
@@ -233,5 +255,20 @@ mod tests {
         let reference = vec![0.0; 3];
         let xs = vec![0.0, 0.0, 143.0];
         assert!(outliers(&xs, &reference).is_empty());
+    }
+
+    #[test]
+    fn many_changed_points_are_a_level_change_not_outliers() {
+        let reference = vec![1.0; 30];
+        let xs: Vec<f64> = vec![1.0; 20].into_iter().chain(vec![0.0; 20]).collect();
+        assert!(outliers(&xs, &reference).is_empty());
+    }
+
+    #[test]
+    fn clean_step_reports_zero_after_without_negative_zero() {
+        let xs: Vec<f64> = vec![1.0; 20].into_iter().chain(vec![0.0; 20]).collect();
+        let s = mean_shift(&xs).unwrap();
+        assert_eq!(s.after, 0.0);
+        assert!(!format!("{}", s.after).starts_with('-'));
     }
 }
