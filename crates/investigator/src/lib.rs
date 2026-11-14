@@ -64,8 +64,9 @@ the sources. Answer with one JSON object only, no prose, no code fence.
 - entities: the systems the question is about, 1 to 5, named exactly as the environment map \
 spells them when it lists them, with their kind.
 - window: the period the question names, as RFC 3339 UTC timestamps, at most 7 days. Resolve \
-relative dates (\"last night\", \"the night of the 12th\") from the time the question was asked; \
-add one hour of margin on each side.
+relative dates (\"last night\", \"the night of the 12th\") from the time the question was asked. \
+A night runs from 18:00 to 09:00 the next day and a day from 00:00 to 24:00, so a job started late \
+and failing hours later stays inside; add one hour of margin on each side.
 - signals: what to look at among errors, restarts, jobs, saturation, availability, activity.
 - sources: the ids of the sources to query, among those listed.
 - calls: only for sources listed without an adapter, at most 8 concrete calls of their listed \
@@ -93,6 +94,9 @@ names but does not show. Each call resends the whole conversation, so answer as 
 and the results settle the question.
 - Absence is a finding: nothing in the window while the baseline shows activity means the thing \
 did not run or did not log; say which the evidence supports.
+- Every time in the report is copied from the brief or a tool result; never derive one, and \
+never place an event before the first point or line the evidence shows for it. Without a time, \
+write \"time unknown\".
 - Then answer with the report headings above.";
 
 /// What the engine needs to run `ask` cases.
@@ -109,7 +113,7 @@ pub const DECLARATION: Declaration = Declaration {
 
 #[cfg(test)]
 mod tests {
-    use super::{SYNTHESIS, SYSTEM};
+    use super::{PLAN, SYNTHESIS, SYSTEM};
 
     #[test]
     fn prompts_forbid_self_declared_confidence() {
@@ -133,6 +137,16 @@ mod tests {
     fn prompt_bounds_the_search() {
         assert!(SYSTEM.contains("After two empty results from one source"));
         assert!(SYSTEM.contains("Stop searching as soon as the evidence supports a cause"));
+    }
+
+    #[test]
+    fn plan_spans_a_whole_night() {
+        assert!(PLAN.contains("A night runs from 18:00 to 09:00"));
+    }
+
+    #[test]
+    fn synthesis_forbids_invented_times() {
+        assert!(SYNTHESIS.contains("never derive one"));
     }
 
     #[test]
