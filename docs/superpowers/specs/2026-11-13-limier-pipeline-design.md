@@ -119,7 +119,7 @@ from the map (an alias of the same source), `N` the regex-escaped entity name, `
 
 | signal | VictoriaMetrics (`query_range`, step chosen so the window has ≤ 300 points) | VictoriaLogs (`query` with `limit` 1000; `activity` uses `hits` with step = window/48) |
 |---|---|---|
-| `errors` | `sum by (__name__) ({__name__=~"N.*(error|fail|failed).*"})` | `S (error OR fail OR failed OR exception OR panic)` |
+| `errors` | `sum by (__name__) ({__name__=~"N.*(error|fail|failed).*"})` | `S (error OR fail* OR exception OR panic OR fatal OR timeout OR "timed out" OR terminat* OR kill*)` |
 | `restarts` | `kube_pod_container_status_restarts_total{pod=~"N.*"}` | `S (restart OR "Back-off" OR OOMKilled)` |
 | `jobs` | `kube_job_status_failed{job_name=~"N.*"}`, `kube_job_status_succeeded{job_name=~"N.*"}`, `kube_cronjob_status_last_schedule_time{cronjob=~"N.*"}` | `S (started OR finished OR completed OR failed)` |
 | `saturation` | `container_memory_working_set_bytes{pod=~"N.*"}`, `rate(container_cpu_usage_seconds_total{pod=~"N.*"}[5m])` | none |
