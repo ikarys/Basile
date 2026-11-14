@@ -183,7 +183,6 @@ function PipelineSteps({
                       [c.planEntities, plan.entities.map((e) => `${e.name} (${e.kind})`)],
                       [c.planWindow, [`${plan.window.start} – ${plan.window.end}`]],
                       [c.planSignals, plan.signals],
-                      [c.planKeywords, plan.keywords],
                       [c.planUnknown, plan.unknown],
                     ] as const
                   )

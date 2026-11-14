@@ -71,11 +71,10 @@ and failing hours later stays inside; add one hour of margin on each side.
 - sources: the ids of the sources to query, among those listed.
 - calls: only for sources listed without an adapter, at most 8 concrete calls of their listed \
 read tools, each with source, tool, arguments matching the input schema, subject (the entity \
-or keyword it is about), signal, and time: JSON pointers (RFC 6901) to the two argument values \
+it is about), signal, and time: JSON pointers (RFC 6901) to the two argument values \
 that carry the window start and end, which code fills with the window and then with the baseline \
 period. Put the window bounds in those values; prefer a query that counts or aggregates over \
 one that lists raw lines.
-- keywords: up to 8 plain words likely to appear in the log lines of the problem.
 - unknown: what you could not place (a name the map does not know, a period the question does \
 not give). Never invent a name to fill a gap.";
 
@@ -86,7 +85,7 @@ holds what it found, as counted facts cited [E-<id>], and what it could not do, 
 - Reason from the brief and the tool results only; a fact found in neither is unknown.
 - You have no source tool, so the rules above about writing queries, retrying a source and \
 storing selectors do not apply; code stores what it learns.
-- When a fact the answer needs is missing (another entity, signal, period or keyword), call \
+- When a fact the answer needs is missing (another entity, signal or period), call \
 `limier_fetch` with the plan's fields; window and sources default to the plan's. At most two \
 calls; each returns a new brief. Never call it to confirm a fact the brief already shows.
 - `evidence_search` reads the raw of one evidence row; at most three calls, for a detail the brief \

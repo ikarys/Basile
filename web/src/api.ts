@@ -461,7 +461,6 @@ export interface Plan {
   window: { start: string; end: string };
   signals: string[];
   sources: string[];
-  keywords: string[];
   unknown: string[];
 }
 

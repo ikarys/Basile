@@ -25,7 +25,7 @@ const TIMELINE_CHARS: usize = 1_500;
 pub struct Fetched<'a> {
     /// Source name.
     pub source: &'a str,
-    /// Entity name or keyword.
+    /// Entity name.
     pub subject: &'a str,
     /// Signal name, e.g. "errors".
     pub signal: &'a str,

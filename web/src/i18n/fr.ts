@@ -392,7 +392,6 @@ export const fr: Messages = {
     planEntities: "Systèmes",
     planWindow: "Fenêtre",
     planSignals: "Signaux",
-    planKeywords: "Mots-clés",
     planUnknown: "Non situé",
     turnSummary: (calls: string, modelCalls: number, seconds: string, tokens: string) =>
       `Script : ${calls} (non facturé) · LLM : ${modelCalls} appel${modelCalls > 1 ? "s" : ""}, ${tokens} tokens facturés · ${seconds} s`,

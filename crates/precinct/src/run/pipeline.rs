@@ -610,9 +610,6 @@ impl Ctx<'_> {
                 signals,
                 sources
             );
-            if !plan.keywords.is_empty() {
-                sentence.push_str(&format!(", keywords {}", plan.keywords.join(", ")));
-            }
             if !plan.calls.is_empty() {
                 sentence.push_str(&format!(", {} generic call(s)", plan.calls.len()));
             }
@@ -1152,7 +1149,6 @@ mod tests {
             },
             signals: vec![Signal::Activity],
             sources: vec!["vl".to_string()],
-            keywords: Vec::new(),
             unknown: Vec::new(),
             calls: Vec::new(),
         };

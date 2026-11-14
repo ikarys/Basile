@@ -384,7 +384,6 @@ export const en = {
     planEntities: "Systems",
     planWindow: "Window",
     planSignals: "Signals",
-    planKeywords: "Keywords",
     planUnknown: "Not placed",
     turnSummary: (calls: string, modelCalls: number, seconds: string, tokens: string) =>
       `Script: ${calls} (not billed) · LLM: ${modelCalls} call${modelCalls === 1 ? "" : "s"}, ${tokens} billed tokens · ${seconds} s`,

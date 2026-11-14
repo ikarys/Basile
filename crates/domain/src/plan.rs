@@ -1,4 +1,4 @@
-//! The model's reading of a question: entities, window, signals, sources, keywords. Checked here before any query is built from it (no IO).
+//! The model's reading of a question: entities, window, signals, sources. Checked here before any query is built from it (no IO).
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,12 +10,8 @@ use crate::memory::EntityKind;
 pub const PLAN_MAX_ENTITIES: usize = 5;
 /// Maximum explicit signals in a plan before `Activity` is appended.
 pub const PLAN_MAX_SIGNALS: usize = 5;
-/// Maximum keywords in a plan.
-pub const PLAN_MAX_KEYWORDS: usize = 8;
 /// Maximum entity name length in characters.
 pub const NAME_MAX_CHARS: usize = 64;
-/// Maximum keyword length in characters.
-pub const KEYWORD_MAX_CHARS: usize = 40;
 /// Maximum window span in days.
 pub const WINDOW_MAX_DAYS: i64 = 7;
 /// How far back a window may end, in days.
@@ -84,7 +80,7 @@ pub struct ToolCall {
     pub tool: String,
     /// Always a JSON object; `check` has validated it against the tool schema.
     pub arguments: Value,
-    /// Entity name or keyword the call is about.
+    /// Entity name the call is about.
     pub subject: String,
     pub signal: Signal,
     /// `None` for a tool without a time range (a pod list, active alerts): no baseline then.
@@ -140,8 +136,6 @@ pub struct Plan {
     pub signals: Vec<Signal>,
     /// Source ids, a subset of the sources enabled for the turn, deduplicated, in the order given.
     pub sources: Vec<String>,
-    /// Plain keywords, deduplicated.
-    pub keywords: Vec<String>,
     /// What the model could not place; shown to the user, never queried.
     pub unknown: Vec<String>,
     /// Generic-path calls, checked against the turn's read tools; empty for adapter-only plans.
@@ -161,7 +155,6 @@ pub enum PlanRefusal {
     WindowOutOfRange,
     Signals,
     Sources,
-    Keywords,
     Calls,
     CallTool,
     CallArguments,
@@ -174,7 +167,7 @@ impl PlanRefusal {
     pub const fn message(self) -> &'static str {
         match self {
             Self::NotAnObject => {
-                "The plan must be one JSON object with entities, window, signals, sources, keywords and unknown."
+                "The plan must be one JSON object with entities, window, signals, sources and unknown."
             }
             Self::Entities => "Give 1 to 5 entities, each an object with a name and a kind.",
             Self::EntityName => {
@@ -198,9 +191,6 @@ impl PlanRefusal {
             Self::Sources => {
                 "sources: 1 to 8 ids among the sources enabled for this turn, listed in the question."
             }
-            Self::Keywords => {
-                "keywords: at most 8 plain words of 2 to 40 characters (letters, digits, - _ . / :)."
-            }
             Self::Calls => {
                 "calls: at most 8 objects with source, tool, arguments, subject, signal and an optional time."
             }
@@ -219,7 +209,7 @@ impl PlanRefusal {
 
 /// Parse and check the model's plan text. `now` bounds the window; `sources` are the source ids
 /// enabled for this turn; `tools` are the read tools available for the generic path. Unknown JSON
-/// fields are ignored; `keywords`, `unknown` and `calls` may be absent.
+/// fields are ignored; `unknown` and `calls` may be absent.
 pub fn check(
     text: &str,
     now: DateTime<Utc>,
@@ -235,7 +225,6 @@ pub fn check(
     let window = window_of(value.get("window"), now)?;
     let signals = signals_of(value.get("signals"))?;
     let sources = sources_of(value.get("sources"), sources)?;
-    let keywords = keywords_of(value.get("keywords"))?;
     let unknown = unknown_of(value.get("unknown"));
     let calls = calls_of(value.get("calls"), tools, &window)?;
 
@@ -244,7 +233,6 @@ pub fn check(
         window,
         signals,
         sources,
-        keywords,
         unknown,
         calls,
     })
@@ -300,11 +288,6 @@ pub fn schema() -> Value {
             "sources": {
                 "type": "array",
                 "maxItems": SOURCE_MAX,
-                "items": { "type": "string" }
-            },
-            "keywords": {
-                "type": "array",
-                "maxItems": PLAN_MAX_KEYWORDS,
                 "items": { "type": "string" }
             },
             "unknown": {
@@ -686,30 +669,6 @@ fn sources_of(v: Option<&Value>, allowed: &[String]) -> Result<Vec<String>, Plan
     Ok(out)
 }
 
-fn keywords_of(v: Option<&Value>) -> Result<Vec<String>, PlanRefusal> {
-    if v.is_none() || matches!(v, Some(Value::Null)) {
-        return Ok(Vec::new());
-    }
-
-    let Some(items) = v.and_then(strings_of) else {
-        return Err(PlanRefusal::Keywords);
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let keyword = item.trim();
-        if !plain(keyword, 2, KEYWORD_MAX_CHARS) {
-            return Err(PlanRefusal::Keywords);
-        }
-        if !out.contains(&keyword.to_owned()) {
-            out.push(keyword.to_owned());
-        }
-    }
-    // Every keyword is still checked; only the excess is dropped, since refusing a plan for a
-    // ninth keyword costs a model call for no safety gain.
-    out.truncate(PLAN_MAX_KEYWORDS);
-    Ok(out)
-}
-
 fn unknown_of(v: Option<&Value>) -> Vec<String> {
     let Some(items) = v.and_then(strings_of) else {
         return Vec::new();
@@ -795,7 +754,6 @@ mod tests {
             "window": {"start": "2026-11-12T20:00:00Z", "end": "2026-11-13T06:00:00Z"},
             "signals": ["errors", "jobs"],
             "sources": ["victoriametrics", "victorialogs"],
-            "keywords": ["backup", "snapshot"],
             "unknown": []
         })
     }
@@ -822,10 +780,6 @@ mod tests {
         assert_eq!(
             plan.sources,
             vec!["victoriametrics".to_owned(), "victorialogs".to_owned()]
-        );
-        assert_eq!(
-            plan.keywords,
-            vec!["backup".to_owned(), "snapshot".to_owned()]
         );
 
         let value = serde_json::to_value(&plan).unwrap();
@@ -1021,40 +975,11 @@ mod tests {
         v["sources"] = json!(["victoriametrics", "victoriametrics"]);
         let plan = check_with(v).unwrap();
         assert_eq!(plan.sources, vec!["victoriametrics".to_owned()]);
-    }
 
-    #[test]
-    fn keywords_are_plain_words() {
+        // Plans used to carry keywords; a model that still sends them must not be refused.
         let mut v = valid();
-        v["keywords"] = json!(["backup", "a"]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Keywords));
-
-        let mut v = valid();
-        v["keywords"] = json!(["back up"]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Keywords));
-
-        let mut v = valid();
-        v["keywords"] = json!(["x\"}"]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Keywords));
-
-        let mut v = valid();
-        let nine: Vec<String> = (0..9).map(|i| format!("k{i}")).collect();
-        v["keywords"] = json!(nine);
-        assert_eq!(check_with(v).unwrap().keywords.len(), PLAN_MAX_KEYWORDS);
-
-        let mut v = valid();
-        v["keywords"] = json!(["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "x\"}"]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Keywords));
-
-        let mut v = valid();
-        v.as_object_mut().unwrap().remove("keywords");
-        let plan = check_with(v).unwrap();
-        assert!(plan.keywords.is_empty());
-
-        let mut v = valid();
-        v["keywords"] = json!(null);
-        let plan = check_with(v).unwrap();
-        assert!(plan.keywords.is_empty());
+        v["keywords"] = json!(["backup"]);
+        assert!(check_with(v).is_ok());
     }
 
     #[test]
