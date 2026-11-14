@@ -57,6 +57,23 @@ sim-down:
 sim-seed *args:
   python3 dev/elasticsearch/seed.py {{args}}
 
+# seed a scenario into the local VictoriaMetrics/VictoriaLogs (after sim-up), e.g. `just sim-scenario seed kopia-timeout`;
+# `run <scenario>` investigates it on the sim server, `score <case> <scenario>` grades a case
+sim-scenario *args:
+  python3 -I dev/sim/sim.py {{args}}
+
+# a second server on 127.0.0.1:8097 with its own database and only the sim MCP servers
+sim-basile: db-check
+  #!/usr/bin/env bash
+  set -euo pipefail
+  docker exec devpg psql -U dev -d postgres -Atc "select 1 from pg_database where datname='basile_sim'" | grep -q 1 \
+    || docker exec devpg createdb -U dev basile_sim
+  rango migrate -d postgres://dev:dev@127.0.0.1:5432/basile_sim -m crates/store/migrations
+  export DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_sim BIND_ADDR=127.0.0.1:8097 \
+    PUBLIC_URL=http://127.0.0.1:8097 TOOLS_FILE=config/tools.example.yaml MCP_FILE=dev/sim/mcp.yaml
+  unset OIDC_ISSUER_URL OIDC_CLIENT_ID OIDC_CLIENT_SECRET
+  cargo run -p basile-server --features dev-auth
+
 # install web dependencies when package-lock.json changed
 web-install:
   @cd web && ([ node_modules/.package-lock.json -nt package-lock.json ] || npm ci)

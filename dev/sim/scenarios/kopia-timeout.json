@@ -1,0 +1,52 @@
+{
+  "description": "Kopia NAS backup: run killed by systemd TimeoutStartSec=6h during the Proton mirror; the next run's gdrive mirror failed. Logs live in VictoriaLogs tenant 0:1; metrics are pushed only at the end of a run; no Kubernetes objects for kopia.",
+  "question": "il y a eu un souci de backup avec kopia la nuit du {day} au {next_day}, dis moi ce qu'il s'est passé",
+  "sources": [
+    "sim-victoriametrics",
+    "sim-victorialogs"
+  ],
+  "root_cause_all": [
+    [
+      "timeout",
+      "timeoutstartsec",
+      "6h",
+      "6 h",
+      "21599",
+      "délai"
+    ],
+    [
+      "systemd"
+    ],
+    [
+      "proton"
+    ]
+  ],
+  "forbidden": [
+    "cronjob",
+    "evict",
+    "évict",
+    "oomkilled"
+  ],
+  "root_cause_sections": [
+    "summary",
+    "root cause"
+  ],
+  "secondary_sentence_all": [
+    [
+      "gdrive",
+      "google drive"
+    ],
+    [
+      "07:1",
+      "exit 1",
+      "exit code 1",
+      "exit_code 1",
+      "exit_code=1",
+      "deadline"
+    ]
+  ],
+  "decisive_evidence": {
+    "source": "sim-victorialogs",
+    "term": "TimeoutStartSec"
+  }
+}
