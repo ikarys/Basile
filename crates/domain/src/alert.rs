@@ -259,6 +259,81 @@ pub fn question(alerts: &[Alert], max_chars: usize) -> String {
     lines.join("\n")
 }
 
+/// How one alert rule behaved over a window, as the store counts it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleStats {
+    pub alertname: String,
+    /// Alerts that started in the window.
+    pub firings: i64,
+    /// Distinct UTC days with at least one firing.
+    pub days: i64,
+    /// Firings resolved less than 5 minutes after they started.
+    pub flapping: i64,
+    /// Median minutes from start to resolution, over resolved firings; None when none resolved.
+    pub median_minutes: Option<f64>,
+    /// Firings still unresolved.
+    pub firing_now: i64,
+}
+
+fn plural_word(count: i64, singular: &'static str, plural: &'static str) -> &'static str {
+    if count == 1 { singular } else { plural }
+}
+
+/// The recurrence text the Analyst reads; empty when there is nothing to report.
+pub fn recurrence(stats: &[RuleStats], window_days: i64) -> String {
+    if stats.is_empty() {
+        return String::new();
+    }
+
+    let mut lines = Vec::with_capacity(stats.len());
+    lines.push(format!(
+        "Recurrence of these alert rules over the last {} {}, counted by the platform:",
+        window_days,
+        plural_word(window_days, "day", "days")
+    ));
+
+    for stat in stats {
+        let mut line = format!(
+            "- {}: {} {} on {} distinct {}, ",
+            stat.alertname,
+            stat.firings,
+            plural_word(stat.firings, "firing", "firings"),
+            stat.days,
+            plural_word(stat.days, "day", "days")
+        );
+
+        match stat.median_minutes {
+            Some(median) => {
+                if stat.flapping > 0 {
+                    line.push_str(&format!("{} resolved within 5 minutes, ", stat.flapping));
+                }
+
+                let minutes = median.round() as i64;
+                if minutes <= 0 {
+                    line.push_str("median duration under 1 minute");
+                } else if minutes == 1 {
+                    line.push_str("median duration 1 minute");
+                } else {
+                    line.push_str(&format!("median duration {} minutes", minutes));
+                }
+            }
+            None => line.push_str("none resolved yet"),
+        }
+
+        if stat.firing_now > 0 {
+            line.push_str(&format!(
+                ", {} {} now",
+                stat.firing_now,
+                plural_word(stat.firing_now, "firing", "firings")
+            ));
+        }
+
+        lines.push(line);
+    }
+
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +465,60 @@ Find the cause of these alerts and say whether they need action.";
         let actual = question(&alerts, max_chars);
         assert_eq!(actual, expected);
         assert!(actual.chars().count() <= max_chars);
+    }
+
+    fn recurrence_stats(
+        alertname: &str,
+        firings: i64,
+        days: i64,
+        flapping: i64,
+        median_minutes: Option<f64>,
+        firing_now: i64,
+    ) -> RuleStats {
+        RuleStats {
+            alertname: alertname.into(),
+            firings,
+            days,
+            flapping,
+            median_minutes,
+            firing_now,
+        }
+    }
+
+    #[test]
+    fn recurrence_full_line_with_plurals() {
+        let stats = [recurrence_stats(
+            "KubePodCrashLooping",
+            14,
+            9,
+            6,
+            Some(3.0),
+            1,
+        )];
+        assert_eq!(
+            recurrence(&stats, 30),
+            concat!(
+                "Recurrence of these alert rules over the last 30 days, counted by the platform:\n",
+                "- KubePodCrashLooping: 14 firings on 9 distinct days, 6 resolved within 5 minutes, ",
+                "median duration 3 minutes, 1 firing now"
+            )
+        );
+    }
+
+    #[test]
+    fn recurrence_singular_counts_with_none_median() {
+        let stats = [recurrence_stats("DiskFull", 1, 1, 0, None, 1)];
+        assert_eq!(
+            recurrence(&stats, 30),
+            concat!(
+                "Recurrence of these alert rules over the last 30 days, counted by the platform:\n",
+                "- DiskFull: 1 firing on 1 distinct day, none resolved yet, 1 firing now"
+            )
+        );
+    }
+
+    #[test]
+    fn recurrence_empty_input_is_empty() {
+        assert_eq!(recurrence(&[], 30), "");
     }
 }

@@ -4599,3 +4599,98 @@ async fn memory_search_returns_archived_cases_of_the_team_only() {
     assert!(text.contains("archived_note"), "{text}");
     assert!(!text.contains(&theirs.to_string()), "{text}");
 }
+
+/// The analyst's kit in the tool loop, under the `ask` kind that `open_with` creates.
+const RULE_LOOP: &[Declaration] = &[Declaration {
+    kind: "ask",
+    pipeline: None,
+    system_prompt: "Analyse.",
+    tool_kit: ToolKit::Alert,
+    writes: &[Write::Evidence, Write::Proposal],
+}];
+
+async fn run_rule_proposal(alertname: &str) -> (Fx, Uuid, Value) {
+    let alertname = alertname.to_string();
+    let fx = fx(
+        "KubePodCrashLooping fired 14 times in 30 days",
+        move |src| {
+            vec![
+                calls(vec![call(
+                    "c1",
+                    &format!("{src}__search"),
+                    json!({ "q": "x" }),
+                )]),
+                calls(vec![call_e(
+                    "m1",
+                    "propose_rule",
+                    &json!({
+                        "alertname": alertname,
+                        "change": "duration",
+                        "suggestion": "fire after 15m of restarts instead of 1m",
+                        "reason": "it resolves by itself within minutes",
+                        "evidence_id": "{E}"
+                    }),
+                )]),
+                say("done"),
+            ]
+        },
+    )
+    .await;
+    let mut toolset = snapshot(&fx).await;
+    toolset.extend(memory_tools(ToolKit::Alert));
+    toolset.sort_by(|a, b| a.name.cmp(&b.name));
+    let run_id = open_with(&fx, &toolset).await;
+    let precinct = Precinct {
+        components: RULE_LOOP,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("run");
+    let all = steps(&fx, run_id).await;
+    let answer = all
+        .iter()
+        .find(|(_, kind, _)| kind == "memory")
+        .and_then(|(_, _, payload)| payload["text"].as_str())
+        .map(|text| serde_json::from_str(text).expect("memory answer is JSON"))
+        .expect("memory step");
+    (fx, run_id, answer)
+}
+
+#[tokio::test]
+async fn analyst_proposes_a_rule_change_pending_a_human() {
+    let (fx, run_id, answer) = run_rule_proposal("KubePodCrashLooping").await;
+    assert!(answer.get("recorded").is_some(), "{answer}");
+
+    let case_id = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals = basile_store::proposals::list(
+        &mut conn,
+        &[fx.team],
+        false,
+        Some("pending"),
+        Some(case_id),
+        10,
+    )
+    .await
+    .expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].kind, "rule_suggestion");
+    assert_eq!(proposals[0].team_id, Some(fx.team));
+    assert_eq!(proposals[0].payload["change"], "duration");
+}
+
+#[tokio::test]
+async fn rule_proposal_must_name_a_rule_its_evidence_shows() {
+    let (fx, run_id, answer) = run_rule_proposal("DiskAlmostFull").await;
+    assert_eq!(
+        answer["refused"], "the evidence does not mention it",
+        "{answer}"
+    );
+
+    let case_id = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals =
+        basile_store::proposals::list(&mut conn, &[fx.team], false, None, Some(case_id), 10)
+            .await
+            .expect("proposals");
+    assert!(proposals.is_empty(), "{proposals:?}");
+}

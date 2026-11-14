@@ -184,6 +184,25 @@ async fn insert_run(
     Ok(run)
 }
 
+/// Append `text` to the question of a run. Meant for the transaction that inserted the run, before its job is queued,
+/// so the worker never sees a half-built question.
+pub async fn append_question(conn: &mut PgConnection, run_id: Uuid, text: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE run_step
+        SET payload = jsonb_set(payload, '{text}', to_jsonb((payload ->> 'text') || $2))
+        WHERE run_id = $1
+          AND seq = 0
+          AND kind = 'question'",
+    )
+    .bind(run_id)
+    .bind(text)
+    .execute(conn)
+    .await
+    .map_err(db)?;
+
+    Ok(())
+}
+
 /// Result of [`add_run`].
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // a short-lived return value; boxing would only burden callers

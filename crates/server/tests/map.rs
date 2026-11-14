@@ -1105,7 +1105,7 @@ async fn label_proposal_must_appear_in_its_evidence() {
 
     let answer = memory_answer(&steps(&fx, run_id).await);
     assert_eq!(
-        answer["refused"], "the target does not appear in the evidence",
+        answer["refused"], "the evidence does not mention it",
         "{answer}"
     );
 

@@ -88,13 +88,28 @@ export default function Proposals({ csrf, onOpen }: { csrf: string; onOpen: (pat
               {proposals.map((proposal) => (
                 <tr key={proposal.id} className="border-t border-rule hover:bg-deck-2">
                   <td className="px-4 py-2">
-                    <div>
-                      <code className="rounded bg-deck-2 px-1 py-0.5 text-[12px] text-fog">
-                        {proposal.payload.key}={proposal.payload.value}
-                      </code>{" "}
-                      {t.proposals.on} {proposal.payload.target}
-                    </div>
-                    <div className="text-drift">{proposal.payload.source}</div>
+                    {proposal.kind === "label_suggestion" ? (
+                      <>
+                        <div>
+                          <code className="rounded bg-deck-2 px-1 py-0.5 text-[12px] text-fog">
+                            {proposal.payload.key}={proposal.payload.value}
+                          </code>{" "}
+                          {t.proposals.on} {proposal.payload.target}
+                        </div>
+                        <div className="text-drift">{proposal.payload.source}</div>
+                      </>
+                    ) : (
+                      <>
+                        <div>{proposal.payload.suggestion}</div>
+                        <div className="text-drift">
+                          {t.proposals.rule}{" "}
+                          <code className="rounded bg-deck-2 px-1 py-0.5 text-[12px] text-fog">
+                            {proposal.payload.alertname}
+                          </code>{" "}
+                          · {t.proposals.changes[proposal.payload.change]}
+                        </div>
+                      </>
+                    )}
                   </td>
                   <td className="px-4 py-2 text-drift">{proposal.payload.reason}</td>
                   <td className="px-4 py-2 text-drift">

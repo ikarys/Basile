@@ -3,7 +3,7 @@
 use crate::cases::scrub;
 use crate::db;
 use crate::sessions::{hash_token, random_hex};
-use basile_domain::alert::Alert;
+use basile_domain::alert::{Alert, RuleStats};
 use chrono::{DateTime, Utc};
 use rango::Result;
 use serde::Serialize;
@@ -160,6 +160,56 @@ pub async fn link_case(conn: &mut PgConnection, ids: &[i64], case_id: Uuid) -> R
         .map_err(db)?;
 
     Ok(())
+}
+
+/// How each named rule behaved since `since`, for the team. Only rules with at least one alert since `since` appear.
+pub async fn rule_stats(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    alertnames: &[String],
+    since: DateTime<Utc>,
+) -> Result<Vec<RuleStats>> {
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64, Option<f64>, i64)>(
+        "SELECT
+            alertname,
+            count(*) AS firings,
+            count(DISTINCT (starts_at AT TIME ZONE 'UTC')::date) AS days,
+            count(*) FILTER (
+                WHERE status = 'resolved'
+                  AND ends_at IS NOT NULL
+                  AND ends_at - starts_at < interval '5 minutes'
+            ) AS flapping,
+            percentile_cont(0.5) WITHIN GROUP (
+                ORDER BY (extract(epoch FROM ends_at - starts_at) / 60)::float8
+            ) FILTER (WHERE status = 'resolved' AND ends_at IS NOT NULL) AS median_minutes,
+            count(*) FILTER (WHERE status = 'firing') AS firing_now
+        FROM alert
+        WHERE team_id = $1
+          AND alertname = ANY($2)
+          AND starts_at >= $3
+        GROUP BY alertname
+        ORDER BY alertname",
+    )
+    .bind(team_id)
+    .bind(alertnames)
+    .bind(since)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(alertname, firings, days, flapping, median_minutes, firing_now)| RuleStats {
+                alertname,
+                firings,
+                days,
+                flapping,
+                median_minutes,
+                firing_now,
+            },
+        )
+        .collect())
 }
 
 fn scrubbed_json(map: &BTreeMap<String, String>) -> String {

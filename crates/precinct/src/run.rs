@@ -17,7 +17,7 @@ use basile_domain::memory::{
     check_not_bare, check_note, check_proof, has_data, selector_used,
 };
 use basile_domain::plan::Plan;
-use basile_domain::proposal::{LabelSuggestion, ProposalKind};
+use basile_domain::proposal::{LabelSuggestion, ProposalKind, RuleSuggestion};
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
 use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, render_cooccur, similar};
@@ -1036,6 +1036,7 @@ impl Ctx<'_> {
             "memory_relate" => self.memory_relate(&mut conn, args).await,
             "memory_propose" => self.propose(&mut conn, args, &sources).await,
             "propose_label" => self.propose_label(&mut conn, args, &sources).await,
+            "propose_rule" => self.propose_rule(&mut conn, args).await,
             _ => Ok(json!({ "refused": "Unknown memory tool." })),
         }
     }
@@ -1375,7 +1376,7 @@ impl Ctx<'_> {
         }
 
         let evidence_id = match self
-            .label_evidence(conn, args, &suggestion.source, &suggestion.target)
+            .cited_evidence(conn, args, Some(&suggestion.source), &suggestion.target)
             .await?
         {
             Ok(id) => id,
@@ -1409,13 +1410,66 @@ impl Ctx<'_> {
         }))
     }
 
-    /// Validate that the cited evidence is admitted, in this case, and contains the target.
-    async fn label_evidence(
+    /// Record a pending alert-rule suggestion grounded in one admitted evidence row that names the rule.
+    async fn propose_rule(&self, conn: &mut PgConnection, args: &Value) -> anyhow::Result<Value> {
+        let alertname = cases::scrub(str_arg(args, "alertname").trim());
+        let change = cases::scrub(str_arg(args, "change").trim());
+        let suggestion = redact(&cases::scrub(str_arg(args, "suggestion").trim()));
+        let reason = redact(&cases::scrub(str_arg(args, "reason").trim()));
+        let suggestion = RuleSuggestion {
+            alertname,
+            change,
+            suggestion,
+            reason,
+        };
+
+        if let Err(refusal) = suggestion.check() {
+            return Ok(json!({ "refused": refusal.message() }));
+        }
+
+        let evidence_id = match self
+            .cited_evidence(conn, args, None, &suggestion.alertname)
+            .await?
+        {
+            Ok(id) => id,
+            Err(refusal) => return Ok(json!({ "refused": refusal })),
+        };
+
+        let fingerprint = suggestion.fingerprint();
+        let payload = serde_json::to_value(&suggestion)?;
+        let id = proposals::propose(
+            conn,
+            NewProposal {
+                kind: ProposalKind::RuleSuggestion,
+                team_id: self.team_id,
+                case_id: Some(self.case_id),
+                run_id: Some(self.run_id),
+                fingerprint: &fingerprint,
+                payload,
+                justification: &[evidence_id],
+            },
+        )
+        .await?;
+
+        let Some(id) = id else {
+            return Ok(json!({
+                "refused": "this suggestion was already made, approved or rejected"
+            }));
+        };
+
+        Ok(json!({
+            "recorded": format!("proposal {id} recorded; a human decides it")
+        }))
+    }
+
+    /// Validate that the cited evidence is admitted, in this case, from `source` when given,
+    /// and contains `needle`.
+    async fn cited_evidence(
         &self,
         conn: &mut PgConnection,
         args: &Value,
-        source: &str,
-        target: &str,
+        source: Option<&str>,
+        needle: &str,
     ) -> anyhow::Result<Result<i64, String>> {
         let Some(evidence_id) = args["evidence_id"].as_i64() else {
             return Ok(Err("evidence not found in this case".into()));
@@ -1433,7 +1487,7 @@ impl Ctx<'_> {
             return Ok(Err(format!("E-{evidence_id} was rejected by a human")));
         }
 
-        if evidence.source.to_string() != source {
+        if source.is_some_and(|source| evidence.source.to_string() != source) {
             return Ok(Err("the evidence comes from another source".into()));
         }
 
@@ -1441,9 +1495,9 @@ impl Ctx<'_> {
             .raw
             .0
             .to_ascii_lowercase()
-            .contains(&target.to_ascii_lowercase())
+            .contains(&needle.to_ascii_lowercase())
         {
-            return Ok(Err("the target does not appear in the evidence".into()));
+            return Ok(Err("the evidence does not mention it".into()));
         }
 
         Ok(Ok(evidence_id))
@@ -1732,7 +1786,7 @@ fn write_of(spec: &ToolSpec) -> Option<Write> {
     match spec.tool.as_str() {
         "memory_search" | "evidence_search" => None,
         tool if leads::is_lead_tool(tool) => Some(Write::Lead),
-        "propose_label" => Some(Write::Proposal),
+        "propose_label" | "propose_rule" => Some(Write::Proposal),
         _ => Some(Write::Learned),
     }
 }

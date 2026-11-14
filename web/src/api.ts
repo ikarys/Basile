@@ -707,14 +707,24 @@ export interface LabelSuggestion {
   reason: string;
 }
 
-export interface Proposal {
+export type RuleChange = "threshold" | "duration" | "grouping" | "labels" | "remove" | "other";
+
+export interface RuleSuggestion {
+  alertname: string;
+  change: RuleChange;
+  suggestion: string;
+  reason: string;
+}
+
+export type Proposal = ProposalBase &
+  ({ kind: "label_suggestion"; payload: LabelSuggestion } | { kind: "rule_suggestion"; payload: RuleSuggestion });
+
+interface ProposalBase {
   id: string;
-  kind: "label_suggestion";
   team_id: string | null;
   team_name: string | null;
   case_id: string | null;
   run_id: string | null;
-  payload: LabelSuggestion;
   justification: number[];
   status: ProposalStatus;
   decided_by: string | null;

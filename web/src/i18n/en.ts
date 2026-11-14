@@ -515,7 +515,7 @@ export const en = {
   proposals: {
     title: "Proposals",
     description: "Changes suggested by agents. A team admin decides for their team; platform proposals need a platform admin.",
-    applyNote: "Approval only records the decision; apply the change in the source yourself.",
+    applyNote: "Approval only records the decision; apply the change yourself, in the source or the alerting rules.",
     loadError: "Could not load proposals:",
     decideError: "Could not record the decision:",
     empty: "No proposals.",
@@ -534,6 +534,15 @@ export const en = {
     decidedBy: "Decided by",
     approve: "Approve",
     reject: "Reject",
+    rule: "Alert rule",
+    changes: {
+      threshold: "threshold",
+      duration: "duration",
+      grouping: "grouping",
+      labels: "labels",
+      remove: "removal",
+      other: "other change",
+    },
     rejectConfirm: "A rejection is permanent. Reject this proposal?",
     pendingBadge: (count: number) =>
       plural("en", count, { one: "{n} pending proposal", other: "{n} pending proposals" }),

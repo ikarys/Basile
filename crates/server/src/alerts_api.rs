@@ -6,9 +6,9 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use basile_domain::alert::{Notification, question};
+use basile_domain::alert::{Notification, question, recurrence};
 use basile_domain::policy::{Action, Scope};
-use basile_forensics::redact;
+use basile_forensics::{cap, digest, redact};
 use basile_precinct::toolset::{
     available_connectors, map_for, snapshot_toolset, with_memory_tools,
 };
@@ -19,8 +19,11 @@ use basile_store::cases;
 use basile_store::jobs;
 use basile_store::settings;
 use basile_store::teams;
-use basile_store::{acquire, begin, commit};
+use basile_store::{PgConnection, acquire, begin, commit};
+use chrono::{Duration, Utc};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
 use uuid::Uuid;
 
 use crate::AppState;
@@ -28,6 +31,9 @@ use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
 
 const QUESTION_MAX_CHARS: usize = 4_000;
+const RECURRENCE_DAYS: i64 = 30;
+// A batch can name up to 200 rules with long names; the question must stay readable.
+const RECURRENCE_MAX_CHARS: usize = 2_000;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -221,6 +227,7 @@ async fn ingest(
         match opened {
             cases::AlertCase::Opened(case, run) => {
                 alerts::link_case(&mut tx, &new_ids, case.id.0).await?;
+                add_recurrence(&mut tx, webhook.team_id, case.id.0, run.id.0, &new_alerts).await?;
                 jobs::enqueue(&mut tx, KIND, json!({ "run_id": run.id.0 }), "alertmanager").await?;
                 audit::record(
                     &mut tx,
@@ -237,6 +244,7 @@ async fn ingest(
             }
             cases::AlertCase::FollowUp(case_id, run) => {
                 alerts::link_case(&mut tx, &new_ids, case_id).await?;
+                add_recurrence(&mut tx, webhook.team_id, case_id, run.id.0, &new_alerts).await?;
                 jobs::enqueue(&mut tx, KIND, json!({ "run_id": run.id.0 }), "alertmanager").await?;
             }
             cases::AlertCase::Busy(case_id) => {
@@ -247,4 +255,51 @@ async fn ingest(
 
     commit(tx).await?;
     Ok(StatusCode::OK)
+}
+
+/// Store how the batch's rules behaved over the last days as evidence of the run and point the
+/// question at it: in pipeline mode the model only sees what the question and the run bring.
+async fn add_recurrence(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    case_id: Uuid,
+    run_id: Uuid,
+    firing: &[basile_domain::alert::Alert],
+) -> ApiResult<()> {
+    let mut names: Vec<String> = firing
+        .iter()
+        .map(|alert| alert.alertname().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+
+    let since = Utc::now() - Duration::days(RECURRENCE_DAYS);
+    let stats = alerts::rule_stats(conn, team_id, &names, since).await?;
+    let (raw, truncated) = cap(&recurrence(&stats, RECURRENCE_DAYS), RECURRENCE_MAX_CHARS);
+    if raw.is_empty() {
+        return Ok(());
+    }
+
+    let compact = digest(&raw, truncated, RECURRENCE_MAX_CHARS);
+    let evidence_id = cases::add_evidence(
+        conn,
+        cases::NewEvidence {
+            case_id,
+            run_id,
+            source: "basile".into(),
+            tool: "alert_history".into(),
+            arguments: json!({ "alertnames": names, "days": RECURRENCE_DAYS }),
+            raw_sha256: format!("{:x}", Sha256::digest(raw.as_bytes())),
+            raw_chars: raw.chars().count() as i64,
+            truncated,
+            compact,
+            raw: raw.clone(),
+            admission: "admitted".into(),
+            via_unverified: false,
+        },
+    )
+    .await?;
+
+    cases::append_question(conn, run_id, &format!("\n\n[E-{evidence_id}] {raw}")).await?;
+    Ok(())
 }
