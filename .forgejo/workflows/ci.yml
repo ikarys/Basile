@@ -1,5 +1,4 @@
 # Runs on the Forgejo runner of the NAS; GitHub ignores .forgejo/, so the mirror spends no credits.
-# The job runs in a container, so the Postgres service is reached by its name, not 127.0.0.1.
 name: CI
 
 on:
@@ -30,8 +29,6 @@ jobs:
           POSTGRES_DB: basile_test
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      TEST_DATABASE_URL: postgres://dev:dev@postgres:5432/basile_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - name: Install jq
@@ -51,6 +48,20 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo deny check licenses bans sources
       - run: set -o pipefail; just lint 2>&1 | tee -a /tmp/check.log
+      # Whether the service answers by name or on localhost depends on the runner's network mode.
+      - name: Find Postgres
+        run: |
+          for h in postgres 127.0.0.1; do
+            for i in $(seq 30); do
+              if (exec 3<>/dev/tcp/$h/5432) 2>/dev/null; then
+                echo "Postgres on $h" | tee -a /tmp/check.log
+                echo "TEST_DATABASE_URL=postgres://dev:dev@$h:5432/basile_test?sslmode=disable" >> "$GITHUB_ENV"
+                exit 0
+              fi
+              sleep 1
+            done
+          done
+          echo "Postgres unreachable on postgres and 127.0.0.1" | tee -a /tmp/check.log; exit 1
       - run: set -o pipefail; just test 2>&1 | tee -a /tmp/check.log
       # Job logs are only readable in the web UI; the failing tail goes to the pull request instead.
       - if: failure() && github.event_name == 'pull_request'
