@@ -437,6 +437,10 @@ def run_scenario(name: str, args) -> None:
         policy["team_id"] = str(team_id)
         http_ok("PUT", f"{args.basile}/api/mcp/{source}/policy", data=policy, headers=hdrs(), jar=jar)
 
+    # Learned aliases and cached source answers would carry one run's findings into the next:
+    # every run is measured cold.
+    psql_query(args.db, "TRUNCATE entity_alias, entity_relation, entity, source_cache, source_note")
+
     question = scenario["question"]
     question = question.replace("{day}", day.strftime("%d/%m"))
     question = question.replace("{next_day}", (day + timedelta(days=1)).strftime("%d/%m"))
