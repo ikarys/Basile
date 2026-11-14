@@ -354,6 +354,8 @@ struct SeriesRow {
     comparable: bool,
     rel_key: f64,
     step_key: f64,
+    shift: Option<(crate::shift::Shift, String)>,
+    outliers: Option<(usize, f64, String)>,
 }
 
 struct SeriesStats {
@@ -390,10 +392,8 @@ fn series_lines(
         .iter()
         .map(|w| {
             let w_stats = stats(&w.points);
-            let b_stats = baseline_index
-                .get(&w.labels)
-                .and_then(|&i| baseline.get(i))
-                .map(|b| stats(&b.points));
+            let b_data = baseline_index.get(&w.labels).and_then(|&i| baseline.get(i));
+            let b_stats = b_data.map(|b| stats(&b.points));
             let comparable =
                 w_stats.n >= MIN_POINTS && b_stats.as_ref().is_some_and(|b| b.n >= MIN_POINTS);
             let rel_key = match &b_stats {
@@ -402,15 +402,30 @@ fn series_lines(
             };
             // A job pushed once per run has one point per period: its flip (exit code 0 -> 143)
             // is a change of the last value against the baseline, not a step inside the window.
-            let shift = b_stats
+            let last_shift = b_stats
                 .as_ref()
                 .map_or(0.0, |b| finite(w_stats.last - b.last).abs());
-            let step_key = w_stats.step.max(shift)
+            let step_key = w_stats.step.max(last_shift)
                 / w_stats
                     .mean
                     .abs()
                     .max(b_stats.as_ref().map_or(0.0, |b| b.mean.abs()))
                     .max(1e-12);
+            let xs: Vec<f64> = w.points.iter().map(|p| p.1).collect();
+            // baseline values are the robust reference; without one the window is its own reference.
+            let reference: Vec<f64> = b_data
+                .map(|b| b.points.iter().map(|p| p.1).collect())
+                .unwrap_or_else(|| xs.clone());
+            // SeriesStats only carries numbers, so the timestamp is kept here.
+            let shift = crate::shift::mean_shift(&xs).map(|s| {
+                let at = w.points.get(s.at).map(|p| p.0.clone()).unwrap_or_default();
+                (s, at)
+            });
+            let outlier_indices = crate::shift::outliers(&xs, &reference);
+            let outliers = outlier_indices
+                .iter()
+                .max_by(|&&a, &&b| xs[a].total_cmp(&xs[b]))
+                .map(|&i| (outlier_indices.len(), xs[i], w.points[i].0.clone()));
             SeriesRow {
                 labels: w.labels.clone(),
                 window: w_stats,
@@ -418,6 +433,8 @@ fn series_lines(
                 comparable,
                 rel_key,
                 step_key,
+                shift,
+                outliers,
             }
         })
         .collect();
@@ -523,8 +540,26 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
         _ => "; too few points to compare".to_string(),
     };
 
+    let mut extra_part = String::new();
+    if let Some((s, ts)) = &r.shift {
+        extra_part.push_str(&format!(
+            "; level shift {}->{} at {} (t={:.1})",
+            num(s.before),
+            num(s.after),
+            iso(ts),
+            s.t
+        ));
+    }
+    if let Some((count, value, ts)) = &r.outliers {
+        extra_part.push_str(&format!(
+            "; {count} outlier(s) (robust z>3.5), max {} at {}",
+            num(*value),
+            iso(ts)
+        ));
+    }
+
     format!(
-        "{{{}}} {window_part}{baseline_part}{compare_part}; largest step {}->{} at {} {cite}",
+        "{{{}}} {window_part}{baseline_part}{compare_part}{extra_part}; largest step {}->{} at {} {cite}",
         r.labels,
         num(w.step_from),
         num(w.step_to),
@@ -558,6 +593,24 @@ fn finite(f: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_shift_is_reported() {
+        let values: Vec<&str> = std::iter::repeat_n("10", 20)
+            .chain(std::iter::repeat_n("50", 20))
+            .collect();
+        let window = series_raw(&[("job", values.as_slice())]);
+        let f = Fetched {
+            source: "vm",
+            subject: "host",
+            signal: "errors",
+            evidence: 1,
+            raw: &window,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("level shift 10->50"), "{out}");
+    }
     use serde_json::json;
 
     fn limits() -> Limits<'static> {
