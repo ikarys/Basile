@@ -3868,7 +3868,6 @@ fn plan_json(src: &str, entities: &[&str], signals: &[&str]) -> String {
         "window": {"start": start, "end": end},
         "signals": signal_values,
         "sources": [src],
-        "keywords": [],
         "unknown": []
     })
     .to_string()
