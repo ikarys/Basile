@@ -2,6 +2,7 @@
 
 mod admin;
 pub mod ai;
+mod alerts_api;
 mod audit_api;
 pub mod auth;
 pub mod config;
@@ -57,6 +58,7 @@ pub struct AppState {
 pub const COMPONENTS: &[Declaration] = &[
     basile_investigator::DECLARATION,
     basile_discovery::DECLARATION,
+    basile_analyst::DECLARATION,
 ];
 
 impl AppState {
@@ -94,6 +96,7 @@ pub fn app(state: AppState) -> Router {
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
         .merge(proposals_api::routes())
+        .merge(alerts_api::routes())
         .merge(detective::api::routes());
 
     if let Some(dir) = web_dir {

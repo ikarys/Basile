@@ -25,6 +25,24 @@ Status: rewrite in progress (Rust). The previous Python prototype is in the git 
 
 Tools developed in other repositories can be listed in the portal as external tools.
 
+## Connect Alertmanager
+
+A team admin creates the team's webhook token on the **Alerts** page; the token is shown once. Add a receiver to Alertmanager:
+
+```yaml
+receivers:
+  - name: basile
+    webhook_configs:
+      - url: https://basile.example.com/api/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: <token>
+```
+
+Each Alertmanager group opens one case, investigated by the alert analyst when an LLM is configured. A new alert in a group whose case is still open adds a turn to that case, or is only recorded while a turn is running. Every alert, firing or resolved, is kept in the team's alert history.
+
 ## Platform principles
 
 - Runs as a container on Kubernetes, SSO login required, every action audited.

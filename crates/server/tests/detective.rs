@@ -1311,7 +1311,8 @@ async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
         .expect("enqueue");
     drop(conn);
 
-    for _ in 0..10 {
+    // The test database is shared: jobs left queued by other test files are claimed first.
+    for _ in 0..1000 {
         if !worker::run_one(&tool_loop(&fx), "test-worker")
             .await
             .expect("run one")

@@ -24,6 +24,7 @@ macro_rules! string_enum {
     };
 }
 
+pub mod alert;
 pub mod citations;
 pub mod confidence;
 pub mod investigation;
