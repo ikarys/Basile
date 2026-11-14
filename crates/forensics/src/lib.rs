@@ -12,7 +12,7 @@ pub use similar::{SIMILAR_CANDIDATE, SIMILAR_MIN, similar};
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub use digest::digest;
+pub use digest::{PATTERN_COUNT, PATTERN_LAST, digest};
 pub use reduce::{BRIEF_MAX_CHARS, Fetched, Limits, brief};
 
 /// (pattern, replacement). Order matters: structured credentials go first so the

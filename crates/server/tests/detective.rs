@@ -3945,7 +3945,7 @@ async fn pipeline_answers_from_a_brief() {
     }
 
     let fetches = of_kind(&step_list, "fetch");
-    assert_eq!(fetches.len(), 6);
+    assert_eq!(fetches.len(), 8);
     for fetch in &fetches {
         assert_eq!(fetch["cached"].as_bool(), Some(false));
     }
@@ -3961,11 +3961,13 @@ async fn pipeline_answers_from_a_brief() {
             "hits",
             "hits",
             "query",
+            "query",
+            "query",
             "query"
         ]
     );
 
-    assert_eq!(run.used.0["requests"].as_u64(), Some(6));
+    assert_eq!(run.used.0["requests"].as_u64(), Some(8));
     assert_eq!(run.used.0["rounds"].as_u64(), Some(1));
     assert_eq!(
         fx.mcp_calls.load(Ordering::SeqCst) as u64,
@@ -4083,7 +4085,7 @@ async fn pipeline_refuses_mcp_call() {
     assert_eq!(rejected[0]["call_id"], "c1");
     assert_eq!(rejected[0]["reason"], "tool not available");
 
-    assert_eq!(run.used.0["requests"].as_u64(), Some(6));
+    assert_eq!(run.used.0["requests"].as_u64(), Some(8));
     assert_eq!(
         fx.mcp_calls.load(Ordering::SeqCst) as u64,
         run.used.0["requests"].as_u64().unwrap()

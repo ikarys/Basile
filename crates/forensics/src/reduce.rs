@@ -339,6 +339,8 @@ fn text_entries(raw: &str) -> Vec<Entry> {
             ts: None,
             line: l.to_string(),
             labels: 0,
+            count: 1,
+            last: None,
         })
         .collect()
 }
@@ -407,8 +409,8 @@ fn log_lines(
             .iter_mut()
             .find(|r| similar(&r.template.tokens, &tokens))
         {
-            Some(r) => r.baseline += 1,
-            None => unmatched += 1,
+            Some(r) => r.baseline += e.count,
+            None => unmatched += e.count,
         }
     }
     let ratio = |r: &TemplateRow| (r.template.count as f64 + 1.0) / (r.baseline as f64 + 1.0);
@@ -418,14 +420,15 @@ fn log_lines(
             .then_with(|| b.template.count.cmp(&a.template.count))
     });
 
+    let lines = |entries: &[Entry]| entries.iter().map(|e| e.count).sum::<usize>();
     let header = match baseline {
         Some(b) => format!(
             "{} lines in window, {} in baseline, {} templates {cite}",
-            entries.len(),
-            b.len(),
+            lines(entries),
+            lines(b),
             rows.len()
         ),
-        None => format!("{} lines, {} templates {cite}", entries.len(), rows.len()),
+        None => format!("{} lines, {} templates {cite}", lines(entries), rows.len()),
     };
     let mut items: Vec<(String, usize)> = vec![(header, 0)];
     let mut events = Vec::new();
@@ -1157,6 +1160,30 @@ mod tests {
         let f = Fetched { raw: cut, ..f };
         let out = brief("plan", &[f], &limits());
         assert!(out.contains("__name__=a"), "{out}");
+    }
+
+    #[test]
+    fn pattern_rows_keep_their_count_and_span() {
+        let raw = concat!(
+            r#"{"basile_count":"69","_msg":"library scan progress processed=<N>","_time":"2026-11-13T02:05:00Z","basile_last":"2026-11-13T06:09:56Z"}"#,
+            "\n",
+            r#"{"basile_count":"1e99","_msg":"PANIC: No space left on device","_time":"2026-11-13T06:12:07Z","basile_last":"2026-11-13T06:12:07Z"}"#,
+        );
+        let f = Fetched {
+            source: "vl",
+            subject: "immich",
+            signal: "activity",
+            evidence: 1,
+            raw,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(
+            out.contains("69 in window, 2026-11-13T02:05:00Z..2026-11-13T06:09:56Z: library scan"),
+            "{out}"
+        );
+        // A hostile count is capped, not trusted to overflow the line total.
+        assert!(out.contains("1000000069 lines, 2 templates"), "{out}");
     }
 
     #[test]

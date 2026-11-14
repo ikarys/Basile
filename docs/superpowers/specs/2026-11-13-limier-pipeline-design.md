@@ -124,7 +124,7 @@ from the map (an alias of the same source), `N` the regex-escaped entity name, `
 | `jobs` | `kube_job_status_failed{job_name=~"N.*"}`, `kube_job_status_succeeded{job_name=~"N.*"}`, `kube_cronjob_status_last_schedule_time{cronjob=~"N.*"}` | `S (started OR finished OR completed OR failed)` |
 | `saturation` | `container_memory_working_set_bytes{pod=~"N.*"}`, `rate(container_cpu_usage_seconds_total{pod=~"N.*"}[5m])` | none |
 | `availability` | `up{job=~"N.*"}`, `kube_pod_status_phase{pod=~"N.*", phase!="Running"}` | none |
-| `activity` (always added) | the map alias, else `{__name__=~".*N.*"}`, raw | `S` alone, as `hits` only |
+| `activity` (always added) | the map alias, else `{__name__=~".*N.*"}`, raw | `S` as `hits` to prove the selector; then every message pattern of `S`, counted with its first and last time (amended 2026-11-14) |
 
 Keywords do not filter any request: ANDed after a signal they dropped the decisive line that
 shared no word with the planner's guess (amended 2026-11-14). With the kube-state-metrics and cAdvisor names fixed in the templates,

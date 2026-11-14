@@ -4,7 +4,7 @@
 //! except `Activity`, which matches any metric whose name contains the entity.
 
 use basile_domain::plan::{Signal, Window, regex_literal};
-use basile_forensics::{SIMILAR_MIN, similar};
+use basile_forensics::{PATTERN_COUNT, PATTERN_LAST, SIMILAR_MIN, similar};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
@@ -121,6 +121,26 @@ pub fn metrics_requests(
             signal,
         })
         .collect()
+}
+
+/// Message patterns kept by `patterns_request`, rarest first.
+pub const MAX_PATTERNS: usize = 200;
+
+/// Every message pattern of a selector over the window, counted server-side, with its first and
+/// last occurrence. Signal words miss the context of an incident (a night batch that filled a
+/// disk logs at info level); this reaches it without reading every line.
+pub fn patterns_request(selector: &str, window: &Window) -> Request {
+    Request {
+        tool: "query".to_string(),
+        arguments: json!({
+            "query": format!(
+                "{selector} | collapse_nums | stats by (_msg) count() {PATTERN_COUNT}, min(_time) _time, max(_time) {PATTERN_LAST} | sort by ({PATTERN_COUNT}) | limit {MAX_PATTERNS}"
+            ),
+            "start": ts(window.start),
+            "end": ts(window.end),
+        }),
+        signal: Signal::Activity,
+    }
 }
 
 /// Logs requests for one selector (a LogsQL filter already proven or built by `candidates`) and signal.
@@ -506,6 +526,19 @@ mod tests {
         );
 
         assert!(logs_requests(selector, Signal::Saturation, &w).is_empty());
+    }
+
+    #[test]
+    fn patterns_request_is_exact() {
+        let request = patterns_request(r#"{app="kopia"}"#, &window());
+        assert_eq!(
+            request.arguments,
+            json!({
+                "query": r#"{app="kopia"} | collapse_nums | stats by (_msg) count() basile_count, min(_time) _time, max(_time) basile_last | sort by (basile_count) | limit 200"#,
+                "start": "2026-11-11T20:00:00Z",
+                "end": "2026-11-12T12:00:00Z"
+            })
+        );
     }
 
     #[test]

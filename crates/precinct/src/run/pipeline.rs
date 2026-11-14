@@ -554,10 +554,12 @@ impl Ctx<'_> {
                                 continue;
                             };
                             for signal in &plan.signals {
-                                if signal == &Signal::Activity {
-                                    continue;
-                                }
-                                for req in limier::logs_requests(&selector, *signal, &plan.window) {
+                                let requests = if signal == &Signal::Activity {
+                                    vec![limier::patterns_request(&selector, &plan.window)]
+                                } else {
+                                    limier::logs_requests(&selector, *signal, &plan.window)
+                                };
+                                for req in requests {
                                     self.window_request(
                                         &mut round,
                                         &source,
