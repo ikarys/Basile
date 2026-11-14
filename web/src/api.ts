@@ -383,6 +383,7 @@ export interface McpServerView {
   url: string;
   enabled: boolean;
   allowed_tools: string[] | null;
+  fan_out: { argument: string; values: string[] } | null;
   api_key_configured: boolean;
   source: "file" | "database";
 }
@@ -393,6 +394,7 @@ export interface McpServerForm {
   url: string;
   enabled: boolean;
   allowed_tools: string[] | null;
+  fan_out: { argument: string; values: string[] } | null;
   api_key?: string;
 }
 

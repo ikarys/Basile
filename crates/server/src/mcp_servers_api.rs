@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
-use basile_connectors::mcp::{self, McpServer};
+use basile_connectors::mcp::{self, FanOut, McpServer};
 use basile_domain::policy::{Action, Scope};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::mcp_servers::{self, KeyChange, NewServer, ServerUpdate};
@@ -37,6 +37,8 @@ struct ServerForm {
     #[serde(default)]
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
+    fan_out: Option<FanOut>,
+    #[serde(default)]
     api_key: Option<String>,
 }
 
@@ -49,6 +51,8 @@ struct ServerEdit {
     enabled: bool,
     #[serde(default)]
     allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    fan_out: Option<FanOut>,
     #[serde(default)]
     api_key: Option<String>,
 }
@@ -68,7 +72,13 @@ fn yes() -> bool {
     true
 }
 
-fn check(id: &str, name: &str, url: &str, allowed_tools: Option<&[String]>) -> ApiResult<()> {
+fn check(
+    id: &str,
+    name: &str,
+    url: &str,
+    allowed_tools: Option<&[String]>,
+    fan_out: Option<&FanOut>,
+) -> ApiResult<()> {
     let invalid = || ApiError::BadRequest("invalid_input");
     if !mcp::valid_id(id) {
         return Err(invalid());
@@ -87,6 +97,9 @@ fn check(id: &str, name: &str, url: &str, allowed_tools: Option<&[String]>) -> A
                 return Err(invalid());
             }
         }
+    }
+    if fan_out.is_some_and(|f| mcp::check_fan_out(f).is_err()) {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -142,18 +155,21 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "url": server.url,
             "enabled": true,
             "allowed_tools": server.allowed_tools(),
+            "fan_out": server.fan_out(),
             "api_key_configured": server.has_token(),
             "source": "file",
         }));
     }
     for row in rows {
         let allowed_tools = row.allowed_tools.as_ref().map(|j| j.0.clone());
+        let fan_out = row.fan_out.as_ref().map(|j| j.0.clone());
         out.push(json!({
             "id": row.id.to_string(),
             "name": row.name,
             "url": row.url,
             "enabled": row.enabled.0,
             "allowed_tools": allowed_tools,
+            "fan_out": fan_out,
             "api_key_configured": row.api_key.is_some(),
             "source": "database",
         }));
@@ -169,7 +185,13 @@ async fn create(
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
     let name = form.name.trim();
-    check(&form.id, name, &form.url, form.allowed_tools.as_deref())?;
+    check(
+        &form.id,
+        name,
+        &form.url,
+        form.allowed_tools.as_deref(),
+        form.fan_out.as_ref(),
+    )?;
     if state.mcp.is_file(&form.id) {
         return Err(ApiError::Conflict("already_exists"));
     }
@@ -181,6 +203,10 @@ async fn create(
         _ => None,
     };
     let has_key = key.is_some();
+    let fan_out = form
+        .fan_out
+        .as_ref()
+        .map(|fan_out| serde_json::to_value(fan_out).expect("FanOut always serializes"));
     let mut tx = basile_store::begin(&state.pool).await?;
     let inserted = mcp_servers::insert(
         &mut tx,
@@ -190,6 +216,7 @@ async fn create(
             url: &form.url,
             enabled: form.enabled,
             allowed_tools: form.allowed_tools.as_deref(),
+            fan_out: fan_out.as_ref(),
             api_key: key,
         },
         user.user_id,
@@ -211,6 +238,7 @@ async fn create(
                 "name": name,
                 "url": form.url,
                 "enabled": form.enabled,
+                "fan_out": fan_out,
                 "api_key": if has_key { "set" } else { "none" },
             }),
         },
@@ -224,6 +252,7 @@ async fn create(
         "url": form.url,
         "enabled": form.enabled,
         "allowed_tools": form.allowed_tools,
+        "fan_out": fan_out,
         "api_key_configured": has_key,
         "source": "database",
     });
@@ -242,7 +271,13 @@ async fn update(
         return Err(ApiError::Conflict("declared_in_file"));
     }
     let name = body.name.trim();
-    check(&id, name, &body.url, body.allowed_tools.as_deref())?;
+    check(
+        &id,
+        name,
+        &body.url,
+        body.allowed_tools.as_deref(),
+        body.fan_out.as_ref(),
+    )?;
     let key_change = match body.api_key {
         None => KeyChange::Keep,
         Some(ref key) if key.is_empty() => KeyChange::Remove,
@@ -256,6 +291,10 @@ async fn update(
         KeyChange::Remove => "removed",
         KeyChange::Set(_) => "replaced",
     };
+    let fan_out = body
+        .fan_out
+        .as_ref()
+        .map(|fan_out| serde_json::to_value(fan_out).expect("FanOut always serializes"));
     let mut tx = basile_store::begin(&state.pool).await?;
     let updated = mcp_servers::update(
         &mut tx,
@@ -265,6 +304,7 @@ async fn update(
             url: &body.url,
             enabled: body.enabled,
             allowed_tools: body.allowed_tools.as_deref(),
+            fan_out: fan_out.as_ref(),
             api_key: key_change,
         },
     )
@@ -285,6 +325,7 @@ async fn update(
                 "name": name,
                 "url": body.url,
                 "enabled": body.enabled,
+                "fan_out": fan_out,
                 "api_key": key_status,
             }),
         },
@@ -343,7 +384,7 @@ async fn test(
             if let Some(ref key) = key {
                 check_key(key)?;
             }
-            McpServer::new("test".into(), "test".into(), url, key, None)
+            McpServer::new("test".into(), "test".into(), url, key, None, None)
         }
         // A stored key is bound to its stored URL, so a form URL never reuses it.
         (None, Some(id)) => state

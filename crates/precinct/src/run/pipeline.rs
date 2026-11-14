@@ -1,5 +1,6 @@
 //! Pipeline mode of a run: plan, Limier round, brief, and the `limier_fetch` follow-up.
 
+use basile_connectors::mcp::FanOut;
 use basile_domain::memory::has_data;
 use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal, ToolCall, ToolSchema};
 use basile_forensics::{Fetched, Limits, brief, cap};
@@ -51,6 +52,25 @@ fn adapted(toolset: &[ToolSpec]) -> Vec<(String, Backend)> {
             limier::backend(&names).map(|backend| (source, backend))
         })
         .collect()
+}
+
+/// The values a source's calls repeat over: one `None` without a fan-out.
+fn scopes(fan_out: Option<&FanOut>) -> Vec<Option<(String, String)>> {
+    match fan_out {
+        None => vec![None],
+        Some(fan_out) => fan_out
+            .values
+            .iter()
+            .map(|value| Some((fan_out.argument.clone(), value.clone())))
+            .collect(),
+    }
+}
+
+fn scoped(subject: &str, scope: &Option<(String, String)>) -> String {
+    match scope {
+        None => subject.to_string(),
+        Some((argument, value)) => format!("{subject} [{argument}={value}]"),
+    }
 }
 
 /// Read tools of sources that have no adapter, in toolset order.
@@ -153,6 +173,7 @@ struct Round {
     failed: Vec<String>,
     unknown: Vec<String>,
     used_selectors: Vec<String>,
+    scope: Option<(String, String)>,
 }
 
 struct Hit {
@@ -434,6 +455,7 @@ impl Ctx<'_> {
             failed: Vec::new(),
             unknown: plan.unknown.clone(),
             used_selectors: Vec::new(),
+            scope: None,
         };
         let mut conn = self.conn().await?;
         let aliases = map::usable(&mut conn, &self.run_sources()).await?;
@@ -445,73 +467,89 @@ impl Ctx<'_> {
                 if !plan.sources.iter().any(|s| s == &source) {
                     continue;
                 }
-                match backend {
-                    Backend::Metrics => {
-                        let alias = aliases
-                            .iter()
-                            .find(|a| a.entity == entity.name && a.source == source)
-                            .map(|a| a.selector.as_str());
-                        for signal in &plan.signals {
-                            let widening = if signal == &Signal::Activity && alias.is_none() {
-                                5
-                            } else {
-                                1
-                            };
-                            for req in
-                                limier::metrics_requests(&entity.name, alias, *signal, &plan.window)
-                            {
-                                self.window_request(
-                                    &mut round,
-                                    &source,
+                let fan_out = self
+                    .p
+                    .mcp
+                    .snapshot()
+                    .iter()
+                    .find(|s| s.id == source)
+                    .and_then(|s| s.fan_out().cloned());
+                for scope in scopes(fan_out.as_ref()) {
+                    round.scope = scope;
+                    match &backend {
+                        Backend::Metrics => {
+                            let alias = aliases
+                                .iter()
+                                .find(|a| a.entity == entity.name && a.source == source)
+                                .map(|a| a.selector.as_str());
+                            let subject = scoped(&entity.name, &round.scope);
+                            for signal in &plan.signals {
+                                let widening = if signal == &Signal::Activity && alias.is_none() {
+                                    5
+                                } else {
+                                    1
+                                };
+                                for req in limier::metrics_requests(
                                     &entity.name,
-                                    &req,
-                                    widening,
+                                    alias,
+                                    *signal,
                                     &plan.window,
-                                )
-                                .await?;
+                                ) {
+                                    self.window_request(
+                                        &mut round,
+                                        &source,
+                                        &subject,
+                                        &req,
+                                        widening,
+                                        &plan.window,
+                                    )
+                                    .await?;
+                                }
                             }
                         }
-                    }
-                    Backend::Logs => {
-                        let found = self
-                            .find_selector(
-                                &mut round,
-                                &source,
-                                entity,
-                                &aliases,
-                                &relations,
-                                &plan.window,
-                            )
-                            .await?;
-                        let Some((selector, level)) = found else {
-                            round
-                                .unknown
-                                .push(format!("{}: no logs stream found on {source}", entity.name));
-                            continue;
-                        };
-                        for signal in &plan.signals {
-                            if signal == &Signal::Activity {
-                                continue;
-                            }
-                            for req in limier::logs_requests(
-                                &selector,
-                                *signal,
-                                &plan.window,
-                                &plan.keywords,
-                            ) {
-                                self.window_request(
+                        Backend::Logs => {
+                            let subject = scoped(&entity.name, &round.scope);
+                            let found = self
+                                .find_selector(
                                     &mut round,
                                     &source,
-                                    &entity.name,
-                                    &req,
-                                    level,
+                                    entity,
+                                    &aliases,
+                                    &relations,
                                     &plan.window,
                                 )
                                 .await?;
+                            let Some((selector, level)) = found else {
+                                round
+                                    .unknown
+                                    .push(format!("{subject}: no logs stream found on {source}"));
+                                continue;
+                            };
+                            for signal in &plan.signals {
+                                if signal == &Signal::Activity {
+                                    continue;
+                                }
+                                for req in limier::logs_requests(
+                                    &selector,
+                                    *signal,
+                                    &plan.window,
+                                    &plan.keywords,
+                                ) {
+                                    self.window_request(
+                                        &mut round,
+                                        &source,
+                                        &subject,
+                                        &req,
+                                        level,
+                                        &plan.window,
+                                    )
+                                    .await?;
+                                }
                             }
                         }
                     }
                 }
+                round.scope = None;
             }
         }
 
@@ -643,7 +681,28 @@ impl Ctx<'_> {
     async fn generic_requests(&mut self, round: &mut Round, plan: &Plan) -> anyhow::Result<()> {
         for call in &plan.calls {
             if plan.sources.iter().any(|s| s == &call.source) {
-                self.call_request(round, call, &plan.window).await?;
+                let fan_out = self
+                    .p
+                    .mcp
+                    .snapshot()
+                    .iter()
+                    .find(|s| s.id == call.source)
+                    .and_then(|s| s.fan_out().cloned());
+                let has_argument = fan_out
+                    .as_ref()
+                    .map(|fan_out| call.arguments.get(fan_out.argument.as_str()).is_some())
+                    .unwrap_or(true);
+                if has_argument {
+                    self.call_request(round, call, &plan.window).await?;
+                } else {
+                    for scope in scopes(fan_out.as_ref()) {
+                        round.scope = scope;
+                        let mut scoped_call = call.clone();
+                        scoped_call.subject = scoped(&call.subject, &round.scope);
+                        self.call_request(round, &scoped_call, &plan.window).await?;
+                    }
+                }
+                round.scope = None;
             }
         }
         let adapted_sources = adapted(&self.toolset);
@@ -853,6 +912,28 @@ impl Ctx<'_> {
                 .failed
                 .push(format!("{source}/{}: tool not in this turn", req.tool));
             return Ok(None);
+        };
+        let scoped_req;
+        let req = if let Some((argument, value)) = &round.scope {
+            let properties = &spec.input_schema["properties"];
+            if properties.is_object()
+                && properties.get(argument.as_str()).is_some()
+                && req.arguments.is_object()
+                && req.arguments.get(argument.as_str()).is_none()
+            {
+                let mut arguments = req.arguments.clone();
+                arguments[argument.as_str()] = Value::String(value.clone());
+                scoped_req = limier::Request {
+                    tool: req.tool.clone(),
+                    arguments,
+                    signal: req.signal,
+                };
+                &scoped_req
+            } else {
+                req
+            }
+        } else {
+            req
         };
         // The cap is checked before the cache, so a request past the cap is skipped even if it
         // would have been a cache hit.
@@ -1078,6 +1159,35 @@ mod tests {
         assert_eq!(
             allowed_sources(&toolset),
             vec!["b".to_string(), "a".to_string()]
+        );
+    }
+
+    #[test]
+    fn scopes_without_fan_out_is_one_unscoped_pass() {
+        assert_eq!(scopes(None), vec![None]);
+    }
+
+    #[test]
+    fn scopes_repeats_per_value() {
+        let fan_out = FanOut {
+            argument: "tenant".to_string(),
+            values: vec!["0:0".to_string(), "0:1".to_string()],
+        };
+        assert_eq!(
+            scopes(Some(&fan_out)),
+            vec![
+                Some(("tenant".to_string(), "0:0".to_string())),
+                Some(("tenant".to_string(), "0:1".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn scoped_labels_the_subject() {
+        assert_eq!(scoped("kopia", &None), "kopia");
+        assert_eq!(
+            scoped("kopia", &Some(("tenant".to_string(), "0:1".to_string()))),
+            "kopia [tenant=0:1]"
         );
     }
 }

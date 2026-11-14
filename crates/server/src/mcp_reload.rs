@@ -42,6 +42,10 @@ fn to_server(row: &DbMcpServer, secrets: Option<&SecretBox>) -> Option<McpServer
         .allowed_tools
         .as_ref()
         .and_then(|value| serde_json::from_value(value.0.clone()).ok());
+    let fan_out = row
+        .fan_out
+        .as_ref()
+        .and_then(|value| serde_json::from_value(value.0.clone()).ok());
     let token = match (&row.api_key, secrets) {
         (None, _) => None,
         (Some(bytes), Some(secrets)) => match secrets.open(&id, &bytes.0) {
@@ -56,5 +60,5 @@ fn to_server(row: &DbMcpServer, secrets: Option<&SecretBox>) -> Option<McpServer
             return None;
         }
     };
-    Some(McpServer::new(id, name, url, token, allowed_tools))
+    Some(McpServer::new(id, name, url, token, allowed_tools, fan_out))
 }

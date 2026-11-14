@@ -18,12 +18,14 @@ async fn insert_get_list_round_trip() {
     let mut conn = pool.acquire().await.unwrap();
     let id = id();
     let tools = vec!["a".to_string(), "b".to_string()];
+    let fan_out = json!({"argument": "tenant", "values": ["0:0", "0:1"]});
     let server = mcp_servers::NewServer {
         id: &id,
         name: "Grafana",
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: Some(&tools),
+        fan_out: Some(&fan_out),
         api_key: Some(vec![1, 2, 3]),
     };
 
@@ -45,6 +47,7 @@ async fn insert_get_list_round_trip() {
         got.allowed_tools.as_ref().map(|j| j.0.clone()),
         Some(json!(["a", "b"]))
     );
+    assert_eq!(got.fan_out.as_ref().map(|j| j.0.clone()), Some(fan_out));
     assert_eq!(
         got.api_key.as_ref().map(|b| b.0.clone()),
         Some(vec![1, 2, 3])
@@ -65,6 +68,7 @@ async fn insert_refuses_a_taken_id() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: None,
     };
 
@@ -91,6 +95,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: Some(vec![1, 2, 3]),
     };
     assert!(
@@ -104,6 +109,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: mcp_servers::KeyChange::Keep,
     };
     assert!(mcp_servers::update(&mut conn, &id, &keep).await.unwrap());
@@ -119,6 +125,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: mcp_servers::KeyChange::Set(vec![9]),
     };
     assert!(mcp_servers::update(&mut conn, &id, &set).await.unwrap());
@@ -130,6 +137,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: mcp_servers::KeyChange::Remove,
     };
     assert!(mcp_servers::update(&mut conn, &id, &remove).await.unwrap());
@@ -141,6 +149,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: mcp_servers::KeyChange::Keep,
     };
     assert!(
@@ -161,6 +170,7 @@ async fn delete_removes_policies_and_tools() {
         url: "https://grafana.example",
         enabled: true,
         allowed_tools: None,
+        fan_out: None,
         api_key: None,
     };
     assert!(

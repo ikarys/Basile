@@ -531,6 +531,15 @@ export const en = {
     enabled: "Enabled",
     allowedTools: "Allowed tools",
     allowedToolsHint: "One tool per line. Leave empty to allow every tool.",
+    fanOutArgument: "Fan-out argument",
+    fanOutValues: "Fan-out values",
+    fanOutHint:
+      "Repeat each call of a tool that has this argument once per value, e.g. tenant with 0:0 and 0:1 for VictoriaLogs.",
+    fanOutSummary: (argument: string, n: number) =>
+      plural("en", n, {
+        one: `Fan-out: ${argument}, 1 value`,
+        other: `Fan-out: ${argument}, {n} values`,
+      }),
     apiKey: "API key",
     apiKeyHint: "Sent as Authorization: Bearer. Stored encrypted; never shown again.",
     keyStored: "An API key is stored.",

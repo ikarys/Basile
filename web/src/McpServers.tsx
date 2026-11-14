@@ -88,6 +88,11 @@ function ServerCard({
               {t.mcpServers.allowedCount(server.allowed_tools.length)}
             </p>
           )}
+          {server.fan_out !== null && (
+            <p className="mt-1 text-[13px] text-drift">
+              {t.mcpServers.fanOutSummary(server.fan_out.argument, server.fan_out.values.length)}
+            </p>
+          )}
           {server.source === "file" && (
             <p className="mt-2 text-[13px] text-drift">{t.mcpServers.fileReadOnly}</p>
           )}
@@ -176,6 +181,8 @@ export default function McpServers({ me }: { me: Me }) {
   const [url, setUrl] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [allowedTools, setAllowedTools] = useState("");
+  const [fanOutArgument, setFanOutArgument] = useState("");
+  const [fanOutValues, setFanOutValues] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [keyMode, setKeyMode] = useState<KeyMode>("keep");
 
@@ -223,6 +230,8 @@ export default function McpServers({ me }: { me: Me }) {
     setUrl("");
     setEnabled(true);
     setAllowedTools("");
+    setFanOutArgument("");
+    setFanOutValues("");
     setApiKey("");
     setKeyMode("keep");
     setFormError(null);
@@ -236,6 +245,8 @@ export default function McpServers({ me }: { me: Me }) {
     setUrl(server.url);
     setEnabled(server.enabled);
     setAllowedTools(server.allowed_tools?.join("\n") ?? "");
+    setFanOutArgument(server.fan_out?.argument ?? "");
+    setFanOutValues(server.fan_out?.values.join("\n") ?? "");
     setApiKey("");
     setKeyMode("keep");
     setFormError(null);
@@ -280,6 +291,12 @@ export default function McpServers({ me }: { me: Me }) {
       url: url.trim(),
       enabled,
       allowed_tools: parseAllowedTools(allowedTools),
+      fan_out: fanOutArgument.trim()
+        ? {
+            argument: fanOutArgument.trim(),
+            values: parseAllowedTools(fanOutValues) ?? [],
+          }
+        : null,
     };
 
     if (form && form.mode === "edit" && form.server.api_key_configured) {
@@ -485,6 +502,36 @@ export default function McpServers({ me }: { me: Me }) {
               />
               <p className="mt-1 text-[13px] text-drift">
                 {t.mcpServers.allowedToolsHint}
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-fan-out-argument" className="text-[13px] text-drift">
+                {t.mcpServers.fanOutArgument}
+              </label>
+              <input
+                id="mcp-server-fan-out-argument"
+                name="fan_out_argument"
+                value={fanOutArgument}
+                onChange={(event) => setFanOutArgument(event.target.value)}
+                className={`mt-1 ${FIELD}`}
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-fan-out-values" className="text-[13px] text-drift">
+                {t.mcpServers.fanOutValues}
+              </label>
+              <textarea
+                id="mcp-server-fan-out-values"
+                name="fan_out_values"
+                value={fanOutValues}
+                onChange={(event) => setFanOutValues(event.target.value)}
+                rows={4}
+                className={`mt-1 ${FIELD}`}
+              />
+              <p className="mt-1 text-[13px] text-drift">
+                {t.mcpServers.fanOutHint}
               </p>
             </div>
 
