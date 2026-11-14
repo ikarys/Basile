@@ -112,7 +112,9 @@ pub fn logs_requests(
     keywords: &[String],
 ) -> Vec<Request> {
     let signal_part = match signal {
-        Signal::Errors => Some("(error OR fail OR failed OR exception OR panic)"),
+        Signal::Errors => Some(
+            "(error OR fail* OR exception OR panic OR fatal OR timeout OR \"timed out\" OR terminat* OR kill*)",
+        ),
         Signal::Restarts => Some("(restart OR \"Back-off\" OR OOMKilled)"),
         Signal::Jobs => Some("(started OR finished OR completed OR failed)"),
         Signal::Activity => None,
@@ -187,7 +189,7 @@ pub fn field_names_request(window: &Window) -> Request {
 }
 
 /// Field names from a `stream_field_names` result whose name contains (case-insensitive) one of
-/// "container", "app", "service", "job", "pod", ordered by that keyword order then result order;
+/// "container", "app", "service", "job", "pod", "unit" (systemd journal), ordered by that keyword order then result order;
 /// names must match [A-Za-z0-9_.-]{1,128}; at most MAX_FIELDS. Unparsable input gives an empty list.
 ///
 /// Namespace fields are ignored even when they contain "pod".
@@ -310,7 +312,7 @@ fn pick_keyword_index(name: &str) -> Option<usize> {
     if lower.contains("namespace") {
         return None;
     }
-    ["container", "app", "service", "job", "pod"]
+    ["container", "app", "service", "job", "pod", "unit"]
         .iter()
         .position(|keyword| lower.contains(keyword))
 }
@@ -405,7 +407,7 @@ mod tests {
             vec![Request {
                 tool: "query".to_string(),
                 arguments: json!({
-                    "query": r#"{kubernetes.container_name="kopia"} (error OR fail OR failed OR exception OR panic) ("snapshot")"#,
+                    "query": r#"{kubernetes.container_name="kopia"} (error OR fail* OR exception OR panic OR fatal OR timeout OR "timed out" OR terminat* OR kill*) ("snapshot")"#,
                     "start": "2026-11-11T20:00:00Z",
                     "end": "2026-11-12T12:00:00Z",
                     "limit": 1000
@@ -465,6 +467,12 @@ mod tests {
                 "kubernetes.pod_name".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn systemd_journal_unit_is_picked() {
+        let raw = r#"{"values":[{"value":"host","hits":49},{"value":"unit","hits":49}]}"#;
+        assert_eq!(pick_fields(raw), vec!["unit".to_string()]);
     }
 
     #[test]
