@@ -39,11 +39,14 @@ export interface AuditPage {
 export class HttpError extends Error {
   status: number;
   code?: string;
+  /** Free-text detail some codes carry, e.g. why `invalid_recipe` was refused. */
+  reason?: string;
 
-  constructor(status: number, code?: string) {
+  constructor(status: number, code?: string, reason?: string) {
     super(code ?? `HTTP ${status}`);
     this.status = status;
     this.code = code;
+    this.reason = reason;
     this.name = "HttpError";
   }
 }
@@ -58,18 +61,22 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new HttpError(response.status, await errorCode(response));
+    throw await httpError(response);
   }
 
   return response.json() as Promise<T>;
 }
 
-async function errorCode(response: Response): Promise<string | undefined> {
+async function httpError(response: Response): Promise<HttpError> {
   try {
-    const data = (await response.json()) as { error?: unknown };
-    return typeof data.error === "string" ? data.error : undefined;
+    const data = (await response.json()) as { error?: unknown; reason?: unknown };
+    return new HttpError(
+      response.status,
+      typeof data.error === "string" ? data.error : undefined,
+      typeof data.reason === "string" ? data.reason : undefined,
+    );
   } catch {
-    return undefined;
+    return new HttpError(response.status);
   }
 }
 
@@ -92,7 +99,7 @@ async function send<T = void>(
   });
 
   if (!response.ok) {
-    throw new HttpError(response.status, await errorCode(response));
+    throw await httpError(response);
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;
@@ -426,6 +433,31 @@ export const testMcpServer = (
   csrf: string,
   target: { id: string } | { url: string; api_key?: string },
 ) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
+
+export interface RecipeView {
+  id: string;
+  builtin: boolean;
+  /** A built-in whose stored YAML replaces the embedded one. */
+  edited: boolean;
+  enabled: boolean;
+  /** `null` when the stored YAML no longer passes the loader. */
+  kind: "metrics" | "logs" | null;
+  yaml: string;
+}
+
+export const fetchRecipes = (signal?: AbortSignal) => getJson<RecipeView[]>("/api/recipes", signal);
+
+/** Adds a custom recipe; its id is read from the YAML. */
+export const createRecipe = (csrf: string, yaml: string, enabled: boolean) =>
+  send("POST", "/api/recipes", csrf, { yaml, enabled });
+
+/** Saves a recipe; `yaml: null` puts a built-in back on its embedded text. */
+export const updateRecipe = (csrf: string, id: string, yaml: string | null, enabled: boolean) =>
+  send("PUT", `/api/recipes/${encodeURIComponent(id)}`, csrf, { yaml, enabled });
+
+/** Deletes a custom recipe; built-ins are rejected by the API. */
+export const deleteRecipe = (csrf: string, id: string) =>
+  send("DELETE", `/api/recipes/${encodeURIComponent(id)}`, csrf);
 
 export interface CaseSummary {
   id: string;

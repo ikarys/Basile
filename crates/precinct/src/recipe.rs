@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use basile_domain::plan::{Signal, TimeFields, Window, regex_literal};
+use basile_store::recipes::StoredRecipe;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -359,6 +360,43 @@ pub fn builtins() -> &'static [Recipe] {
     &BUILTINS
 }
 
+/// The embedded YAML of the built-in `id`, `None` for a custom id.
+pub fn builtin_yaml(id: &str) -> Option<&'static str> {
+    BUILTIN
+        .iter()
+        .zip(builtins())
+        .find(|(_, recipe)| recipe.id == id)
+        .map(|(yaml, _)| *yaml)
+}
+
+/// The recipes a run uses: each built-in unless a stored row overrides it, then the custom
+/// rows; disabled ones dropped, ordered by id so the first match is stable. A stored recipe
+/// that no longer parses (the loader got stricter since it was saved) is skipped, not fatal.
+pub fn active(rows: &[StoredRecipe]) -> Vec<Recipe> {
+    let mut recipes: Vec<Recipe> = builtins()
+        .iter()
+        .filter(|builtin| !rows.iter().any(|row| row.id == builtin.id))
+        .cloned()
+        .collect();
+    for row in rows.iter().filter(|row| row.enabled) {
+        let parsed = match &row.yaml {
+            Some(yaml) => Recipe::parse(yaml),
+            None => builtins()
+                .iter()
+                .find(|builtin| builtin.id == row.id)
+                .cloned()
+                .ok_or_else(|| "no yaml and no built-in".to_owned()),
+        };
+        match parsed {
+            Ok(recipe) if recipe.id == row.id => recipes.push(recipe),
+            Ok(_) => tracing::warn!(recipe = %row.id, "stored recipe id mismatch, skipped"),
+            Err(error) => tracing::warn!(recipe = %row.id, %error, "stored recipe skipped"),
+        }
+    }
+    recipes.sort_by(|a, b| a.id.cmp(&b.id));
+    recipes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +412,40 @@ mod tests {
                 "built-in recipe failed to parse: {parsed:?}"
             );
         }
+    }
+
+    fn row(id: &str, yaml: Option<&str>, enabled: bool) -> StoredRecipe {
+        StoredRecipe {
+            id: id.to_owned(),
+            yaml: yaml.map(str::to_owned),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn active_overlays_stored_rows_on_builtins() {
+        let ids = |recipes: Vec<Recipe>| recipes.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(active(&[])), ["victorialogs", "victoriametrics"]);
+
+        let custom = builtin_yaml("victoriametrics")
+            .expect("built-in")
+            .replace("id: victoriametrics", "id: custom");
+        let edited = builtin_yaml("victorialogs")
+            .expect("built-in")
+            .replace("match: [query, hits,", "match: [query, other_hits,");
+        let rows = [
+            row("victoriametrics", None, false),
+            row("victorialogs", Some(&edited), true),
+            row("custom", Some(&custom), true),
+            row("broken", Some("id: broken"), true),
+            row("off", Some(&custom.replace("id: custom", "id: off")), false),
+        ];
+        let recipes = active(&rows);
+        assert_eq!(ids(recipes.clone()), ["custom", "victorialogs"]);
+        assert!(recipes[1].matches.iter().any(|tool| tool == "other_hits"));
+
+        let mismatch = [row("other", Some(&custom), true)];
+        assert_eq!(active(&mismatch).len(), 2);
     }
 
     #[test]

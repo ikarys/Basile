@@ -169,6 +169,7 @@ async fn every_api_route_requires_a_session() {
         ("/api/connections", get("/api/connections")),
         ("/api/usage", get("/api/usage")),
         ("/api/teams", get("/api/teams")),
+        ("/api/recipes", get("/api/recipes")),
         ("/api/cases", get("/api/cases")),
         ("/api/cases/x", get("/api/cases/x")),
         ("/api/cases/x/events", get("/api/cases/x/events")),
