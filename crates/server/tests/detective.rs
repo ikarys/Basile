@@ -4742,3 +4742,111 @@ async fn rule_proposal_must_name_a_rule_its_evidence_shows() {
             .expect("proposals");
     assert!(proposals.is_empty(), "{proposals:?}");
 }
+
+const INVESTIGATOR: Declaration = Declaration {
+    kind: "ask",
+    pipeline: None,
+    system_prompt: "Investigate.",
+    tool_kit: ToolKit::Ask,
+    writes: &[Write::Evidence, Write::Lead],
+};
+
+/// An alert analyst and an investigator, both without a pipeline so a scripted answer ends them.
+const HANDOVER: &[Declaration] = &[
+    Declaration {
+        kind: "alert",
+        pipeline: None,
+        system_prompt: "Analyse.",
+        tool_kit: ToolKit::Alert,
+        writes: &[Write::Evidence, Write::Lead],
+    },
+    INVESTIGATOR,
+];
+
+/// A succeeded analysis run on an alert case holding one lead of `status`; returns the fixture,
+/// the analysis run and the case.
+async fn analysed_alert(status: LeadStatus) -> (Fx, Uuid, Uuid) {
+    let fx = fx("rows", |_| vec![say("done"), say("confirmed")]).await;
+    let run_id = open_with(&fx, &snapshot(&fx).await).await;
+    let case_id = case_of(&fx, run_id).await;
+    sqlx::query("UPDATE \"case\" SET kind = 'alert', alert_group = id::text WHERE id = $1")
+        .bind(case_id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("alert case");
+    lead_with(&fx, case_id, "a bad deploy", status).await;
+    let precinct = Precinct {
+        components: HANDOVER,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("analysis");
+    assert_eq!(get_run(&fx, run_id).await.status.to_string(), "succeeded");
+    (fx, run_id, case_id)
+}
+
+async fn runs_of(fx: &Fx, case_id: Uuid) -> Vec<basile_store::cases::Run> {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::runs_for_case(&mut conn, case_id)
+        .await
+        .expect("runs")
+}
+
+#[tokio::test]
+async fn analysis_with_only_open_leads_hands_over_once_to_the_investigator() {
+    let (fx, run_id, case_id) = analysed_alert(LeadStatus::Open).await;
+    let runs = runs_of(&fx, case_id).await;
+    assert_eq!(runs.len(), 2);
+    let next = &runs[1];
+    assert_eq!(next.component.as_deref(), Some("ask"));
+    assert_eq!(next.status.to_string(), "queued");
+    let question = steps(&fx, next.id.0).await.remove(0).2;
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Confirm or refute"),
+        "{question}"
+    );
+    assert!(
+        question["leads"].as_str().unwrap().contains("a bad deploy"),
+        "{question}"
+    );
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job WHERE kind = 'detective.run' AND payload->>'run_id' = $1",
+    )
+    .bind(next.id.0.to_string())
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("jobs");
+    assert_eq!(queued, 1);
+
+    // A retried job runs the hand-over again; the analysis is no longer the latest run.
+    let precinct = Precinct {
+        components: HANDOVER,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("again");
+    assert_eq!(runs_of(&fx, case_id).await.len(), 2);
+}
+
+#[tokio::test]
+async fn analysis_with_a_supported_lead_does_not_hand_over() {
+    let (fx, _, case_id) = analysed_alert(LeadStatus::Supported).await;
+    assert_eq!(runs_of(&fx, case_id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn handed_over_run_is_driven_by_the_investigator() {
+    let (fx, _, case_id) = analysed_alert(LeadStatus::Open).await;
+    let next = runs_of(&fx, case_id).await[1].id.0;
+    // Without the analyst wired, only the run's own component can drive it.
+    let precinct = Precinct {
+        components: &[INVESTIGATOR],
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, next).await.expect("investigation");
+    let run = get_run(&fx, next).await;
+    assert_eq!(run.status.to_string(), "succeeded", "{:?}", run.error);
+    // The investigator's run hands nothing over, even with the lead still open.
+    assert_eq!(runs_of(&fx, case_id).await.len(), 2);
+}
