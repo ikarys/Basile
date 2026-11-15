@@ -12,6 +12,6 @@ export default defineConfig({
     host: "127.0.0.1",
     port,
     strictPort: true,
-    proxy: { "/api": backend, "/auth": backend },
+    proxy: { "/api": backend, "/auth": backend, "/healthz": backend },
   },
 });
