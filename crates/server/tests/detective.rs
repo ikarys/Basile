@@ -2719,7 +2719,7 @@ async fn a_report_sent_with_its_lead_calls_ends_the_turn() {
 }
 
 #[tokio::test]
-async fn a_report_whose_lead_call_is_refused_gets_another_turn() {
+async fn a_report_whose_lead_call_is_refused_still_ends_the_turn() {
     let fx = fx("ok", |_| {
         let mut closing = calls(vec![call(
             "c1",
@@ -2727,17 +2727,22 @@ async fn a_report_whose_lead_call_is_refused_gets_another_turn() {
             json!({ "title": "Pool exhausted", "status": "supported", "reason": "r" }),
         )]);
         closing["content"] = json!("## Root cause\nPool exhausted");
-        vec![closing, say("fixed")]
+        vec![closing, say("see the report above")]
     })
     .await;
-    let run_id = open(&fx).await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
     run::execute(&tool_loop(&fx), run_id)
         .await
         .expect("execute");
 
-    assert_eq!(requests(&fx).len(), 2);
+    assert_eq!(requests(&fx).len(), 1);
     let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
-    assert_eq!(c, "fixed");
+    assert!(c.starts_with("## Root cause\nPool exhausted"), "{c}");
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert!(
+        refusal(&texts[0]).contains("evidence linked for it"),
+        "{texts:?}"
+    );
 }
 
 #[tokio::test]

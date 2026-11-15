@@ -389,23 +389,13 @@ impl Ctx<'_> {
         if !self.is_closing(&completion.content, &calls) {
             return Ok(None);
         }
-        // A report that only files its leads and memory needs no extra turn to read them back,
-        // unless a write was refused: then the model gets the turn to fix it.
-        let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
+        // A report that only files its leads and memory needs no extra turn to read them back. A
+        // refused write does not reopen the turn: the model answers it with "see the report
+        // above", and that reply would replace the report; the refusal stays in the steps.
         for call in calls {
             self.handle_call(call).await?;
         }
         let steps = self.steps().await?;
-        let refused = steps.iter().any(|(kind, p)| {
-            ids.iter().any(|id| p["call_id"] == id.as_str())
-                && (kind != "memory"
-                    || p["text"]
-                        .as_str()
-                        .is_some_and(|t| t.contains("\"refused\"")))
-        });
-        if refused {
-            return Ok(None);
-        }
         self.conclude(&steps, &completion.content, was_cut(&completion))
             .await
     }

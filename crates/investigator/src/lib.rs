@@ -30,6 +30,10 @@ only stream labels (`{app=\"x\"}`); any other field is filtered as `field:value`
 after `|` names its command (`| filter ...`, `| stats ...`).
 - After two empty results from one source for the same entity, record it under `Limits` and \
 move to another source instead of rewording the query again.
+- Read a job's log in time order. When its steps run one after another and only their starts \
+are logged, a step ends when the next one starts, so the step running at a kill or a timeout is \
+the last one started before it. A failure in a later retry is a separate event: report it as \
+secondary, never as proof of the first cause.
 - Stop searching as soon as the evidence supports a cause and nothing collected contradicts it; \
 then conclude.
 - With your final answer, store with `memory_remember` every selector or metric name pattern \
