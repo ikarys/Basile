@@ -282,6 +282,13 @@ function Turn({
   const { t, formatNumber } = useI18n();
   const c = t.caseView;
   const running = !TERMINAL.includes(run.status);
+  // A model call can take a minute with no step to show; a still clock reads as a dead page.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [running]);
   const calls = steps.flatMap((s) => (s.kind === "assistant" ? (s.tool_calls ?? []) : []));
   const pipeline = steps.some((s) => s.kind === "plan");
   const modelCalls = steps.filter((s) => s.kind === "assistant" || s.kind === "plan" || s.kind === "conclusion").length;
@@ -291,7 +298,8 @@ function Turn({
   const pending = calls.filter((call) => !results.has(call.id));
   // `used.seconds` is the budget clock, read before each model call, so it misses the final answer.
   const lastStep = steps.length > 0 ? steps[steps.length - 1].created_at : run.created_at;
-  const seconds = Math.max(0, Math.round((Date.parse(lastStep) - Date.parse(run.created_at)) / 1000));
+  const end = running ? Math.max(now, Date.parse(lastStep)) : Date.parse(lastStep);
+  const seconds = Math.max(0, Math.round((end - Date.parse(run.created_at)) / 1000));
   const sourceNumber = (id: number) => {
     const index = evidence.findIndex((e) => e.id === id);
     return index < 0 ? undefined : index + 1;
