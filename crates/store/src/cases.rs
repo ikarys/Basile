@@ -862,3 +862,57 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
         AddRun::Closed => Err(Error::abort("alert case closed")),
     }
 }
+
+/// Aggregates of the runs created since `since`, per driving component; counts only, no content.
+pub async fn component_stats(
+    conn: &mut PgConnection,
+    since: DateTime<Utc>,
+) -> Result<Vec<basile_domain::stats::ComponentStats>> {
+    type Row = (String, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"
+            SELECT COALESCE(r.component, c.kind),
+                   COUNT(*),
+                   COUNT(*) FILTER (WHERE r.status = 'succeeded'),
+                   COUNT(*) FILTER (WHERE r.status = 'failed'),
+                   COUNT(*) FILTER (WHERE r.status = 'budget_exhausted'),
+                   COUNT(*) FILTER (WHERE r.status = 'cancelled'),
+                   COALESCE(AVG((r.used->>'tokens')::bigint) FILTER (WHERE r.status NOT IN ('queued', 'running')), 0)::bigint,
+                   COALESCE(AVG((r.used->>'tool_calls')::bigint) FILTER (WHERE r.status NOT IN ('queued', 'running')), 0)::bigint,
+                   COALESCE(SUM(s.results), 0)::bigint,
+                   COALESCE(SUM(s.errors), 0)::bigint,
+                   COALESCE(SUM(s.hits), 0)::bigint
+            FROM "run" r
+            JOIN "case" c ON c.id = r.case_id
+            LEFT JOIN LATERAL (
+                SELECT COUNT(*) FILTER (WHERE kind = 'tool_result') AS results,
+                       COUNT(*) FILTER (WHERE kind = 'tool_error') AS errors,
+                       COUNT(*) FILTER (WHERE kind = 'tool_result' AND payload ? 'cached_at') AS hits
+                FROM "run_step" WHERE run_id = r.id
+            ) s ON true
+            WHERE r.created_at >= $1
+            GROUP BY 1
+            ORDER BY 1
+        "#,
+    )
+    .bind(since)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| basile_domain::stats::ComponentStats {
+            component: r.0,
+            runs: r.1,
+            succeeded: r.2,
+            failed: r.3,
+            budget_exhausted: r.4,
+            cancelled: r.5,
+            avg_tokens: r.6,
+            avg_tool_calls: r.7,
+            tool_results: r.8,
+            tool_errors: r.9,
+            cache_hits: r.10,
+        })
+        .collect())
+}

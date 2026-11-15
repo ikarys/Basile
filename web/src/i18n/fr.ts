@@ -338,6 +338,7 @@ export const fr: Messages = {
       source_cache_open_seconds: { label: "Durée du cache, fenêtre ouverte", help: "Durée de réutilisation, en secondes, d'un résultat d'outil pour une fenêtre qui va jusqu'à maintenant." },
       source_cache_listing_seconds: { label: "Durée du cache, listes", help: "Durée de réutilisation, en secondes, du résultat d'un outil de liste sans plage de temps. Une liste peut montrer un état courant, d'où une valeur par défaut courte." },
       archive_after_days: { label: "Archiver après", help: "Nombre de jours après la clôture avant l'archivage d'une enquête. Une enquête archivée est en lecture seule et ne peut pas être rouverte." },
+      superintendent_interval_hours: { label: "Revue du Superintendent", help: "Heures entre deux revues des chiffres des runs par le modèle du Superintendent, qui peut proposer des changements de réglages sur la page Propositions. 0 la désactive." },
     },
   },
   map: {
@@ -582,6 +583,7 @@ export const fr: Messages = {
     aliasActions: { confirm: "Confirmer l'alias", reject: "Rejeter l'alias" },
     aliasFigures: (hits: number, misses: number) =>
       `Utilisé ${hits} fois ; ${misses} échecs d'affilée.`,
+    settingChange: (from: number, to: number) => `Passer de ${from} à ${to}`,
     changes: {
       threshold: "seuil",
       duration: "durée",
