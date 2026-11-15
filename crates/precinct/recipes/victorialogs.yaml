@@ -1,0 +1,29 @@
+# Word filters are case-sensitive in LogsQL; real lines say ERROR, Error, PANIC, FATAL.
+id: victorialogs
+kind: logs
+match: [query, hits, stream_field_values]
+escape: logsql_string
+request:
+  tool: query
+  arguments: { query: "{query}", start: "{start}", end: "{end}", limit: "{limit}" }
+  limit: 1000
+activity:
+  tool: hits
+  arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" }
+  points: 48
+signals:
+  errors:
+    - '(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*))'
+  restarts:
+    - '(i(restart) OR i("Back-off") OR i(OOMKilled))'
+  jobs:
+    - '(i(started) OR i(finished) OR i(completed) OR i(failed))'
+widening:
+  field_names: { tool: stream_field_names, arguments: { query: "*", start: "{start}", end: "{end}" } }
+  field_values: { tool: stream_field_values, arguments: { query: "*", field: "{field}", start: "{start}", end: "{end}" } }
+  field_keywords: [container, app, service, job, pod, unit]
+  selector: '{{{field}="{value}"}}'
+  plain_field_names: { tool: field_names, arguments: { query: "*", start: "{start}", end: "{end}" } }
+  plain_keywords: [namespace, pod, container, app, service, job, unit]
+  plain_selector: '"{field}":~"(?i){name}"'
+  full_text: '~"(?i){name}"'
