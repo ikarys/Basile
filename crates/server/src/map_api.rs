@@ -24,8 +24,10 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
-use basile_precinct::toolset::discovery_toolset;
+use basile_precinct::toolset::{ToolSpec, discovery_toolset};
 use basile_precinct::worker;
+use basile_store::cases::{Case, Run};
+use uuid::Uuid;
 
 /// Map routes.
 pub fn routes() -> Router<AppState> {
@@ -65,9 +67,34 @@ async fn start(
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
-    let (toolset, unreachable) = discovery_toolset(&state.precinct(), &connectors)
+    let (question, toolset) = prepare(&state, &connectors)
         .await
         .map_err(ApiError::Internal)?;
+    let mut tx = basile_store::begin(&state.pool).await?;
+    let (case, run) = queue(
+        &mut tx,
+        &question,
+        &connectors,
+        &toolset,
+        user.user_id,
+        (&user.principal.subject, &user.principal.name),
+    )
+    .await
+    .map_err(ApiError::Internal)?;
+    basile_store::commit(tx).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "case_id": case.id.0, "run_id": run.id.0 })),
+    ))
+}
+
+/// The fixed discovery question and the toolset; it calls the sources, so it stays out of any
+/// transaction.
+async fn prepare(
+    state: &AppState,
+    connectors: &[String],
+) -> anyhow::Result<(String, Vec<ToolSpec>)> {
+    let (toolset, unreachable) = discovery_toolset(&state.precinct(), connectors).await?;
     let mut question = format!(
         "Build the environment map for these sources: {}.",
         connectors.join(", ")
@@ -78,29 +105,35 @@ async fn start(
             unreachable.join(", ")
         ));
     }
-    let mut tx = basile_store::begin(&state.pool).await?;
-    let budget = settings::load(&mut tx).await?.discovery_budget();
+    Ok((question, toolset))
+}
+
+/// Create the discovery case, queue its run and audit it as `actor` (subject, name), all in
+/// `tx`.
+async fn queue(
+    tx: &mut PgConnection,
+    question: &str,
+    connectors: &[String],
+    toolset: &[ToolSpec],
+    created_by: Uuid,
+    actor: (&str, &str),
+) -> anyhow::Result<(Case, Run)> {
+    let budget = settings::load(tx).await?.discovery_budget();
     let (case, run) = cases::create_discovery(
-        &mut tx,
-        &question,
-        &connectors,
-        user.user_id,
-        serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
-        serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
+        tx,
+        question,
+        connectors,
+        created_by,
+        serde_json::to_value(toolset)?,
+        serde_json::to_value(budget)?,
     )
     .await?;
-    jobs::enqueue(
-        &mut tx,
-        worker::KIND,
-        json!({ "run_id": run.id.0 }),
-        &user.principal.subject,
-    )
-    .await?;
+    jobs::enqueue(tx, worker::KIND, json!({ "run_id": run.id.0 }), actor.0).await?;
     audit::record(
-        &mut tx,
+        tx,
         NewAuditEvent {
-            actor: &user.principal.subject,
-            actor_name: &user.principal.name,
+            actor: actor.0,
+            actor_name: actor.1,
             action: AuditAction::DiscoveryStarted,
             target: &case.id.0.to_string(),
             outcome: Outcome::Ok,
@@ -108,12 +141,50 @@ async fn start(
         },
     )
     .await?;
-    basile_store::commit(tx).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "case_id": case.id.0, "run_id": run.id.0 })),
-    ))
+    Ok((case, run))
 }
+
+/// Start a discovery over every source when the platform interval is set and no discovery,
+/// manual or scheduled, started within it. The case is created by the admin who last set the
+/// interval, so a scheduled run has an accountable user. Returns the new case.
+pub async fn scheduled_discovery(state: &AppState) -> anyhow::Result<Option<Uuid>> {
+    if state.llm.is_none() {
+        return Ok(None);
+    }
+    let mut conn = basile_store::acquire(&state.pool).await?;
+    let hours = settings::load(&mut conn).await?.discovery_interval_hours;
+    if hours == 0 || !cases::discovery_due(&mut conn, hours).await? {
+        return Ok(None);
+    }
+    let Some(by) = settings::updated_by(&mut conn, "discovery_interval_hours").await? else {
+        return Ok(None);
+    };
+    drop(conn);
+    let mut connectors: Vec<String> = state.mcp.snapshot().iter().map(|s| s.id.clone()).collect();
+    if connectors.is_empty() {
+        return Ok(None);
+    }
+    connectors.sort();
+    let (question, toolset) = prepare(state, &connectors).await?;
+    let mut tx = basile_store::begin(&state.pool).await?;
+    if !cases::discovery_due(&mut tx, hours).await? {
+        return Ok(None);
+    }
+    let (case, _) = queue(
+        &mut tx,
+        &question,
+        &connectors,
+        &toolset,
+        by,
+        (SCHEDULER, SCHEDULER),
+    )
+    .await?;
+    basile_store::commit(tx).await?;
+    Ok(Some(case.id.0))
+}
+
+/// Actor of the scheduled discovery in the audit log and the job queue.
+const SCHEDULER: &str = "scheduler";
 
 /// Discovery cases, newest first.
 async fn list(

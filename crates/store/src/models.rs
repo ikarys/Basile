@@ -179,7 +179,7 @@ pub struct Case {
     pub id: FieldUuid,
     /// NULL only for discovery cases, which belong to no team.
     pub team_id: Option<ForeignKey<Team>>,
-    /// `ask` or `discovery`.
+    /// `ask`, `discovery` or `alert`.
     #[field(default = "'ask'")]
     pub kind: FieldVarchar<1, 16>,
     pub question: FieldText,
@@ -194,6 +194,8 @@ pub struct Case {
     #[field(on_delete = "set_null")]
     pub closed_by: Option<ForeignKey<AppUser>>,
     pub closed_at: Option<FieldDateTime>,
+    /// Alertmanager group key; set exactly on `alert` cases.
+    pub alert_group: Option<FieldText>,
 }
 
 #[derive(Model, Clone, Debug)]
@@ -212,6 +214,8 @@ pub struct Run {
     /// Evidence ids cited by the conclusion that are not admitted evidence of the case (JSON array).
     pub unsupported_citations: Option<FieldJson>,
     pub error: Option<FieldText>,
+    /// Kind of the component that drives the run; `None` means the case's own kind.
+    pub component: Option<FieldVarchar<1, 24>>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
 }
@@ -380,4 +384,19 @@ pub struct SourceCache {
     pub fetched_at: FieldDateTime,
     #[field(index)]
     pub expires_at: FieldDateTime,
+}
+
+/// Limier recipe override or custom recipe. A built-in has a row only once an admin edited or
+/// disabled it; a NULL `yaml` keeps the embedded text, so an upgrade still ships its fixes.
+#[derive(Model, Clone, Debug)]
+#[model(table = "limier_recipe")]
+pub struct LimierRecipe {
+    #[field(primary_key)]
+    pub id: FieldVarchar<1, 64>,
+    pub yaml: Option<FieldText>,
+    #[field(default = "true")]
+    pub enabled: FieldBool,
+    pub updated_by: Option<FieldUuid>,
+    #[field(default = "now()")]
+    pub updated_at: FieldDateTime,
 }

@@ -70,6 +70,7 @@ pub async fn create(
     team_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     created_by: Uuid,
     toolset: Value,
     budget: Value,
@@ -92,7 +93,7 @@ pub async fn create(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, map, "",
+        &mut tx, case.id.0, question, connectors, utc_offset, toolset, budget, map, "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -124,7 +125,7 @@ pub async fn create_discovery(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, "", "",
+        &mut tx, case.id.0, question, connectors, None, toolset, budget, "", "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -139,6 +140,7 @@ async fn insert_run(
     case_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     toolset: Value,
     budget: Value,
     map: &str,
@@ -164,6 +166,9 @@ async fn insert_run(
     let asked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut payload =
         serde_json::json!({ "text": question, "connectors": connectors, "asked_at": asked_at });
+    if let Some(offset) = utc_offset {
+        payload["utc_offset"] = Value::from(offset);
+    }
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
     } else if !connectors.is_empty() {
@@ -182,6 +187,25 @@ async fn insert_run(
     .await
     .map_err(db)?;
     Ok(run)
+}
+
+/// Append `text` to the question of a run. Meant for the transaction that inserted the run, before its job is queued,
+/// so the worker never sees a half-built question.
+pub async fn append_question(conn: &mut PgConnection, run_id: Uuid, text: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE run_step
+        SET payload = jsonb_set(payload, '{text}', to_jsonb((payload ->> 'text') || $2))
+        WHERE run_id = $1
+          AND seq = 0
+          AND kind = 'question'",
+    )
+    .bind(run_id)
+    .bind(text)
+    .execute(conn)
+    .await
+    .map_err(db)?;
+
+    Ok(())
 }
 
 /// Result of [`add_run`].
@@ -204,6 +228,7 @@ pub async fn add_run(
     case_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     toolset: Value,
     budget: Value,
     map: &str,
@@ -223,7 +248,7 @@ pub async fn add_run(
     }
     Ok(AddRun::Added(
         insert_run(
-            conn, case_id, question, connectors, toolset, budget, map, leads,
+            conn, case_id, question, connectors, utc_offset, toolset, budget, map, leads,
         )
         .await?,
     ))
@@ -241,7 +266,7 @@ pub async fn lock(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Case>
 }
 
 /// Move a case to `status`. Closing records who and when, and the retained lead if any; opening
-/// clears all three.
+/// clears all three; archiving keeps them.
 pub async fn set_status(
     conn: &mut PgConnection,
     case_id: Uuid,
@@ -254,9 +279,28 @@ pub async fn set_status(
     } else {
         (retained, by)
     };
+
     sqlx::query(
-        "UPDATE \"case\" SET status = $2, retained_lead_id = $3, closed_by = $4, \
-         closed_at = CASE WHEN $2 = 'open' THEN NULL ELSE now() END WHERE id = $1",
+        r#"
+            UPDATE "case"
+            SET status = $2,
+                retained_lead_id = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN retained_lead_id
+                    ELSE $3
+                END,
+                closed_by = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN closed_by
+                    ELSE $4
+                END,
+                closed_at = CASE
+                    WHEN $2 = 'open' THEN NULL
+                    WHEN $2 = 'archived' THEN closed_at
+                    ELSE now()
+                END
+            WHERE id = $1
+        "#,
     )
     .bind(case_id)
     .bind(status.as_str())
@@ -343,7 +387,7 @@ pub async fn list_for_teams(
 ) -> Result<Vec<CaseSummary>> {
     let rows = sqlx::query_as::<_, SummaryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {SUMMARY_COLUMNS} FROM \"case\" c WHERE c.team_id = ANY($1) \
-         ORDER BY c.created_at DESC, c.id LIMIT $2"
+         AND c.status <> 'archived' ORDER BY c.created_at DESC, c.id LIMIT $2"
     )))
     .bind(team_ids)
     .bind(limit)
@@ -365,6 +409,24 @@ pub async fn list_discoveries(conn: &mut PgConnection) -> Result<Vec<CaseSummary
     Ok(rows.into_iter().map(summary).collect())
 }
 
+/// Whether no discovery started within the last `hours`. Every server replica runs the
+/// scheduler, so in a transaction this first takes a lock that makes concurrent callers check
+/// one after the other; the winner's new case is then visible to the others.
+pub async fn discovery_due(conn: &mut PgConnection, hours: u32) -> Result<bool> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('scheduled_discovery'))")
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM \"case\" WHERE kind = 'discovery' \
+         AND created_at > now() - make_interval(hours => $1))",
+    )
+    .bind(i32::try_from(hours).unwrap_or(i32::MAX))
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)
+}
+
 /// The latest run of a case.
 pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Run>> {
     let rows = raw::<_, Run>(
@@ -374,6 +436,17 @@ pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Opti
     )
     .await?;
     Ok(rows.into_iter().next())
+}
+
+/// Hand a run to the component of kind `component` instead of the case's own.
+pub async fn set_component(conn: &mut PgConnection, run_id: Uuid, component: &str) -> Result<()> {
+    sqlx::query("UPDATE run SET component = $2 WHERE id = $1")
+        .bind(run_id)
+        .bind(component)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(())
 }
 
 /// A run by id.
@@ -623,4 +696,249 @@ pub async fn failed_sources(conn: &mut PgConnection, case_id: Uuid) -> Result<Ve
     .fetch_all(&mut *conn)
     .await
     .map_err(db)
+}
+
+/// A closed case that has been archived; `retained_lead` is the lead title, not an id.
+#[derive(Clone, Debug, Serialize)]
+pub struct ArchivedCase {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub question: String,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub retained_lead: Option<String>,
+}
+
+/// Search archived cases for the given teams, optionally filtered by text and closed_at range.
+pub async fn search_archived(
+    conn: &mut PgConnection,
+    team_ids: &[Uuid],
+    query: &str,
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+    limit: i64,
+) -> Result<Vec<ArchivedCase>> {
+    let trimmed = query.trim();
+    let pattern = (!trimmed.is_empty()).then(|| crate::map::like_escape(trimmed));
+
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<String>)>(
+        r#"
+            SELECT c.id, c.team_id, c.question, c.closed_at,
+                   (SELECT l.title FROM lead l WHERE l.case_id = c.id AND l.id = c.retained_lead_id)
+            FROM "case" c
+            WHERE c.status = 'archived'
+              AND c.team_id = ANY($1)
+              AND (
+                  $2::text IS NULL
+                  OR c.question ILIKE '%' || $2 || '%' ESCAPE '\'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM lead l
+                      WHERE l.case_id = c.id
+                        AND l.title ILIKE '%' || $2 || '%' ESCAPE '\'
+                  )
+              )
+              AND ($3::timestamptz IS NULL OR c.closed_at >= $3)
+              AND ($4::timestamptz IS NULL OR c.closed_at < $4)
+            ORDER BY c.closed_at DESC NULLS LAST, c.id DESC
+            LIMIT $5
+        "#,
+    )
+    .bind(team_ids)
+    .bind(pattern)
+    .bind(since)
+    .bind(until)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, team_id, question, closed_at, retained_lead)| ArchivedCase {
+                id,
+                team_id,
+                question,
+                closed_at,
+                retained_lead,
+            },
+        )
+        .collect())
+}
+
+/// Archive closed team cases older than `closed_before`, preserving their closing record.
+pub async fn archive_stale(
+    conn: &mut PgConnection,
+    closed_before: DateTime<Utc>,
+) -> Result<Vec<Uuid>> {
+    let rows = sqlx::query_as::<_, (Uuid,)>(
+        r#"
+            UPDATE "case"
+            SET status = 'archived'
+            WHERE team_id IS NOT NULL
+              AND status IN ('solved', 'unsolved', 'cold')
+              AND closed_at < $1
+            RETURNING id
+        "#,
+    )
+    .bind(closed_before)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+/// Input of [`open_alert`].
+pub struct NewAlertCase<'a> {
+    pub team_id: Uuid,
+    pub group_key: &'a str,
+    pub question: &'a str,
+    pub connectors: &'a [String],
+    pub created_by: Uuid,
+    pub toolset: Value,
+    pub budget: Value,
+    pub map: &'a str,
+}
+
+/// Result of [`open_alert`].
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // a short-lived return value; boxing would only burden callers
+pub enum AlertCase {
+    /// A new case and its first run.
+    Opened(Case, Run),
+    /// The group's open case got a new run.
+    FollowUp(Uuid, Run),
+    /// The group's open case is still running; the alerts are only recorded.
+    Busy(Uuid),
+}
+
+/// Open the group's alert case, or queue a run on the open one. Runs in the caller's
+/// transaction; the partial unique index on open alert groups makes two concurrent
+/// notifications of one group end on the same case.
+pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Result<AlertCase> {
+    let question = scrub(new.question);
+    let group_key = scrub(new.group_key);
+
+    let inserted = raw::<_, Case>(
+        &mut *conn,
+        r#"
+            INSERT INTO "case" (id, team_id, kind, question, alert_group, created_by, created_at)
+            VALUES ($1, $2, 'alert', $3, $4, $5, now())
+            ON CONFLICT ("team_id", "alert_group")
+            WHERE "status" = 'open' AND "alert_group" IS NOT NULL
+            DO NOTHING
+            RETURNING *
+        "#,
+        vec![
+            SqlValue::Uuid(Uuid::new_v4()),
+            SqlValue::Uuid(new.team_id),
+            SqlValue::Text(question.clone()),
+            SqlValue::Text(group_key.clone()),
+            SqlValue::Uuid(new.created_by),
+        ],
+    )
+    .await?;
+
+    if let Some(case) = inserted.into_iter().next() {
+        let run = insert_run(
+            conn,
+            case.id.0,
+            &question,
+            new.connectors,
+            None,
+            new.toolset,
+            new.budget,
+            new.map,
+            "",
+        )
+        .await?;
+
+        return Ok(AlertCase::Opened(case, run));
+    }
+
+    let case_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+            SELECT id
+            FROM "case"
+            WHERE team_id = $1 AND alert_group = $2 AND status = 'open'
+        "#,
+    )
+    .bind(new.team_id)
+    .bind(&group_key)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| Error::abort("alert case vanished"))?;
+
+    match add_run(
+        conn,
+        case_id,
+        &question,
+        new.connectors,
+        None,
+        new.toolset,
+        new.budget,
+        new.map,
+        "",
+    )
+    .await?
+    {
+        AddRun::Added(run) => Ok(AlertCase::FollowUp(case_id, run)),
+        AddRun::Busy => Ok(AlertCase::Busy(case_id)),
+        AddRun::Closed => Err(Error::abort("alert case closed")),
+    }
+}
+
+/// Aggregates of the runs created since `since`, per driving component; counts only, no content.
+pub async fn component_stats(
+    conn: &mut PgConnection,
+    since: DateTime<Utc>,
+) -> Result<Vec<basile_domain::stats::ComponentStats>> {
+    type Row = (String, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"
+            SELECT COALESCE(r.component, c.kind),
+                   COUNT(*),
+                   COUNT(*) FILTER (WHERE r.status = 'succeeded'),
+                   COUNT(*) FILTER (WHERE r.status = 'failed'),
+                   COUNT(*) FILTER (WHERE r.status = 'budget_exhausted'),
+                   COUNT(*) FILTER (WHERE r.status = 'cancelled'),
+                   COALESCE(AVG((r.used->>'tokens')::bigint) FILTER (WHERE r.status NOT IN ('queued', 'running')), 0)::bigint,
+                   COALESCE(AVG((r.used->>'tool_calls')::bigint) FILTER (WHERE r.status NOT IN ('queued', 'running')), 0)::bigint,
+                   COALESCE(SUM(s.results), 0)::bigint,
+                   COALESCE(SUM(s.errors), 0)::bigint,
+                   COALESCE(SUM(s.hits), 0)::bigint
+            FROM "run" r
+            JOIN "case" c ON c.id = r.case_id
+            LEFT JOIN LATERAL (
+                SELECT COUNT(*) FILTER (WHERE kind = 'tool_result') AS results,
+                       COUNT(*) FILTER (WHERE kind = 'tool_error') AS errors,
+                       COUNT(*) FILTER (WHERE kind = 'tool_result' AND payload ? 'cached_at') AS hits
+                FROM "run_step" WHERE run_id = r.id
+            ) s ON true
+            WHERE r.created_at >= $1
+            GROUP BY 1
+            ORDER BY 1
+        "#,
+    )
+    .bind(since)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| basile_domain::stats::ComponentStats {
+            component: r.0,
+            runs: r.1,
+            succeeded: r.2,
+            failed: r.3,
+            budget_exhausted: r.4,
+            cancelled: r.5,
+            avg_tokens: r.6,
+            avg_tool_calls: r.7,
+            tool_results: r.8,
+            tool_errors: r.9,
+            cache_hits: r.10,
+        })
+        .collect())
 }

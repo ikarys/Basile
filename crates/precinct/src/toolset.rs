@@ -8,6 +8,7 @@ use basile_domain::memory::{
     ENTITY_MAX_CHARS, MapAlias, MapEntity, MapNote, MapRelation, NOTE_MAX_CHARS,
     PROPOSE_MAX_ENTRIES, QUERY_MAX_CHARS, REASON_MAX_CHARS, SELECTOR_MAX_CHARS, render_map,
 };
+use basile_domain::proposal::RULE_CHANGES;
 use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
 use basile_store::tool_policy::ToolRow;
 use basile_store::{map, relations, tool_policy};
@@ -315,8 +316,10 @@ pub async fn discovery_toolset(
 pub enum ToolKit {
     /// An investigation: search, evidence search, relate, forget, remember and the lead tools.
     Ask,
-    /// A discovery run: search, evidence search, relate, forget and propose.
+    /// A discovery run: search, evidence search, relate, forget, propose and propose_label.
     Discovery,
+    /// An alert analysis: the investigation tools plus propose_rule.
+    Alert,
 }
 
 fn memory_spec(name: &str, description: &str, input_schema: serde_json::Value) -> ToolSpec {
@@ -335,10 +338,27 @@ fn lead_tools() -> [ToolSpec; 3] {
     [
         memory_spec(
             "lead_open",
-            "Open a lead: one hypothesis about the cause, in a short title. Returns its line, with the id L-<n>.",
+            "Open a lead: one hypothesis about the cause, in a short title. Optionally weigh admitted evidence for or against it in `links` and decide it with `status` and `reason`, in the same call. Returns its line, with the id L-<n>.",
             json!({
                 "type": "object",
-                "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 } },
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "links": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "evidence_id": { "type": "integer" },
+                                "stance": { "type": "string", "enum": ["for", "against"] },
+                                "strength": { "type": "string", "enum": ["weak", "moderate", "strong"] },
+                            },
+                            "required": ["evidence_id", "stance", "strength"],
+                        },
+                    },
+                    "status": { "type": "string", "enum": ["supported", "refuted"] },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+                },
                 "required": ["title"],
             }),
         ),
@@ -378,7 +398,7 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     use serde_json::json;
     let search = memory_spec(
         "memory_search",
-        "Search the environment map: known selectors and source notes whose entity name, selector or text contains the query.",
+        "Search the environment map (known selectors and source notes whose entity name, selector or text contains the query) and your team's archived cases (past questions and their retained lead).",
         json!({
             "type": "object",
             "properties": { "query": { "type": "string", "maxLength": QUERY_MAX_CHARS } },
@@ -398,12 +418,13 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     });
     let evidence = memory_spec(
         "evidence_search",
-        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. Pages count from 0.",
+        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. On JSON evidence, filter is a jq path (.key, .\"key\", [N], [] only, e.g. .items[].metadata.name) and the lines are its outputs, before the query applies. Pages count from 0.",
         json!({
             "type": "object",
             "properties": {
                 "evidence_id": { "type": "integer" },
                 "query": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "filter": { "type": "string", "minLength": 1, "maxLength": basile_forensics::JQ_PATH_MAX_CHARS },
                 "page": { "type": "integer", "minimum": 0 },
             },
             "required": ["evidence_id"],
@@ -499,35 +520,70 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
     );
     let mut tools = vec![search, evidence, relate, forget];
     match kit {
-        ToolKit::Ask => {
+        ToolKit::Ask | ToolKit::Alert => {
             tools.extend(lead_tools());
             tools.push(memory_spec(
                 "memory_remember",
                 "Store a selector that worked. Cite the evidence of the successful call that used it.",
                 entry,
             ));
+            if kit == ToolKit::Alert {
+                tools.push(memory_spec(
+                    "propose_rule",
+                    "Suggest a change to the alerting rule behind an alert that fires too often, too late or without cause; cite the evidence that names the rule, such as the recurrence counts; a human decides.",
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "alertname": { "type": "string", "maxLength": 200 },
+                            "change": { "type": "string", "enum": RULE_CHANGES },
+                            "suggestion": { "type": "string", "maxLength": 500 },
+                            "reason": { "type": "string", "maxLength": 500 },
+                            "evidence_id": { "type": "integer" }
+                        },
+                        "required": ["alertname", "change", "suggestion", "reason", "evidence_id"]
+                    }),
+                ));
+            }
         }
-        ToolKit::Discovery => tools.push(memory_spec(
-            "memory_propose",
-            "Record what you found: map entries, each citing the evidence of the call that returned it, and a note per source.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "entries": { "type": "array", "maxItems": PROPOSE_MAX_ENTRIES, "items": entry },
-                    "notes": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "source": { "type": "string" },
-                                "body": { "type": "string", "maxLength": NOTE_MAX_CHARS },
+        ToolKit::Discovery => tools.extend([
+            memory_spec(
+                "memory_propose",
+                "Record what you found: map entries, each citing the evidence of the call that returned it, and a note per source.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "entries": { "type": "array", "maxItems": PROPOSE_MAX_ENTRIES, "items": entry },
+                        "notes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "source": { "type": "string" },
+                                    "body": { "type": "string", "maxLength": NOTE_MAX_CHARS },
+                                },
+                                "required": ["source", "body"],
                             },
-                            "required": ["source", "body"],
                         },
                     },
-                },
-            }),
-        )),
+                }),
+            ),
+            memory_spec(
+                "propose_label",
+                "Suggest a label or tag a human should add on a resource so it can be found by name; cite the evidence of the call that showed the resource; a human decides.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string" },
+                        "target": { "type": "string", "maxLength": 200 },
+                        "key": { "type": "string", "maxLength": 63 },
+                        "value": { "type": "string", "maxLength": 200 },
+                        "reason": { "type": "string", "maxLength": 500 },
+                        "evidence_id": { "type": "integer" }
+                    },
+                    "required": ["source", "target", "key", "value", "reason", "evidence_id"]
+                }),
+            ),
+        ]),
     }
     tools
 }

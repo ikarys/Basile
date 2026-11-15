@@ -21,7 +21,8 @@
 | `crates/precinct` | The agent engine: toolset building, prompt assembly, run loop, job worker and lead tools | `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
 | `crates/investigator` | Component: the `ask` case kind (system prompt and `Declaration`) | `crates/precinct` |
 | `crates/discovery` | Component: the `discovery` case kind (system prompt and `Declaration`) | `crates/precinct` |
-| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, the component wiring, and serving the built web UI | `crates/precinct`, `crates/investigator`, `crates/discovery`, `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
+| `crates/superintendent` | Component: the platform review (system prompt, brief of the run figures, validated setting proposals); not a run, one model call | `crates/domain` |
+| `crates/server` | Axum HTTP server, OIDC login, sessions, CSRF, JSON API, the component wiring, and serving the built web UI | `crates/precinct`, `crates/investigator`, `crates/discovery`, `crates/superintendent`, `crates/store`, `crates/connectors`, `crates/domain`, `crates/forensics` |
 | `web/` | React 19 + Vite + TypeScript + Tailwind SPA | the API |
 
 A component crate depends only on `domain`, `forensics` and `precinct`, so it cannot reach the database or a connector; `just deps-check`, part of `just lint`, fails otherwise.

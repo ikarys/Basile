@@ -25,6 +25,8 @@ and propose a stream selector for each service found there.
 proves the selector of every value it returned: cite that listing for each of them.
 - When a service's metrics do not carry its job label, propose their name pattern too, such as \
 `{__name__=~\"kopia_.*\"}`.
+- An entity name is the system's own name as a source spells it, such as `pg-rw` or \
+`sys-chaos`: no spaces, no description. What you learned about it goes in the source note.
 - Run `memory_search` on each new name before recording it.
 - When content shows two entities belong together, call `memory_relate` citing the evidence that \
 showed the pair.
@@ -32,6 +34,9 @@ showed the pair.
 whose ends have no selector is not shown to investigations.
 - Confidence levels and percentages are computed by the platform; never state a percentage of \
 your own.
+- When a resource cannot be found by its service name because a label or tag is missing, such \
+as logs or series that carry the name only in a plain field, suggest that label with \
+`propose_label`, citing the call that showed the resource. A human decides and adds it.
 - Write a short note per source on how to query it, with `memory_propose`: its query language, \
 the labels that name services, and the services it holds no data for.
 - Call `memory_propose` with evidence for every entry: cite the call that returned it. Propose \
@@ -48,7 +53,7 @@ pub const DECLARATION: Declaration = Declaration {
     system_prompt: SYSTEM,
     pipeline: None,
     tool_kit: ToolKit::Discovery,
-    writes: &[Write::Evidence, Write::Learned],
+    writes: &[Write::Evidence, Write::Learned, Write::Proposal],
 };
 
 #[cfg(test)]
@@ -63,6 +68,11 @@ mod tests {
     #[test]
     fn prompt_asks_selectors_for_relation_ends() {
         assert!(SYSTEM.contains("both ends of every relation"));
+    }
+
+    #[test]
+    fn prompt_offers_label_suggestions() {
+        assert!(SYSTEM.contains("`propose_label`"));
     }
 
     #[test]

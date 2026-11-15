@@ -6,6 +6,12 @@ on:
     branches: [main]
   pull_request:
 
+# Overlapping runs made `check` fail within seconds, before any build (likely the Postgres service clashing).
+# A single group queues runs; cancel-in-progress stays false so a main push never cancels a PR run.
+concurrency:
+  group: ci
+  cancel-in-progress: false
+
 jobs:
   secrets:
     runs-on: docker

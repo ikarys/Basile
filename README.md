@@ -25,6 +25,30 @@ Status: rewrite in progress (Rust). The previous Python prototype is in the git 
 
 Tools developed in other repositories can be listed in the portal as external tools.
 
+## Connect Alertmanager
+
+A team admin creates the team's webhook token on the **Alerts** page; the token is shown once. Add a receiver to Alertmanager:
+
+```yaml
+receivers:
+  - name: basile
+    webhook_configs:
+      - url: https://basile.example.com/api/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: <token>
+```
+
+Each Alertmanager group opens one case, investigated by the alert analyst when an LLM is configured. A new alert in a group whose case is still open adds a turn to that case, or is only recorded while a turn is running. When the analysis ends with leads still open and none supported, the investigator takes a follow-up turn on the same case to confirm or refute them, once per alert batch. Every alert, firing or resolved, is kept in the team's alert history. The analyst also reads how often each rule fired over the last 30 days, and can suggest a rule change (threshold, duration, grouping, labels, removal) on the Proposals page for a team admin to decide.
+
+A platform admin can schedule discovery in the platform settings (`discovery_interval_hours`, off by default): Basile then maps every source again once no discovery has started within that many hours, on behalf of the admin who set the interval.
+
+Every hour the Superintendent reviews the learned map: an alias used at least 20 times without a failure is proposed for confirmation, one that failed 3 times in a row for rejection. A platform admin decides on the Proposals page, and Basile applies an approved review itself. When `superintendent_interval_hours` is set (off by default), the Superintendent model also reads the last 7 days of run figures per component (outcomes, exhausted budgets, tool errors, cache hits) and may propose up to three setting changes, each with its figures; an approved change is applied and audited like a manual one.
+
+Investigations query any enabled MCP server through a plan the model writes and code checks against each tool's schema. For servers Basile knows (VictoriaMetrics, VictoriaLogs), a Limier recipe supplies hand-written queries instead, which are cheaper and more reliable. Platform admins list, add, edit, disable and reset recipes on the **Limier recipes** page; a recipe is YAML, checked when saved, and applies from the next run.
+
 ## Platform principles
 
 - Runs as a container on Kubernetes, SSO login required, every action audited.

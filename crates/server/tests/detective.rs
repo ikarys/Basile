@@ -125,6 +125,7 @@ async fn fx_with(
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: std::time::Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )
@@ -214,6 +215,7 @@ async fn open_with(fx: &Fx, toolset: &[basile_precinct::toolset::ToolSpec]) -> U
         fx.team,
         "why is checkout slow?",
         std::slice::from_ref(&fx.source),
+        None,
         fx.user,
         serde_json::to_value(toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
@@ -653,7 +655,7 @@ async fn secrets_in_tool_results_never_reach_the_model_or_the_store() {
 }
 
 #[tokio::test]
-async fn invalid_citation_is_corrected_once_then_flagged() {
+async fn invalid_citation_is_flagged_without_a_retry() {
     let fx = fx("unused", |_| vec![say("It is the cache [E-999999]")]).await;
     let run_id = open(&fx).await;
 
@@ -662,15 +664,15 @@ async fn invalid_citation_is_corrected_once_then_flagged() {
         .expect("execute");
 
     let all = steps(&fx, run_id).await;
-    assert_eq!(of_kind(&all, "notice").len(), 1);
+    assert!(of_kind(&all, "notice").is_empty());
     let conclusion = of_kind(&all, "conclusion");
     assert_eq!(conclusion.len(), 1);
     assert_eq!(conclusion[0]["unsupported"], json!([999_999]));
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
     assert_eq!(unsupported(&run), json!([999_999]));
-    assert_eq!(requests(&fx).len(), 2);
-    assert!(requests(&fx)[1].to_string().contains("E-999999"));
+    assert_eq!(conclusion[0]["text"], "It is the cache [E-999999]");
+    assert_eq!(requests(&fx).len(), 1);
 }
 
 /// Evidence that belongs to a case other than the one under test.
@@ -712,7 +714,7 @@ async fn citation_of_another_cases_evidence_is_invalid() {
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(unsupported(&run), json!([foreign]));
-    assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
+    assert!(of_kind(&steps(&fx, run_id).await, "notice").is_empty());
 }
 
 #[tokio::test]
@@ -1015,6 +1017,7 @@ async fn final_call_model_error_fails_the_run() {
         model: "fake-model".into(),
         max_tokens: 1000,
         timeout: std::time::Duration::from_secs(5),
+        plan_effort: None,
     })));
 
     run::execute(&tool_loop(&fx), run_id)
@@ -1311,7 +1314,8 @@ async fn worker_completes_a_job_and_gives_up_on_the_fourth_claim() {
         .expect("enqueue");
     drop(conn);
 
-    for _ in 0..10 {
+    // The test database is shared: jobs left queued by other test files are claimed first.
+    for _ in 0..1000 {
         if !worker::run_one(&tool_loop(&fx), "test-worker")
             .await
             .expect("run one")
@@ -1359,6 +1363,7 @@ async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool) -> Uuid {
         run.case_id.0,
         "and the day before?",
         &connectors,
+        None,
         toolset,
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
@@ -2178,6 +2183,51 @@ async fn evidence_search_reads_raw_lines() {
 }
 
 #[tokio::test]
+async fn evidence_search_filters_json_with_a_jq_path() {
+    let raw = r#"{"items":[{"metadata":{"name":"api-1"},"status":"Running"},{"metadata":{"name":"api-2"},"status":"CrashLoopBackOff"}]}"#;
+    let fx = fx(raw, |src| {
+        search_then(
+            src,
+            vec![
+                calls(vec![
+                    evidence_search(
+                        "e1",
+                        &json!({ "evidence_id": "{E}", "filter": ".items[].metadata.name", "query": "API-2" }),
+                    ),
+                    evidence_search(
+                        "e2",
+                        &json!({ "evidence_id": "{E}", "filter": ".items[] | .status" }),
+                    ),
+                ]),
+                say("done"),
+            ],
+        )
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    let id = evidence(&fx, run_id).await[0].id.0.expect("id");
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert!(
+        texts[0].starts_with(&format!(
+            "[search] evidence {id}: 1 matching lines of 2; page 0 of 1."
+        )),
+        "{}",
+        texts[0]
+    );
+    assert!(texts[0].ends_with("\n2: \"api-2\""), "{}", texts[0]);
+    assert!(
+        texts[1].starts_with(r#"{"refused":"unexpected character"#),
+        "{}",
+        texts[1]
+    );
+}
+
+#[tokio::test]
 async fn follow_up_replays_digests_byte_identical() {
     let fx = fx(&log_lines(3000), |src| {
         search_then(
@@ -2288,6 +2338,9 @@ async fn evidence_search_rejects_bad_queries() {
         json!({ "evidence_id": "{E}", "page": 1.5 }),
         json!({ "evidence_id": "{E}", "page": "1" }),
         json!({ "query": "a" }),
+        json!({ "evidence_id": "{E}", "filter": 7 }),
+        json!({ "evidence_id": "{E}", "filter": ".a\n" }),
+        json!({ "evidence_id": "{E}", "filter": ".a" }),
     ];
     let count = bad.len();
     let fx = fx("rows", move |src| {
@@ -2569,6 +2622,133 @@ async fn lead_tool_refusals() {
     assert!(refusal(&answer).contains("20 leads"));
 }
 
+async fn lead_count(fx: &Fx, case_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM lead WHERE case_id = $1")
+        .bind(case_id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("count")
+}
+
+#[tokio::test]
+async fn lead_open_links_and_decides_in_one_call() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let good = case_evidence(&fx, case, run_id, true).await;
+    let other = case_evidence(&fx, case, run_id, true).await;
+    let rejected = case_evidence(&fx, case, run_id, false).await;
+    let item =
+        |e: i64, stance: &str| json!({ "evidence_id": e, "stance": stance, "strength": "strong" });
+
+    // Each refusal is checked before any write: no half-built lead is left behind.
+    for (args, expected) in [
+        (
+            json!({ "title": "t", "links": [item(other, "against")], "status": "supported", "reason": "r" }),
+            "at least one piece of evidence linked for it",
+        ),
+        (
+            json!({ "title": "t", "links": [item(rejected, "for")] }),
+            "rejected",
+        ),
+        (
+            json!({ "title": "t", "links": [item(good, "maybe")] }),
+            "stance is for or against",
+        ),
+        (
+            json!({ "title": "t", "links": item(good, "for") }),
+            "must be an array",
+        ),
+        (json!({ "title": "t", "status": "refuted" }), "together"),
+    ] {
+        let answer = lead_tool(&fx, case, "lead_open", args).await;
+        assert!(refusal(&answer).contains(expected), "{answer}");
+    }
+    assert_eq!(lead_count(&fx, case).await, 0);
+
+    let answer = lead_tool(
+        &fx,
+        case,
+        "lead_open",
+        json!({
+            "title": "Pool exhausted",
+            "links": [item(good, "for"), item(other, "against")],
+            "status": "supported",
+            "reason": "pool at 100%",
+            "lead_id": null,
+        }),
+    )
+    .await;
+    assert!(
+        answer.contains("[supported, ")
+            && answer.contains(&format!("for E-{good} strong"))
+            && answer.contains(&format!("against E-{other} strong"))
+            && answer.contains("reason: pool at 100%"),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_report_sent_with_its_lead_calls_ends_the_turn() {
+    let e = fixed_id();
+    let fx = fx("ok", |_| {
+        let mut closing = calls(vec![call(
+            "c1",
+            "lead_open",
+            json!({
+                "title": "Pool exhausted",
+                "links": [{ "evidence_id": e, "stance": "for", "strength": "strong" }],
+                "status": "supported",
+                "reason": "pool at 100%",
+            }),
+        )]);
+        closing["content"] = json!(format!("## Root cause\nPool exhausted [E-{e}]"));
+        vec![closing, say("never asked")]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(
+        requests(&fx).len(),
+        1,
+        "no model call to read the lead back"
+    );
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("## Root cause\nPool exhausted"), "{c}");
+    assert!(c.contains(": confidence ~"), "{c}");
+}
+
+#[tokio::test]
+async fn a_report_whose_lead_call_is_refused_still_ends_the_turn() {
+    let fx = fx("ok", |_| {
+        let mut closing = calls(vec![call(
+            "c1",
+            "lead_open",
+            json!({ "title": "Pool exhausted", "status": "supported", "reason": "r" }),
+        )]);
+        closing["content"] = json!("## Root cause\nPool exhausted");
+        vec![closing, say("see the report above")]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(requests(&fx).len(), 1);
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("## Root cause\nPool exhausted"), "{c}");
+    let texts = memory_texts(&steps(&fx, run_id).await);
+    assert!(
+        refusal(&texts[0]).contains("evidence linked for it"),
+        "{texts:?}"
+    );
+}
+
 #[tokio::test]
 async fn lead_title_is_redacted_before_storage() {
     let fx = fx("unused", |_| vec![say("x")]).await;
@@ -2642,12 +2822,9 @@ async fn closed_case_refuses_lead_tools() {
 }
 
 #[tokio::test]
-async fn rejected_evidence_cited_is_corrected() {
+async fn rejected_evidence_cited_is_flagged() {
     let e = fixed_id();
-    let fx = fx("unused", |_| {
-        vec![say(&format!("see [E-{e}]")), say("no citation")]
-    })
-    .await;
+    let fx = fx("unused", |_| vec![say(&format!("see [E-{e}]"))]).await;
     let run_id = open(&fx).await;
     evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
@@ -2658,8 +2835,8 @@ async fn rejected_evidence_cited_is_corrected() {
     run::execute(&tool_loop(&fx), run_id)
         .await
         .expect("execute");
-    assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
-    assert_eq!(requests(&fx).len(), 2);
+    assert_eq!(unsupported(&get_run(&fx, run_id).await), json!([e]));
+    assert_eq!(requests(&fx).len(), 1);
 }
 
 #[tokio::test]
@@ -3887,6 +4064,10 @@ async fn logs_fx(script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
                 r#"{"hits":[{"fields":{},"timestamps":["2026-01-01T00:00:00Z"],"values":[4]}]}"#,
             ),
             ("query", r#"{"lines":[{"_msg":"snapshot failed: disk full"}]}"#),
+            (
+                "stats_query_range",
+                r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"_stream":"{app=\"kopia\"}"},"values":[[1767225600,"4"]]}]}}"#,
+            ),
         ],
         script,
         None,
@@ -3985,6 +4166,46 @@ async fn pipeline_answers_from_a_brief() {
         .as_array()
         .expect("evidence_ids array");
     assert!(!evidence_ids.is_empty());
+}
+
+#[tokio::test]
+async fn a_plan_without_entities_sweeps_every_stream() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &[], &["activity", "errors"])),
+            say("Snapshots failed: disk full."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+    let step_list = steps(&fx, run_id).await;
+    let fetches = of_kind(&step_list, "fetch");
+    let queries: Vec<(&str, &str)> = fetches
+        .iter()
+        .map(|f| {
+            (
+                f["tool"].as_str().unwrap_or_default(),
+                f["arguments"]["query"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    // The window and its baseline.
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    for (tool, query) in queries {
+        assert_eq!(tool, "stats_query_range");
+        assert!(query.contains("| stats by (_stream)"), "{query}");
+    }
+    let brief = &of_kind(&step_list, "brief")[0]["text"];
+    assert!(
+        brief.as_str().unwrap_or_default().contains("· all ·"),
+        "{brief}"
+    );
 }
 
 #[tokio::test]
@@ -4308,4 +4529,498 @@ async fn generic_call_outside_the_schema_is_refused() {
         );
     }
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn archived_case_refuses_reopen_and_writes() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+
+    let access = basile_domain::Access {
+        platform_admin: true,
+        memberships: vec![],
+    };
+    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Cold,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+    drop(conn);
+
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri(format!("/api/cases/{case}/status"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({ "status": "open" }).to_string(),
+        ))
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error").and_then(serde_json::Value::as_str),
+        Some("invalid_transition")
+    );
+
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/cases/{case}/leads"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(json!({ "title": "x" }).to_string()))
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error").and_then(serde_json::Value::as_str),
+        Some("case_closed")
+    );
+}
+
+#[tokio::test]
+async fn archiving_keeps_the_closing_record() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Unsolved,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+
+    let before = basile_store::cases::get(&mut conn, case)
+        .await
+        .expect("get")
+        .expect("case");
+    let before_closed_at = format!("{:?}", before.closed_at);
+
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+
+    let after = basile_store::cases::get(&mut conn, case)
+        .await
+        .expect("get")
+        .expect("case");
+
+    assert_eq!(&*after.status, "archived");
+    assert_eq!(format!("{:?}", after.closed_at), before_closed_at);
+    drop(conn);
+}
+
+#[tokio::test]
+async fn archives_search_finds_only_archived_cases_of_visible_teams() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let case_id = case.to_string();
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Cold,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("close");
+    basile_store::cases::set_status(
+        &mut conn,
+        case,
+        basile_domain::investigation::CaseStatus::Archived,
+        None,
+        Some(fx.user),
+    )
+    .await
+    .expect("archive");
+
+    drop(conn);
+
+    let access = basile_domain::Access {
+        platform_admin: false,
+        memberships: vec![basile_domain::Membership {
+            team_id: fx.team,
+            role: basile_domain::TeamRole::Operator,
+        }],
+    };
+    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/archives?q=")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(contains);
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/cases")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(!contains);
+
+    let access = basile_domain::Access {
+        platform_admin: false,
+        memberships: vec![],
+    };
+    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/archives")
+        .header("cookie", &cookie)
+        .body(axum::body::Body::empty())
+        .expect("build request");
+
+    let response = common::request(fx.state.clone(), request).await;
+    if response.status() == axum::http::StatusCode::FORBIDDEN {
+        return;
+    }
+
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = body_json(response).await;
+    let contains = body
+        .as_array()
+        .map(|items| {
+            items.iter().any(|item| {
+                item.get("id").and_then(serde_json::Value::as_str) == Some(case_id.as_str())
+            })
+        })
+        .unwrap_or_default();
+    assert!(!contains);
+}
+
+#[tokio::test]
+async fn retention_archives_only_cases_closed_long_ago() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let old = case_of(&fx, open(&fx).await).await;
+    let recent = case_of(&fx, open(&fx).await).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    for case in [old, recent] {
+        basile_store::cases::set_status(&mut conn, case, CaseStatus::Cold, None, Some(fx.user))
+            .await
+            .expect("close");
+    }
+    sqlx::query("UPDATE \"case\" SET closed_at = now() - interval '40 days' WHERE id = $1")
+        .bind(old)
+        .execute(&mut *conn)
+        .await
+        .expect("age the case");
+    // A cutoff in the past leaves the cases other tests close right now alone.
+    let archived = basile_store::cases::archive_stale(
+        &mut conn,
+        chrono::Utc::now() - chrono::Duration::days(30),
+    )
+    .await
+    .expect("archive");
+    assert!(archived.contains(&old));
+    assert!(!archived.contains(&recent));
+    let row = basile_store::cases::get(&mut conn, old)
+        .await
+        .expect("get")
+        .expect("case");
+    assert_eq!(&*row.status, "archived");
+    assert!(row.closed_by.is_some(), "the closing record is kept");
+}
+
+async fn archived_case_with_lead(fx: &Fx, title: &str) -> Uuid {
+    let case = case_of(fx, open(fx).await).await;
+    lead_with(fx, case, title, LeadStatus::Open).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    for status in [CaseStatus::Cold, CaseStatus::Archived] {
+        cases::set_status(&mut conn, case, status, None, Some(fx.user))
+            .await
+            .expect("status");
+    }
+    case
+}
+
+#[tokio::test]
+async fn memory_search_returns_archived_cases_of_the_team_only() {
+    let marker = format!("zz{}", Uuid::new_v4().simple());
+    let q = marker.clone();
+    let fx = fx("rows", move |_| {
+        vec![
+            calls(vec![call("m1", "memory_search", json!({ "query": q }))]),
+            say("done"),
+        ]
+    })
+    .await;
+    let other = self::fx("unused", |_| vec![say("x")]).await;
+    let mine = archived_case_with_lead(&fx, &format!("disk full {marker}")).await;
+    let theirs = archived_case_with_lead(&other, &format!("disk full {marker}")).await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+    let text = memory_texts(&steps(&fx, run_id).await).remove(0);
+    assert!(text.contains(&mine.to_string()), "{text}");
+    assert!(text.contains("archived_note"), "{text}");
+    assert!(!text.contains(&theirs.to_string()), "{text}");
+}
+
+/// The analyst's kit in the tool loop, under the `ask` kind that `open_with` creates.
+const RULE_LOOP: &[Declaration] = &[Declaration {
+    kind: "ask",
+    pipeline: None,
+    system_prompt: "Analyse.",
+    tool_kit: ToolKit::Alert,
+    writes: &[Write::Evidence, Write::Proposal],
+}];
+
+async fn run_rule_proposal(alertname: &str) -> (Fx, Uuid, Value) {
+    let alertname = alertname.to_string();
+    let fx = fx(
+        "KubePodCrashLooping fired 14 times in 30 days",
+        move |src| {
+            vec![
+                calls(vec![call(
+                    "c1",
+                    &format!("{src}__search"),
+                    json!({ "q": "x" }),
+                )]),
+                calls(vec![call_e(
+                    "m1",
+                    "propose_rule",
+                    &json!({
+                        "alertname": alertname,
+                        "change": "duration",
+                        "suggestion": "fire after 15m of restarts instead of 1m",
+                        "reason": "it resolves by itself within minutes",
+                        "evidence_id": "{E}"
+                    }),
+                )]),
+                say("done"),
+            ]
+        },
+    )
+    .await;
+    let mut toolset = snapshot(&fx).await;
+    toolset.extend(memory_tools(ToolKit::Alert));
+    toolset.sort_by(|a, b| a.name.cmp(&b.name));
+    let run_id = open_with(&fx, &toolset).await;
+    let precinct = Precinct {
+        components: RULE_LOOP,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("run");
+    let all = steps(&fx, run_id).await;
+    let answer = all
+        .iter()
+        .find(|(_, kind, _)| kind == "memory")
+        .and_then(|(_, _, payload)| payload["text"].as_str())
+        .map(|text| serde_json::from_str(text).expect("memory answer is JSON"))
+        .expect("memory step");
+    (fx, run_id, answer)
+}
+
+#[tokio::test]
+async fn analyst_proposes_a_rule_change_pending_a_human() {
+    let (fx, run_id, answer) = run_rule_proposal("KubePodCrashLooping").await;
+    assert!(answer.get("recorded").is_some(), "{answer}");
+
+    let case_id = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals = basile_store::proposals::list(
+        &mut conn,
+        &[fx.team],
+        false,
+        Some("pending"),
+        Some(case_id),
+        10,
+    )
+    .await
+    .expect("proposals");
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0].kind, "rule_suggestion");
+    assert_eq!(proposals[0].team_id, Some(fx.team));
+    assert_eq!(proposals[0].payload["change"], "duration");
+}
+
+#[tokio::test]
+async fn rule_proposal_must_name_a_rule_its_evidence_shows() {
+    let (fx, run_id, answer) = run_rule_proposal("DiskAlmostFull").await;
+    assert_eq!(
+        answer["refused"], "the evidence does not mention it",
+        "{answer}"
+    );
+
+    let case_id = case_of(&fx, run_id).await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let proposals =
+        basile_store::proposals::list(&mut conn, &[fx.team], false, None, Some(case_id), 10)
+            .await
+            .expect("proposals");
+    assert!(proposals.is_empty(), "{proposals:?}");
+}
+
+const INVESTIGATOR: Declaration = Declaration {
+    kind: "ask",
+    pipeline: None,
+    system_prompt: "Investigate.",
+    tool_kit: ToolKit::Ask,
+    writes: &[Write::Evidence, Write::Lead],
+};
+
+/// An alert analyst and an investigator, both without a pipeline so a scripted answer ends them.
+const HANDOVER: &[Declaration] = &[
+    Declaration {
+        kind: "alert",
+        pipeline: None,
+        system_prompt: "Analyse.",
+        tool_kit: ToolKit::Alert,
+        writes: &[Write::Evidence, Write::Lead],
+    },
+    INVESTIGATOR,
+];
+
+/// A succeeded analysis run on an alert case holding one lead of `status`; returns the fixture,
+/// the analysis run and the case.
+async fn analysed_alert(status: LeadStatus) -> (Fx, Uuid, Uuid) {
+    let fx = fx("rows", |_| vec![say("done"), say("confirmed")]).await;
+    let run_id = open_with(&fx, &snapshot(&fx).await).await;
+    let case_id = case_of(&fx, run_id).await;
+    sqlx::query("UPDATE \"case\" SET kind = 'alert', alert_group = id::text WHERE id = $1")
+        .bind(case_id)
+        .execute(&fx.state.pool)
+        .await
+        .expect("alert case");
+    lead_with(&fx, case_id, "a bad deploy", status).await;
+    let precinct = Precinct {
+        components: HANDOVER,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("analysis");
+    assert_eq!(get_run(&fx, run_id).await.status.to_string(), "succeeded");
+    (fx, run_id, case_id)
+}
+
+async fn runs_of(fx: &Fx, case_id: Uuid) -> Vec<basile_store::cases::Run> {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    cases::runs_for_case(&mut conn, case_id)
+        .await
+        .expect("runs")
+}
+
+#[tokio::test]
+async fn analysis_with_only_open_leads_hands_over_once_to_the_investigator() {
+    let (fx, run_id, case_id) = analysed_alert(LeadStatus::Open).await;
+    let runs = runs_of(&fx, case_id).await;
+    assert_eq!(runs.len(), 2);
+    let next = &runs[1];
+    assert_eq!(next.component.as_deref(), Some("ask"));
+    assert_eq!(next.status.to_string(), "queued");
+    let question = steps(&fx, next.id.0).await.remove(0).2;
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Confirm or refute"),
+        "{question}"
+    );
+    assert!(
+        question["leads"].as_str().unwrap().contains("a bad deploy"),
+        "{question}"
+    );
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job WHERE kind = 'detective.run' AND payload->>'run_id' = $1",
+    )
+    .bind(next.id.0.to_string())
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("jobs");
+    assert_eq!(queued, 1);
+
+    // A retried job runs the hand-over again; the analysis is no longer the latest run.
+    let precinct = Precinct {
+        components: HANDOVER,
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, run_id).await.expect("again");
+    assert_eq!(runs_of(&fx, case_id).await.len(), 2);
+}
+
+#[tokio::test]
+async fn analysis_with_a_supported_lead_does_not_hand_over() {
+    let (fx, _, case_id) = analysed_alert(LeadStatus::Supported).await;
+    assert_eq!(runs_of(&fx, case_id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn handed_over_run_is_driven_by_the_investigator() {
+    let (fx, _, case_id) = analysed_alert(LeadStatus::Open).await;
+    let next = runs_of(&fx, case_id).await[1].id.0;
+    // Without the analyst wired, only the run's own component can drive it.
+    let precinct = Precinct {
+        components: &[INVESTIGATOR],
+        ..fx.state.precinct()
+    };
+    run::execute(&precinct, next).await.expect("investigation");
+    let run = get_run(&fx, next).await;
+    assert_eq!(run.status.to_string(), "succeeded", "{:?}", run.error);
+    // The investigator's run hands nothing over, even with the lead still open.
+    assert_eq!(runs_of(&fx, case_id).await.len(), 2);
 }

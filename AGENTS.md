@@ -5,7 +5,8 @@ basile is a self-hosted SRE/Ops platform with a Rust workspace and a React web U
 `crates/store` provides Postgres persistence, sessions, audit, AI usage ledger, and a job queue.
 `crates/connectors` provides outbound LLM and MCP clients.
 `crates/precinct` is the agent engine: toolset, run loop, job worker and lead tools.
-`crates/investigator` and `crates/discovery` are component crates: a system prompt and a `Declaration` each.
+`crates/investigator`, `crates/discovery` and `crates/analyst` are component crates: a system prompt and a `Declaration` each.
+`crates/superintendent` is the platform review component: a system prompt, the brief and the proposal parser, without a run.
 A component crate depends only on `domain`, `forensics` and `precinct`; `just deps-check` enforces it.
 `crates/server` is the Axum HTTP server.
 `web/` is the React SPA.

@@ -15,7 +15,7 @@ pub async fn chat(state: &AppState, system: &str, user: &str) -> ApiResult<Compl
         .ok_or_else(|| ApiError::BadRequest("llm_not_configured"))?;
 
     let messages = vec![json!({ "role": "user", "content": user })];
-    llm.chat(system, messages, json!([]))
+    llm.chat(system, messages, json!([]), None)
         .await
         .map_err(ApiError::Internal)
 }

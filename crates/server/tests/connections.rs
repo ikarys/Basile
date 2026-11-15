@@ -104,6 +104,7 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
         model: "fake-model".to_string(),
         max_tokens: 64,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
 
     let mcp = basile_connectors::mcp::from_yaml(
@@ -175,6 +176,7 @@ async fn llm_test_records_usage_and_audit() {
         model: "fake-model".to_string(),
         max_tokens: 64,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
@@ -257,6 +259,7 @@ async fn operator_cannot_test_llm_and_no_usage_is_written() {
         model: "fake-model".to_string(),
         max_tokens: 64,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
@@ -290,6 +293,7 @@ async fn llm_test_writes_usage_and_audit_together() {
         model: "fake-model".to_string(),
         max_tokens: 64,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;

@@ -13,31 +13,17 @@ pub const MAX_LINKS: usize = 50;
 const MAX_TITLE: usize = 200;
 const MAX_REASON: usize = 500;
 
-macro_rules! string_enum {
-    ($(#[$m:meta])* $name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
-        $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum $name { $($variant),+ }
-
-        impl $name {
-            /// Stable string form used in storage and JSON.
-            pub const fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $s),+ }
-            }
-
-            /// Parse from the stable string form.
-            pub fn parse(s: &str) -> Option<Self> {
-                match s { $($s => Some(Self::$variant),)+ _ => None }
-            }
-        }
-    };
-}
-
 string_enum!(LeadStatus { Open => "open", Supported => "supported", Refuted => "refuted", Dismissed => "dismissed" });
 string_enum!(Origin { Agent => "agent", Human => "human" });
 string_enum!(Stance { For => "for", Against => "against" });
 string_enum!(Strength { Weak => "weak", Moderate => "moderate", Strong => "strong" });
-string_enum!(CaseStatus { Open => "open", Solved => "solved", Unsolved => "unsolved", Cold => "cold" });
+string_enum!(CaseStatus { Open => "open", Solved => "solved", Unsolved => "unsolved", Cold => "cold", Archived => "archived" });
+
+/// Whether an alert analysis left work for an investigation: no lead is supported and at least
+/// one is still open.
+pub fn left_open(statuses: &[LeadStatus]) -> bool {
+    !statuses.contains(&LeadStatus::Supported) && statuses.contains(&LeadStatus::Open)
+}
 
 /// Confidence in a lead, computed by `assess`, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -220,14 +206,15 @@ pub fn assess(leads: &[LeadFact], links: &[LinkFact], evidence: &[EvidenceFact])
     Assessment { scores, ambiguous }
 }
 
-/// Whether a human may move a case from one status to another.
+/// Whether a human may move a case from one status to another. Archived is final: an archived
+/// case is read-only and never reopens.
 pub fn can_transition(from: CaseStatus, to: CaseStatus) -> bool {
     use CaseStatus::*;
     matches!(
         (from, to),
         (Open, Solved | Unsolved | Cold)
             | (Solved | Unsolved, Cold)
-            | (Solved | Unsolved | Cold, Open)
+            | (Solved | Unsolved | Cold, Open | Archived)
     )
 }
 
@@ -346,6 +333,15 @@ pub fn render_leads(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn analysis_left_open_only_without_a_supported_lead() {
+        use LeadStatus::*;
+        assert!(left_open(&[Open, Refuted]));
+        assert!(!left_open(&[Open, Supported]));
+        assert!(!left_open(&[Refuted, Dismissed]));
+        assert!(!left_open(&[]));
+    }
+
     use super::*;
 
     fn ev(id: i64, admitted: bool, source: &str) -> EvidenceFact {
@@ -514,6 +510,9 @@ mod tests {
             (Solved, Open),
             (Unsolved, Open),
             (Cold, Open),
+            (Solved, Archived),
+            (Unsolved, Archived),
+            (Cold, Archived),
         ] {
             assert!(can_transition(a, b), "{a:?} -> {b:?}");
         }
@@ -522,6 +521,10 @@ mod tests {
             (Cold, Solved),
             (Solved, Unsolved),
             (Cold, Cold),
+            (Open, Archived),
+            (Archived, Open),
+            (Archived, Cold),
+            (Archived, Archived),
         ] {
             assert!(!can_transition(a, b), "{a:?} -> {b:?}");
         }

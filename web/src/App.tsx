@@ -15,11 +15,16 @@ import Teams from "./Teams";
 import Advanced from "./Advanced";
 import MapPage from "./Map";
 import McpTools from "./McpTools";
+import Alerts from "./Alerts";
 import McpServers from "./McpServers";
+import Recipes from "./Recipes";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
+import Archives from "./Archives";
+import Proposals from "./Proposals";
 import History from "./History";
 import About from "./About";
+import { NotFound, OfflineNotice, useBackendOnline } from "./Offline";
 
 type Status =
   "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
@@ -346,6 +351,7 @@ function Shell({
           ? [
               { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
               { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
+              { label: t.nav.archives, href: "/archives", icon: <ListIcon /> },
             ]
           : []),
         { label: t.nav.tools, href: "/", icon: <GridIcon /> },
@@ -361,12 +367,17 @@ function Shell({
             ]
           : []),
         ...(admin || teamAdmin
-          ? [{ label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> }]
+          ? [
+              { label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> },
+              { label: t.nav.proposals, href: "/proposals", icon: <ListIcon /> },
+              { label: t.nav.alerts, href: "/alerts", icon: <ClockIcon /> },
+            ]
           : []),
         ...(admin
           ? [
               { label: t.nav.mcpServers, href: "/platform/mcp-servers", icon: <PlugIcon /> },
               { label: t.nav.map, href: "/platform/map", icon: <GridIcon /> },
+              { label: t.nav.recipes, href: "/platform/recipes", icon: <ListIcon /> },
               { label: t.nav.advanced, href: "/platform/advanced", icon: <WrenchIcon /> },
               { label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> },
             ]
@@ -426,6 +437,10 @@ function Shell({
       <About me={me} />
     ) : path === "/history" ? (
       <History onOpen={onNavigate} />
+    ) : path === "/archives" ? (
+      <Archives onOpen={onNavigate} />
+    ) : path === "/proposals" ? (
+      <Proposals csrf={me.csrf_token} onOpen={onNavigate} />
     ) : path === "/audit" ? (
       admin ? (
         <Audit me={me} />
@@ -466,6 +481,14 @@ function Shell({
           {t.nav.advancedAdminOnly}
         </div>
       )
+    ) : path === "/platform/recipes" ? (
+      admin ? (
+        <Recipes me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.recipesAdminOnly}
+        </div>
+      )
     ) : path === "/platform/mcp-servers" ? (
       admin ? (
         <McpServers me={me} />
@@ -482,8 +505,18 @@ function Shell({
           {t.nav.mcpToolsAdminOnly}
         </div>
       )
-    ) : (
+    ) : path === "/alerts" ? (
+      admin || teamAdmin ? (
+        <Alerts me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.alertsAdminOnly}
+        </div>
+      )
+    ) : path === "/" ? (
       <Home me={me} />
+    ) : (
+      <NotFound onNavigate={onNavigate} />
     );
 
   return (
@@ -585,6 +618,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const online = useBackendOnline();
 
   const loadMe = useCallback(async () => {
     setStatus("loading");
@@ -689,6 +723,8 @@ export default function App() {
         userButtonRef={userButtonRef}
         menuRef={menuRef}
       />
+      {/* Before the first answer the "error" screen already says the server is down. */}
+      <OfflineNotice visible={!online && status === "ready"} />
     </LocaleProvider>
   );
 }

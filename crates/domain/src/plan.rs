@@ -169,7 +169,9 @@ impl PlanRefusal {
             Self::NotAnObject => {
                 "The plan must be one JSON object with entities, window, signals, sources and unknown."
             }
-            Self::Entities => "Give 1 to 5 entities, each an object with a name and a kind.",
+            Self::Entities => {
+                "Give 0 to 5 entities, each an object with a name and a kind; [] when the question names no system."
+            }
             Self::EntityName => {
                 "An entity name is 1 to 64 characters of letters, digits, - _ . / and :, as the map spells it."
             }
@@ -201,7 +203,7 @@ impl PlanRefusal {
                 "A call's arguments do not match the tool's input schema (unknown key, missing required key, wrong type or value), or exceed 4000 characters."
             }
             Self::CallTime => {
-                "When present, time.start and time.end must be two different JSON pointers to values present in arguments; code writes the window there."
+                "When present, time.start and time.end must be two different JSON pointers into arguments (for example /start, not /arguments/start); code writes the window there."
             }
         }
     }
@@ -389,6 +391,11 @@ fn calls_of(
         let Some(tool) = fields.get("tool").and_then(Value::as_str) else {
             return Err(PlanRefusal::CallTool);
         };
+        // The prompt lists tools as source/tool, so models may copy that form.
+        let tool = tool
+            .strip_prefix(source)
+            .and_then(|t| t.strip_prefix('/'))
+            .unwrap_or(tool);
         let Some(schema) = tools.iter().find(|t| t.source == source && t.tool == tool) else {
             return Err(PlanRefusal::CallTool);
         };
@@ -446,20 +453,27 @@ fn calls_of(
 }
 
 fn time_fields(time: &Value, arguments: &Value) -> Result<TimeFields, PlanRefusal> {
+    let resolves = |p: &str| arguments.pointer(p).map(|_| p.to_owned());
     let pointer = |key| {
-        time.get(key)
+        let p = time
+            .get(key)
             .and_then(Value::as_str)
-            .filter(|p| p.starts_with('/') && arguments.pointer(p).is_some())
+            .filter(|p| p.starts_with('/'))
+            .ok_or(PlanRefusal::CallTime)?;
+        // Models write pointers from the call object, so /arguments/... is a common slip.
+        resolves(p)
+            .or_else(|| {
+                p.strip_prefix("/arguments")
+                    .filter(|r| r.starts_with('/'))
+                    .and_then(resolves)
+            })
             .ok_or(PlanRefusal::CallTime)
     };
     let (start, end) = (pointer("start")?, pointer("end")?);
     if start == end {
         return Err(PlanRefusal::CallTime);
     }
-    Ok(TimeFields {
-        start: start.to_owned(),
-        end: end.to_owned(),
-    })
+    Ok(TimeFields { start, end })
 }
 
 fn fits(value: &Value, schema: &Value, depth: usize) -> bool {
@@ -556,7 +570,7 @@ fn entities_of(v: Option<&Value>) -> Result<Vec<PlanEntity>, PlanRefusal> {
     let Some(Value::Array(items)) = v else {
         return Err(PlanRefusal::Entities);
     };
-    if items.is_empty() || items.len() > PLAN_MAX_ENTITIES {
+    if items.len() > PLAN_MAX_ENTITIES {
         return Err(PlanRefusal::Entities);
     }
 
@@ -573,7 +587,7 @@ fn entities_of(v: Option<&Value>) -> Result<Vec<PlanEntity>, PlanRefusal> {
         };
 
         let name = name.trim();
-        if !plain(name, 1, NAME_MAX_CHARS) {
+        if crate::memory::check_name(name).is_err() {
             return Err(PlanRefusal::EntityName);
         }
         let Some(kind) = EntityKind::parse(kind) else {
@@ -832,7 +846,7 @@ mod tests {
 
         let mut v = valid();
         v["entities"] = json!([]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Entities));
+        assert!(check_with(v).expect("ok").entities.is_empty());
 
         let mut v = valid();
         v["entities"] = json!([
@@ -1387,5 +1401,81 @@ mod tests {
     fn plans_without_calls_still_parse() {
         let plan: Plan = serde_json::from_value(valid()).unwrap();
         assert!(plan.calls.is_empty());
+    }
+
+    #[test]
+    fn a_tool_prefixed_with_its_source_is_accepted() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([{
+            "source": "es",
+            "tool": "es/search",
+            "arguments": {"index": "logs-*", "query_body": {"from": "x", "to": "y"}},
+            "subject": "kopia",
+            "signal": "errors",
+            "time": {"start": "/query_body/from", "end": "/query_body/to"}
+        }]);
+
+        let plan = check(&v.to_string(), now(), &es_sources(), &tools).unwrap();
+        assert_eq!(plan.calls[0].tool, "search");
+    }
+
+    #[test]
+    fn a_tool_prefixed_with_another_source_is_refused() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([{
+            "source": "es",
+            "tool": "other/search",
+            "arguments": {"index": "logs-*", "query_body": {"from": "x", "to": "y"}},
+            "subject": "kopia",
+            "signal": "errors",
+            "time": {"start": "/query_body/from", "end": "/query_body/to"}
+        }]);
+
+        assert_eq!(
+            check(&v.to_string(), now(), &es_sources(), &tools),
+            Err(PlanRefusal::CallTool)
+        );
+    }
+
+    #[test]
+    fn a_time_pointer_from_the_call_object_is_accepted() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([{
+            "source": "es",
+            "tool": "search",
+            "arguments": {"index": "logs-*", "query_body": {"from": "x", "to": "y"}},
+            "subject": "kopia",
+            "signal": "errors",
+            "time": {"start": "/arguments/query_body/from", "end": "/arguments/query_body/to"}
+        }]);
+
+        let plan = check(&v.to_string(), now(), &es_sources(), &tools).unwrap();
+        assert_eq!(
+            plan.calls[0].time,
+            Some(TimeFields {
+                start: "/query_body/from".into(),
+                end: "/query_body/to".into(),
+            })
+        );
+        assert_eq!(
+            plan.calls[0].arguments["query_body"]["from"],
+            json!("2026-11-12T20:00:00Z")
+        );
+        assert_eq!(
+            plan.calls[0].arguments["query_body"]["to"],
+            json!("2026-11-13T06:00:00Z")
+        );
     }
 }

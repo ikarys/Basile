@@ -282,6 +282,13 @@ function Turn({
   const { t, formatNumber } = useI18n();
   const c = t.caseView;
   const running = !TERMINAL.includes(run.status);
+  // A model call can take a minute with no step to show; a still clock reads as a dead page.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [running]);
   const calls = steps.flatMap((s) => (s.kind === "assistant" ? (s.tool_calls ?? []) : []));
   const pipeline = steps.some((s) => s.kind === "plan");
   const modelCalls = steps.filter((s) => s.kind === "assistant" || s.kind === "plan" || s.kind === "conclusion").length;
@@ -291,7 +298,8 @@ function Turn({
   const pending = calls.filter((call) => !results.has(call.id));
   // `used.seconds` is the budget clock, read before each model call, so it misses the final answer.
   const lastStep = steps.length > 0 ? steps[steps.length - 1].created_at : run.created_at;
-  const seconds = Math.max(0, Math.round((Date.parse(lastStep) - Date.parse(run.created_at)) / 1000));
+  const end = running ? Math.max(now, Date.parse(lastStep)) : Date.parse(lastStep);
+  const seconds = Math.max(0, Math.round((end - Date.parse(run.created_at)) / 1000));
   const sourceNumber = (id: number) => {
     const index = evidence.findIndex((e) => e.id === id);
     return index < 0 ? undefined : index + 1;
@@ -578,7 +586,6 @@ export default function Conversation({
   const [focusSource, setFocusSource] = useState<number | null>(null);
   // Only the newest fetch may land; a slow older one must not undo the `end` refetch.
   const latest = useRef(0);
-  const knownEvidence = useRef(new Set<number>());
   const thread = useRef<HTMLDivElement>(null);
 
   const teamId = detail?.case.team_id ?? pickedTeam;
@@ -596,7 +603,6 @@ export default function Conversation({
     return fetchCase(id).then(
       (next) => {
         if (ticket !== latest.current) return null;
-        knownEvidence.current = new Set(next.evidence.map((e) => e.id));
         setDetail(next);
         setSteps((current) =>
           Object.fromEntries(next.runs.map((run) => [run.id, mergeSteps(current[run.id] ?? [], run.steps)])),
@@ -613,7 +619,6 @@ export default function Conversation({
 
   useEffect(() => {
     latest.current++;
-    knownEvidence.current = new Set();
     setDetail(null);
     setSteps({});
     setError(null);
@@ -633,8 +638,8 @@ export default function Conversation({
 
   useEffect(() => {
     if (streamRun === null || id === null) return;
-    // Ids already asked for, so a replayed burst of tool results costs one refetch per new row.
-    const requested = new Set<number>();
+    // Counters and evidence live on the case, not in the steps; one refetch per burst keeps them current.
+    let pending: number | undefined;
     // The browser reconnects by itself and resends Last-Event-ID; merging by seq absorbs replays.
     const source = new EventSource(
       `/api/cases/${encodeURIComponent(id)}/events?run=${encodeURIComponent(streamRun)}`,
@@ -643,24 +648,27 @@ export default function Conversation({
       try {
         const step = JSON.parse(event.data) as StepView;
         setSteps((current) => ({ ...current, [streamRun]: mergeSteps(current[streamRun] ?? [], [step]) }));
-        const row = step.evidence_id;
-        if (step.kind === "tool_result" && row !== undefined && !knownEvidence.current.has(row) && !requested.has(row)) {
-          requested.add(row);
+        pending ??= window.setTimeout(() => {
+          pending = undefined;
           void refresh();
-        }
+        }, 2000);
       } catch {
         // A frame that is not a step view is ignored; the final refetch is authoritative.
       }
     };
     source.addEventListener("end", () => {
       source.close();
+      window.clearTimeout(pending);
       void refresh();
     });
     // Transient errors reconnect natively; CLOSED means the browser gave up (401, 403, 404).
     source.onerror = () => {
       if (source.readyState === EventSource.CLOSED) setError(t.caseView.streamLost);
     };
-    return () => source.close();
+    return () => {
+      source.close();
+      window.clearTimeout(pending);
+    };
     // t changes with the locale only; reopening the stream then would be noise.
   }, [id, streamRun, refresh]);
 
@@ -826,7 +834,7 @@ export default function Conversation({
     <SideRail tabs={tabs} open={tab} onOpenChange={setTab}>
       <div className="flex h-full min-h-0 flex-col">
         {detail !== null && !discovery && (
-          <CaseBar detail={detail} csrf={me.csrf_token} onChanged={refresh} />
+          <CaseBar detail={detail} csrf={me.csrf_token} onChanged={refresh} onOpen={onOpen} />
         )}
         <div ref={thread} className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto max-w-3xl space-y-6">
@@ -889,7 +897,11 @@ export default function Conversation({
                 aria-describedby="question-count"
                 className="w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus:border-signal"
               />
-              {closed && <p className="mt-2 text-[13px] text-drift">{t.leads.closedNotice}</p>}
+              {closed && (
+                <p className="mt-2 text-[13px] text-drift">
+                  {detail.case.status === "archived" ? t.leads.archivedNotice : t.leads.closedNotice}
+                </p>
+              )}
               <div className="mt-2 flex items-center justify-between gap-3">
                 <span id="question-count" className={`text-[13px] ${length > MAX_CHARS ? "text-down" : "text-drift"}`}>
                   {t.ask.counter(formatNumber(length), formatNumber(MAX_CHARS))}

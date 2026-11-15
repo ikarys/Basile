@@ -21,6 +21,7 @@ async fn fresh_case(conn: &mut PgConnection) -> (Uuid, Uuid, cases::Case, cases:
         team.id.0,
         "why is checkout slow?",
         &[],
+        None,
         user.id.0,
         json!([]),
         json!({"max_steps": 30}),

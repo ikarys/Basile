@@ -721,6 +721,7 @@ async fn fresh_case(
         team.id.0,
         "why is checkout slow?",
         &[],
+        None,
         user.id.0,
         json!([]),
         json!({"max_steps": 30}),
@@ -1109,6 +1110,7 @@ async fn local_account_delete_cascades_and_keeps_case_authors() {
         team.id.0,
         "q",
         &[],
+        None,
         author.id.0,
         json!([]),
         json!({}),
@@ -1142,6 +1144,7 @@ async fn add_run_in_tx(
         case_id,
         question,
         connectors,
+        None,
         json!([]),
         json!({}),
         "",
@@ -1334,9 +1337,19 @@ async fn step_zero_carries_the_frozen_map() {
     let mut conn = pool.acquire().await.unwrap();
     let (team, user, _, _) = fresh_case(&mut conn).await;
 
-    let (_, run) = cases::create(&mut conn, team, "q", &[], user, json!([]), json!({}), "MAP")
-        .await
-        .unwrap();
+    let (_, run) = cases::create(
+        &mut conn,
+        team,
+        "q",
+        &[],
+        None,
+        user,
+        json!([]),
+        json!({}),
+        "MAP",
+    )
+    .await
+    .unwrap();
     let steps = cases::steps_after(&mut conn, run.id.0, -1).await.unwrap();
     assert_eq!(steps[0].payload.0["map"], "MAP");
 }
@@ -1903,6 +1916,7 @@ async fn question_payload_carries_leads() {
         case.id.0,
         "next",
         &[],
+        None,
         json!([]),
         json!({}),
         "MAP",

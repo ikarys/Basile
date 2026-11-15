@@ -983,6 +983,7 @@ async fn an_account_with_cases_is_kept_for_the_history() {
         team,
         "why?",
         &[],
+        None,
         id,
         json!([]),
         json!({"max_steps": 30}),

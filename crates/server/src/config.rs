@@ -21,7 +21,7 @@ pub struct Config {
     pub tools_file: Option<String>,
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
     pub web_dir: Option<String>,
-    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`); AI features are off when unset.
+    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`, `LLM_PLAN_REASONING_EFFORT`); AI features are off when unset.
     pub llm: Option<basile_connectors::llm::LlmConfig>,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
@@ -163,6 +163,15 @@ impl Config {
                             "LLM_TIMEOUT_SECS must be a number of seconds from 1 to 600"
                         )
                     })?;
+                let plan_effort = non_empty_var(&get, "LLM_PLAN_REASONING_EFFORT")
+                    .map(|effort| {
+                        serde_json::from_value(serde_json::Value::String(effort)).map_err(|_| {
+                            anyhow::anyhow!(
+                                "LLM_PLAN_REASONING_EFFORT must be one of none, minimal, low, medium, high, xhigh, max"
+                            )
+                        })
+                    })
+                    .transpose()?;
 
                 Some(basile_connectors::llm::LlmConfig {
                     base_url,
@@ -170,6 +179,7 @@ impl Config {
                     model,
                     max_tokens,
                     timeout: std::time::Duration::from_secs(timeout_secs),
+                    plan_effort,
                 })
             }
             None => None,
@@ -465,6 +475,33 @@ mod tests {
         assert_eq!(llm.model, "model");
         assert_eq!(llm.api_key, None);
         assert_eq!(llm.max_tokens, 4096);
+        assert_eq!(llm.plan_effort, None);
+    }
+
+    #[test]
+    fn llm_plan_reasoning_effort_parses_or_errors() {
+        let with_effort = |value: &str| {
+            Config::from_lookup(lookup(&[
+                ("DATABASE_URL", "postgres://test"),
+                ("PUBLIC_URL", "http://localhost"),
+                ("LLM_BASE_URL", "https://llm.example"),
+                ("LLM_MODEL", "model"),
+                ("LLM_PLAN_REASONING_EFFORT", value),
+            ]))
+        };
+        let llm = with_effort("medium")
+            .expect("config loads")
+            .llm
+            .expect("llm");
+        assert_eq!(
+            llm.plan_effort,
+            Some(basile_connectors::llm::ReasoningEffort::Medium)
+        );
+        let err = with_effort("fast").expect_err("unknown effort is rejected");
+        assert!(
+            err.to_string()
+                .starts_with("LLM_PLAN_REASONING_EFFORT must be one of")
+        );
     }
 
     #[test]

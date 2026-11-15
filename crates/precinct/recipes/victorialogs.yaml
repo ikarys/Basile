@@ -1,0 +1,47 @@
+# Word filters are case-sensitive in LogsQL; real lines say ERROR, Error, PANIC, FATAL.
+id: victorialogs
+kind: logs
+match: [query, hits, stream_field_values]
+escape: logsql_string
+request:
+  tool: query
+  arguments: { query: "{query}", start: "{start}", end: "{end}", limit: "{limit}" }
+  limit: 1000
+activity:
+  tool: hits
+  arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" }
+  points: 48
+# basile_count and basile_last are the field names the digest reads a pattern row's weight from.
+patterns:
+  tool: query
+  arguments:
+    query: "{query} | collapse_nums | stats by (_msg) count() basile_count, min(_time) _time, max(_time) basile_last | sort by (basile_count) | limit 200"
+    start: "{start}"
+    end: "{end}"
+signals:
+  errors:
+    - '(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*))'
+  restarts:
+    - '(i(restart) OR i("Back-off") OR i(OOMKilled))'
+  jobs:
+    - '(i(started) OR i(finished) OR i(completed) OR i(failed))'
+# A plan that names no system sweeps every stream: counts per stream, never raw lines.
+sweep:
+  request:
+    tool: stats_query_range
+    arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" }
+    points: 48
+  signals:
+    errors:
+      - '(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*)) | stats by (_stream) count() hits'
+    restarts:
+      - '(i(restart) OR i("Back-off") OR i(OOMKilled)) | stats by (_stream) count() hits'
+widening:
+  field_names: { tool: stream_field_names, arguments: { query: "*", start: "{start}", end: "{end}" } }
+  field_values: { tool: stream_field_values, arguments: { query: "*", field: "{field}", start: "{start}", end: "{end}" } }
+  field_keywords: [container, app, service, job, pod, unit]
+  selector: '{{{field}="{value}"}}'
+  plain_field_names: { tool: field_names, arguments: { query: "*", start: "{start}", end: "{end}" } }
+  plain_keywords: [namespace, pod, container, app, service, job, unit]
+  plain_selector: '"{field}":~"(?i){name}"'
+  full_text: '~"(?i){name}"'

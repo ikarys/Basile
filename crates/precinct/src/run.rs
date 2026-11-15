@@ -17,11 +17,13 @@ use basile_domain::memory::{
     check_not_bare, check_note, check_proof, has_data, selector_used,
 };
 use basile_domain::plan::Plan;
+use basile_domain::proposal::{LabelSuggestion, ProposalKind, RuleSuggestion};
 use basile_domain::run::{Budget, RunStatus, Used};
 use basile_domain::settings::Settings;
 use basile_forensics::{SIMILAR_MIN, cap, cooccur, digest, redact, render_cooccur, similar};
 use basile_store::cases::{self, NewEvidence};
 use basile_store::map::{self, Forgot};
+use basile_store::proposals::{self, NewProposal};
 use basile_store::relations::{self, NewRelation, Recorded};
 use basile_store::source_cache::{self, Cached};
 use basile_store::{PgConnection, settings, usage, users};
@@ -33,8 +35,10 @@ use uuid::Uuid;
 use crate::Precinct;
 use crate::Write;
 use crate::cache;
+use crate::handover;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
+use crate::recipe::{self, Recipe};
 use crate::toolset::{ToolKit, ToolSpec, memory_tools};
 
 mod pipeline;
@@ -47,7 +51,9 @@ const ERROR_MAX_CHARS: usize = 1_000;
 const SEARCH_LINE_CHARS: usize = 300;
 /// Longest `evidence_search` query.
 const SEARCH_QUERY_MAX_CHARS: usize = 128;
-const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
+/// Archived cases a `memory_search` returns at most.
+const ARCHIVE_HITS: i64 = 5;
+const ARCHIVE_NOTE: &str = "Past cases of your team, closed and not checked against this incident; verify before relying on them.";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
 const CUT_NOTICE: &str = "Your answer was cut by the output limit. Write the complete final answer again, shorter, without long reasoning.";
 /// Appended to an answer still cut after the retry, so the reader knows it is incomplete.
@@ -99,6 +105,8 @@ struct Ctx<'a> {
     p: &'a Precinct,
     run_id: Uuid,
     case_id: Uuid,
+    /// The case's team; `None` for a discovery case, which has no archives.
+    team_id: Option<Uuid>,
     actor: String,
     /// The system prompt of the case kind followed by the catalog of the run's source tools.
     system: String,
@@ -118,15 +126,23 @@ struct Ctx<'a> {
     history: Vec<Value>,
     /// Read once when the run starts, so an edit in the settings page never changes a run in flight.
     settings: Settings,
+    /// Active Limier recipes, read once when the run starts like `settings`.
+    recipes: Vec<Recipe>,
     budget: Budget,
     used: Used,
     base_seconds: u64,
     started: Instant,
 }
 
-/// Drive a run to a terminal state. Returns `Ok` when the run ended or was already ended; an
-/// `Err` is an infrastructure failure after which the job may be retried (the log resumes it).
+/// Drive a run to a terminal state, then queue the run it hands over to, if any. Returns `Ok`
+/// when the run ended or was already ended; an `Err` is an infrastructure failure after which the
+/// job may be retried (the log resumes the run, and the hand-over is idempotent).
 pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
+    drive(p, run_id).await?;
+    handover::after(p, run_id).await
+}
+
+async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(run) = cases::get_run(&mut conn, run_id).await? else {
         anyhow::bail!("run not found");
@@ -155,9 +171,10 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         history.extend(prompt::earlier_turn(&steps, &compact));
     }
     let settings = settings::load(&mut conn).await?;
+    let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
     let declaration = p
-        .declaration(&case.kind)
-        .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?;
+        .declaration(run.component.as_deref().unwrap_or(&case.kind))
+        .ok_or_else(|| anyhow::anyhow!("no component for run"))?;
     let toolset: Vec<ToolSpec> = serde_json::from_value(run.toolset.0.clone())?;
     let sources = sources_of(&toolset);
     let unverified = unverified_selectors(
@@ -175,6 +192,7 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let tools = prompt::tools_json(&prompt::native_tools(&toolset));
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
+        team_id: case.team_id.as_ref().map(|t| t.0),
         p,
         run_id,
         case_id,
@@ -190,6 +208,7 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         unverified,
         history,
         settings,
+        recipes,
         budget: serde_json::from_value(run.budget.0.clone())?,
         base_seconds: used.seconds,
         used,
@@ -329,7 +348,10 @@ impl Ctx<'_> {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
         let messages = self.request_messages(steps).await?;
-        let completion = match llm.chat(&self.system, messages, self.tools.clone()).await {
+        let completion = match llm
+            .chat(&self.system, messages, self.tools.clone(), None)
+            .await
+        {
             Ok(completion) => completion,
             Err(error) => {
                 self.log_model_error(&error);
@@ -366,7 +388,30 @@ impl Ctx<'_> {
             json!({ "content": completion.content, "tool_calls": listed }),
         )
         .await?;
-        Ok(None)
+        if !self.is_closing(&completion.content, &calls) {
+            return Ok(None);
+        }
+        // A report that only files its leads and memory needs no extra turn to read them back. A
+        // refused write does not reopen the turn: the model answers it with "see the report
+        // above", and that reply would replace the report; the refusal stays in the steps.
+        for call in calls {
+            self.handle_call(call).await?;
+        }
+        let steps = self.steps().await?;
+        self.conclude(&steps, &completion.content, was_cut(&completion))
+            .await
+    }
+
+    /// A final report sent together with internal writes only. The report is told apart from a
+    /// preamble by its `## ` headings, which every component asks for once leads are used.
+    fn is_closing(&self, content: &str, calls: &[Call]) -> bool {
+        content.lines().any(|l| l.starts_with("## "))
+            && calls.iter().all(|c| {
+                self.toolset
+                    .iter()
+                    .find(|s| s.name == c.name)
+                    .is_some_and(|s| s.source.is_empty() && write_of(s).is_some())
+            })
     }
 
     /// Only the class of a model error is logged: its text can echo the prompt or the response.
@@ -456,27 +501,8 @@ impl Ctx<'_> {
             return Ok(None);
         }
         let unsupported = self.unsupported(text).await?;
-        let corrected = steps.iter().any(|(kind, payload)| {
-            kind == "notice"
-                && payload["text"]
-                    .as_str()
-                    .is_some_and(|t| t.starts_with(CITATION_NOTICE))
-        });
-        if !unsupported.is_empty() && !corrected {
-            self.step("assistant", json!({ "content": text, "tool_calls": [] }))
-                .await?;
-            let ids = unsupported
-                .iter()
-                .map(|id| format!("E-{id}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.step(
-                "notice",
-                json!({ "text": format!("{CITATION_NOTICE} {ids}. Cite only evidence ids you were given, or drop the claim.") }),
-            )
-            .await?;
-            return Ok(None);
-        }
+        // No retry on a bad citation: the reply replaced the whole report with a partial fix.
+        // The ids are recorded and the UI flags them.
         let text = self.with_confidence(text).await?;
         self.step(
             "conclusion",
@@ -519,7 +545,10 @@ impl Ctx<'_> {
         let answer = match self.p.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
-                match llm.chat(&self.system, messages, self.tools.clone()).await {
+                match llm
+                    .chat(&self.system, messages, self.tools.clone(), None)
+                    .await
+                {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
                         let mut text = completion.content.clone();
@@ -1005,8 +1034,22 @@ impl Ctx<'_> {
         let Some(evidence) = found else {
             return refuse("No such evidence in this case.");
         };
+        let filtered;
+        let raw = match &args["filter"] {
+            Value::Null => evidence.raw.0.as_str(),
+            Value::String(filter) if !filter.chars().any(char::is_control) => {
+                match jq_lines(&evidence.raw.0, filter) {
+                    Ok(lines) => {
+                        filtered = lines;
+                        filtered.as_str()
+                    }
+                    Err(message) => return refuse(&message),
+                }
+            }
+            _ => return refuse("filter must be a jq path without control characters."),
+        };
         Ok(search_page(
-            &evidence.raw.0,
+            raw,
             query,
             page,
             id,
@@ -1027,6 +1070,8 @@ impl Ctx<'_> {
             "memory_forget" => self.memory_forget(&mut conn, &sources, args).await,
             "memory_relate" => self.memory_relate(&mut conn, args).await,
             "memory_propose" => self.propose(&mut conn, args, &sources).await,
+            "propose_label" => self.propose_label(&mut conn, args, &sources).await,
+            "propose_rule" => self.propose_rule(&mut conn, args).await,
             _ => Ok(json!({ "refused": "Unknown memory tool." })),
         }
     }
@@ -1061,8 +1106,19 @@ impl Ctx<'_> {
             .map(|n| json!({ "source": n.source, "body": n.body }))
             .collect::<Vec<_>>();
 
+        let archived = self.archived_hits(conn, &query).await?;
+        let with_archives = |mut result: Value| {
+            if !archived.is_empty() {
+                result["archived_cases"] = Value::from(archived.clone());
+                result["archived_note"] = Value::from(ARCHIVE_NOTE);
+            }
+            result
+        };
+
         if !aliases.is_empty() || !notes.is_empty() {
-            return Ok(json!({ "aliases": aliases_json, "notes": notes_json }));
+            return Ok(with_archives(
+                json!({ "aliases": aliases_json, "notes": notes_json }),
+            ));
         }
 
         // The fuzzy fallback runs only when the exact search found nothing, so a hit is never diluted.
@@ -1090,11 +1146,38 @@ impl Ctx<'_> {
             .map(|(entity, kind, score)| format!("{entity} ({kind}) [similar name, {score:.2}]"))
             .collect::<Vec<_>>();
 
-        Ok(json!({
+        Ok(with_archives(json!({
             "aliases": aliases_json,
             "notes": notes_json,
             "similar": lines,
-        }))
+        })))
+    }
+
+    /// Archived cases of the run's team matching `query`, the current case excluded.
+    async fn archived_hits(
+        &self,
+        conn: &mut PgConnection,
+        query: &str,
+    ) -> anyhow::Result<Vec<Value>> {
+        let Some(team) = self.team_id else {
+            return Ok(Vec::new());
+        };
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let hits = cases::search_archived(conn, &[team], query, None, None, ARCHIVE_HITS).await?;
+        Ok(hits
+            .into_iter()
+            .filter(|hit| hit.id != self.case_id)
+            .map(|hit| {
+                json!({
+                    "case_id": hit.id,
+                    "question": hit.question,
+                    "closed_at": hit.closed_at,
+                    "retained_lead": hit.retained_lead,
+                })
+            })
+            .collect())
     }
 
     async fn memory_forget(
@@ -1303,6 +1386,158 @@ impl Ctx<'_> {
         Ok(json!({ "stored": stored, "refused": refused }))
     }
 
+    /// Record a pending label suggestion grounded in one admitted evidence row.
+    async fn propose_label(
+        &self,
+        conn: &mut PgConnection,
+        args: &Value,
+        sources: &[String],
+    ) -> anyhow::Result<Value> {
+        let source = cases::scrub(str_arg(args, "source").trim());
+        let target = redact(&cases::scrub(str_arg(args, "target").trim()));
+        let key = cases::scrub(str_arg(args, "key").trim());
+        let value = redact(&cases::scrub(str_arg(args, "value").trim()));
+        let reason = redact(&cases::scrub(str_arg(args, "reason").trim()));
+        let suggestion = LabelSuggestion {
+            source,
+            target,
+            key,
+            value,
+            reason,
+        };
+
+        if let Err(refusal) = suggestion.check(sources) {
+            return Ok(json!({ "refused": refusal.message() }));
+        }
+
+        let evidence_id = match self
+            .cited_evidence(conn, args, Some(&suggestion.source), &suggestion.target)
+            .await?
+        {
+            Ok(id) => id,
+            Err(refusal) => return Ok(json!({ "refused": refusal })),
+        };
+
+        let fingerprint = suggestion.fingerprint();
+        let payload = serde_json::to_value(&suggestion)?;
+        let id = proposals::propose(
+            conn,
+            NewProposal {
+                kind: ProposalKind::LabelSuggestion,
+                team_id: self.team_id,
+                case_id: Some(self.case_id),
+                run_id: Some(self.run_id),
+                fingerprint: &fingerprint,
+                payload,
+                justification: &[evidence_id],
+            },
+        )
+        .await?;
+
+        let Some(id) = id else {
+            return Ok(json!({
+                "refused": "this suggestion was already made, approved or rejected"
+            }));
+        };
+
+        Ok(json!({
+            "recorded": format!("proposal {id} recorded; a human decides it")
+        }))
+    }
+
+    /// Record a pending alert-rule suggestion grounded in one admitted evidence row that names the rule.
+    async fn propose_rule(&self, conn: &mut PgConnection, args: &Value) -> anyhow::Result<Value> {
+        let alertname = cases::scrub(str_arg(args, "alertname").trim());
+        let change = cases::scrub(str_arg(args, "change").trim());
+        let suggestion = redact(&cases::scrub(str_arg(args, "suggestion").trim()));
+        let reason = redact(&cases::scrub(str_arg(args, "reason").trim()));
+        let suggestion = RuleSuggestion {
+            alertname,
+            change,
+            suggestion,
+            reason,
+        };
+
+        if let Err(refusal) = suggestion.check() {
+            return Ok(json!({ "refused": refusal.message() }));
+        }
+
+        let evidence_id = match self
+            .cited_evidence(conn, args, None, &suggestion.alertname)
+            .await?
+        {
+            Ok(id) => id,
+            Err(refusal) => return Ok(json!({ "refused": refusal })),
+        };
+
+        let fingerprint = suggestion.fingerprint();
+        let payload = serde_json::to_value(&suggestion)?;
+        let id = proposals::propose(
+            conn,
+            NewProposal {
+                kind: ProposalKind::RuleSuggestion,
+                team_id: self.team_id,
+                case_id: Some(self.case_id),
+                run_id: Some(self.run_id),
+                fingerprint: &fingerprint,
+                payload,
+                justification: &[evidence_id],
+            },
+        )
+        .await?;
+
+        let Some(id) = id else {
+            return Ok(json!({
+                "refused": "this suggestion was already made, approved or rejected"
+            }));
+        };
+
+        Ok(json!({
+            "recorded": format!("proposal {id} recorded; a human decides it")
+        }))
+    }
+
+    /// Validate that the cited evidence is admitted, in this case, from `source` when given,
+    /// and contains `needle`.
+    async fn cited_evidence(
+        &self,
+        conn: &mut PgConnection,
+        args: &Value,
+        source: Option<&str>,
+        needle: &str,
+    ) -> anyhow::Result<Result<i64, String>> {
+        let Some(evidence_id) = args["evidence_id"].as_i64() else {
+            return Ok(Err("evidence not found in this case".into()));
+        };
+
+        let Some(evidence) = cases::get_evidence(conn, evidence_id).await? else {
+            return Ok(Err("evidence not found in this case".into()));
+        };
+
+        if evidence.case_id.0 != self.case_id {
+            return Ok(Err("evidence not found in this case".into()));
+        }
+
+        if evidence.admission.to_string() != "admitted" {
+            return Ok(Err(format!("E-{evidence_id} was rejected by a human")));
+        }
+
+        if source.is_some_and(|source| evidence.source.to_string() != source) {
+            return Ok(Err("the evidence comes from another source".into()));
+        }
+
+        if !evidence
+            .raw
+            .0
+            .to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
+        {
+            return Ok(Err("the evidence does not mention it".into()));
+        }
+
+        Ok(Ok(evidence_id))
+    }
+
     /// Check and store one entry under the proof rule. The same trimmed values are checked and
     /// stored; the stored ones are redacted, the proof is checked on the unredacted selector
     /// because that is what the evidence arguments hold. The error is the sentence for the model.
@@ -1349,7 +1584,7 @@ impl Ctx<'_> {
 
         let (entity, selector) = (redact(&entity), redact(&selector));
         if entity.chars().count() > ENTITY_MAX_CHARS {
-            return Err(Refusal::EntityLength.message());
+            return Err(Refusal::EntityName.message());
         }
         if selector.chars().count() > SELECTOR_MAX_CHARS {
             return Err(Refusal::SelectorLength.message());
@@ -1374,6 +1609,39 @@ impl Ctx<'_> {
 /// JSON, even after a line of prose or cut at capture, is pretty-printed first so a one-line
 /// answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
 /// header included.
+/// Records of a raw made of JSON lines (two or more non-empty lines, each a JSON value).
+fn json_lines(raw: &str) -> Option<Vec<Value>> {
+    let records = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (records.len() > 1).then_some(records)
+}
+
+/// The outputs of a jq path over a JSON raw, one compact value per line, as jq prints them:
+/// JSON lines are separate inputs, like a jq stream.
+fn jq_lines(raw: &str, filter: &str) -> Result<String, String> {
+    let inputs = json_lines(raw)
+        .or_else(|| {
+            serde_json::from_str::<Value>(raw)
+                .ok()
+                .or_else(|| basile_forensics::embedded_json(raw))
+                .or_else(|| basile_forensics::truncated_json(raw))
+                .map(|value| vec![value])
+        })
+        .ok_or("This evidence is not JSON; use query instead of filter.")?;
+    let mut out = String::new();
+    for input in &inputs {
+        for value in basile_forensics::jq_path(input, filter)? {
+            out.push_str(&value.to_string());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 fn search_page(
     raw: &str,
     query: Option<&str>,
@@ -1384,9 +1652,7 @@ fn search_page(
 ) -> String {
     // JSON lines (VictoriaLogs, Loki raw) are one record per line already; pretty-printing
     // would keep only the first object.
-    let non_empty = || raw.lines().filter(|l| !l.trim().is_empty());
-    let json_lines = non_empty().nth(1).is_some()
-        && non_empty().all(|l| serde_json::from_str::<Value>(l).is_ok());
+    let json_lines = json_lines(raw).is_some();
     let pretty = (!json_lines)
         .then(|| {
             basile_forensics::embedded_json(raw)
@@ -1586,6 +1852,7 @@ fn write_of(spec: &ToolSpec) -> Option<Write> {
     match spec.tool.as_str() {
         "memory_search" | "evidence_search" => None,
         tool if leads::is_lead_tool(tool) => Some(Write::Lead),
+        "propose_label" | "propose_rule" => Some(Write::Proposal),
         _ => Some(Write::Learned),
     }
 }
@@ -1647,6 +1914,7 @@ mod tests {
         assert_eq!(write_of(&spec("", "lead_open")), Some(Write::Lead));
         assert_eq!(write_of(&spec("", "memory_remember")), Some(Write::Learned));
         assert_eq!(write_of(&spec("", "memory_propose")), Some(Write::Learned));
+        assert_eq!(write_of(&spec("", "propose_label")), Some(Write::Proposal));
         assert_eq!(write_of(&spec("", "memory_unknown")), Some(Write::Learned));
     }
 
@@ -1670,6 +1938,32 @@ mod tests {
         let some = search_page(&raw, Some("LINE 4"), 0, 7, 2, 3000);
         assert!(some.starts_with("[search] evidence 7: 1 matching lines of 5; page 0 of 1."));
         assert!(some.ends_with("\n4: line 4"), "{some}");
+    }
+
+    #[test]
+    fn jq_lines_reads_documents_and_json_line_streams() {
+        let doc = r#"{"items":[{"name":"a"},{"name":"b"}]}"#;
+        assert_eq!(
+            jq_lines(doc, ".items[].name").as_deref(),
+            Ok("\"a\"\n\"b\"\n")
+        );
+        let stream = "{\"level\":\"info\"}\n\n{\"level\":\"error\"}";
+        assert_eq!(
+            jq_lines(stream, ".level").as_deref(),
+            Ok("\"info\"\n\"error\"\n")
+        );
+        let embedded = "HTTP 200\n{\"up\":true}";
+        assert_eq!(jq_lines(embedded, ".up").as_deref(), Ok("true\n"));
+        assert!(
+            jq_lines("plain text", ".a")
+                .unwrap_err()
+                .contains("not JSON")
+        );
+        assert!(
+            jq_lines(doc, ".items | length")
+                .unwrap_err()
+                .contains("unexpected character")
+        );
     }
 
     #[test]

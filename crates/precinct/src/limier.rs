@@ -1,236 +1,169 @@
-//! Pure part of Limier: deterministic MCP argument construction and listing-result parsing.
+//! Pure part of Limier: MCP argument construction from a recipe and listing-result parsing.
 //!
-//! Metrics templates assume kube-state-metrics and cAdvisor metric names on Kubernetes,
-//! except `Activity`, which matches any metric whose name contains the entity.
+//! The query templates live in the recipes (`crate::recipe`); this module only decides which
+//! template serves which signal and how listing results become candidate selectors.
 
-use basile_domain::plan::{Signal, Window, regex_literal};
-use basile_forensics::{PATTERN_COUNT, PATTERN_LAST, SIMILAR_MIN, similar};
-use chrono::{DateTime, SecondsFormat, Utc};
-use serde_json::{Value, json};
+use basile_domain::plan::{Signal, TimeFields, Window, at_window};
+use basile_forensics::{SIMILAR_MIN, similar};
+use serde_json::Value;
 
-/// Which adapter a source gets, read from the tool names it offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backend {
-    Metrics,
-    Logs,
+use crate::recipe::{Recipe, Template, Widening, fill};
+
+/// The first recipe whose matched tools the source all offers.
+pub fn recipe_for<'a>(recipes: &'a [Recipe], tools: &[&str]) -> Option<&'a Recipe> {
+    recipes.iter().find(|recipe| recipe.matches(tools))
 }
 
-/// `Metrics` when the tools include "query_range" and "series"; else `Logs` when they include
-/// "query", "hits" and "stream_field_values"; else None.
-pub fn backend(tools: &[&str]) -> Option<Backend> {
-    if tools.contains(&"query_range") && tools.contains(&"series") {
-        return Some(Backend::Metrics);
-    }
-    if tools.contains(&"query") && tools.contains(&"hits") && tools.contains(&"stream_field_values")
-    {
-        return Some(Backend::Logs);
-    }
-    None
-}
-
-/// One source request.
+/// One source request; `time` names the argument slots `baseline` moves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub tool: String,
     pub arguments: Value,
     pub signal: Signal,
+    pub time: Option<TimeFields>,
 }
 
-/// Labels whose value often carries a workload name when the metric name does not.
-pub const NAME_LABELS: [&str; 9] = [
-    "namespace",
-    "exported_namespace",
-    "pod",
-    "container",
-    "job",
-    "exported_job",
-    "service",
-    "app",
-    "persistentvolumeclaim",
-];
-/// Metrics points per series in the window.
-pub const MAX_POINTS: i64 = 300;
-/// Lines per logs query.
-pub const LOG_LIMIT: u64 = 1000;
-/// Buckets of a hits request.
-pub const HITS_BUCKETS: i64 = 48;
 /// Stream fields listed when widening.
 pub const MAX_FIELDS: usize = 4;
 /// Candidate selectors returned when widening.
 pub const MAX_CANDIDATES: usize = 3;
+/// Plain log fields matched by one probe.
+pub const MAX_PLAIN_FIELDS: usize = 8;
 
-/// Step in whole seconds so the window holds at most `buckets` steps: ceil(len / buckets), at least 1, formatted "<n>s".
-pub fn step(window: &Window, buckets: i64) -> String {
-    let secs = (window.end - window.start).num_seconds();
-    if secs <= 0 || buckets <= 0 {
-        return "1s".to_string();
+fn request(
+    template: &Template,
+    values: &[(&str, &str)],
+    signal: Signal,
+    window: &Window,
+) -> Request {
+    let rendered = template.render(values, window);
+    Request {
+        tool: rendered.tool,
+        arguments: rendered.arguments,
+        signal,
+        time: rendered.time,
     }
-    let step = if buckets >= secs {
-        1
-    } else {
-        (secs + buckets - 1) / buckets
-    };
-    format!("{step}s")
 }
 
-/// Metrics requests for one entity and signal. `alias` is a full selector already checked by the caller (not bare); only `Activity` uses it.
+/// Metrics requests for one entity and signal. `alias` is a full selector already checked by
+/// the caller (not bare); only `Activity` uses it, in place of the recipe's queries.
 pub fn metrics_requests(
+    recipe: &Recipe,
     name: &str,
     alias: Option<&str>,
     signal: Signal,
     window: &Window,
 ) -> Vec<Request> {
-    let n = regex_literal(name);
-    let queries = match signal {
-        Signal::Errors => vec![format!(
-            "sum by (__name__) ({{__name__=~\"{n}.*(error|fail|failed).*\"}})"
-        )],
-        Signal::Restarts => vec![format!(
-            "kube_pod_container_status_restarts_total{{pod=~\"{n}.*\"}}"
-        )],
-        Signal::Jobs => vec![
-            format!("kube_job_status_failed{{job_name=~\"{n}.*\"}}"),
-            format!("kube_job_status_succeeded{{job_name=~\"{n}.*\"}}"),
-            format!("kube_cronjob_status_last_schedule_time{{cronjob=~\"{n}.*\"}}"),
-        ],
-        Signal::Saturation => vec![
-            format!("container_memory_working_set_bytes{{pod=~\"{n}.*\"}}"),
-            format!("rate(container_cpu_usage_seconds_total{{pod=~\"{n}.*\"}}[5m])"),
-        ],
-        Signal::Availability => vec![
-            format!("up{{job=~\"{n}.*\"}}"),
-            format!("kube_pod_status_phase{{pod=~\"{n}.*\", phase!=\"Running\"}}"),
-        ],
-        Signal::Activity => vec![match alias {
-            Some(alias) => alias.to_string(),
-            None => std::iter::once(format!("{{__name__=~\".*{n}.*\"}}"))
-                .chain(
-                    NAME_LABELS
-                        .iter()
-                        .map(|label| format!(" or {{{label}=~\"(?i).*{n}.*\"}}")),
-                )
-                .collect::<Vec<_>>()
-                .join(""),
-        }],
+    let name = recipe.name(name);
+    let queries: Vec<String> = match (signal, alias) {
+        (Signal::Activity, Some(alias)) => vec![alias.to_string()],
+        _ => recipe
+            .queries(signal)
+            .iter()
+            .map(|query| fill(query, &[("name", &name)]))
+            .collect(),
     };
     queries
-        .into_iter()
-        .map(|query| Request {
-            tool: "query_range".to_string(),
-            arguments: metric_arguments(&query, window),
-            signal,
+        .iter()
+        .map(|query| request(&recipe.request, &[("query", query)], signal, window))
+        .collect()
+}
+
+/// Logs requests for one selector (a LogsQL filter already proven or built by `candidates`)
+/// and signal: `Activity` uses the recipe's activity template on the bare selector, any other
+/// signal gets one request per signal part. A signal without parts gives none.
+pub fn logs_requests(
+    recipe: &Recipe,
+    selector: &str,
+    signal: Signal,
+    window: &Window,
+) -> Vec<Request> {
+    if signal == Signal::Activity {
+        return recipe
+            .activity
+            .iter()
+            .map(|template| request(template, &[("query", selector)], signal, window))
+            .collect();
+    }
+    recipe
+        .queries(signal)
+        .iter()
+        .map(|part| {
+            let part = fill(part, &[]);
+            let query = [selector, part.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            request(&recipe.request, &[("query", &query)], signal, window)
         })
         .collect()
 }
 
-/// Message patterns kept by `patterns_request`, rarest first.
-pub const MAX_PATTERNS: usize = 200;
-
-/// Every message pattern of a selector over the window, counted server-side, with its first and
-/// last occurrence. Signal words miss the context of an incident (a night batch that filled a
-/// disk logs at info level); this reaches it without reading every line.
-pub fn patterns_request(selector: &str, window: &Window) -> Request {
-    Request {
-        tool: "query".to_string(),
-        arguments: json!({
-            "query": format!(
-                "{selector} | collapse_nums | stats by (_msg) count() {PATTERN_COUNT}, min(_time) _time, max(_time) {PATTERN_LAST} | sort by ({PATTERN_COUNT}) | limit {MAX_PATTERNS}"
-            ),
-            "start": ts(window.start),
-            "end": ts(window.end),
-        }),
-        signal: Signal::Activity,
-    }
+/// Every message pattern of a proven selector over the window; none when the recipe has no
+/// `patterns` template. Signal words miss the context of an incident (a night batch that filled
+/// a disk logs at info level); this reaches it without reading every line.
+pub fn patterns_requests(recipe: &Recipe, selector: &str, window: &Window) -> Vec<Request> {
+    recipe
+        .patterns
+        .iter()
+        .map(|template| request(template, &[("query", selector)], Signal::Activity, window))
+        .collect()
 }
 
-/// Logs requests for one selector (a LogsQL filter already proven or built by `candidates`) and signal.
-pub fn logs_requests(selector: &str, signal: Signal, window: &Window) -> Vec<Request> {
-    // Word filters are case-sensitive in LogsQL; real lines say ERROR, Error, PANIC, FATAL.
-    let signal_part = match signal {
-        Signal::Errors => Some(
-            "(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i(\"timed out\") OR i(terminat*) OR i(kill*))",
-        ),
-        Signal::Restarts => Some("(i(restart) OR i(\"Back-off\") OR i(OOMKilled))"),
-        Signal::Jobs => Some("(i(started) OR i(finished) OR i(completed) OR i(failed))"),
-        Signal::Activity => None,
-        Signal::Saturation | Signal::Availability => return Vec::new(),
+/// Sweep requests for `signal` over every series or stream; none without a sweep section.
+pub fn sweep_requests(recipe: &Recipe, signal: Signal, window: &Window) -> Vec<Request> {
+    let Some(sweep) = &recipe.sweep else {
+        return Vec::new();
     };
-    let mut parts = Vec::new();
-    if !selector.is_empty() {
-        parts.push(selector.to_string());
-    }
-    if let Some(part) = signal_part {
-        parts.push(part.to_string());
-    }
-    let query = parts.join(" ");
-    match signal {
-        Signal::Activity => vec![Request {
-            tool: "hits".to_string(),
-            arguments: json!({
-                "query": query,
-                "start": ts(window.start),
-                "end": ts(window.end),
-                "step": step(window, HITS_BUCKETS)
-            }),
-            signal,
-        }],
-        _ => vec![Request {
-            tool: "query".to_string(),
-            arguments: json!({
-                "query": query,
-                "start": ts(window.start),
-                "end": ts(window.end),
-                "limit": LOG_LIMIT
-            }),
-            signal,
-        }],
-    }
+    let template = sweep.request.as_ref().unwrap_or(&recipe.request);
+    sweep
+        .signals
+        .get(signal.as_str())
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|query| request(template, &[("query", &fill(query, &[]))], signal, window))
+        .collect()
 }
 
-/// The same request over `window.baseline()` (only start and end change).
+/// The same request over `window.baseline()`: only the `time` slots move; without them the
+/// request is returned unchanged.
 pub fn baseline(request: &Request, window: &Window) -> Request {
-    let base = window.baseline();
-    let arguments = match request.arguments.as_object() {
-        Some(object) => {
-            let mut object = object.clone();
-            object.insert("start".into(), Value::String(ts(base.start)));
-            object.insert("end".into(), Value::String(ts(base.end)));
-            Value::Object(object)
-        }
+    let arguments = match &request.time {
+        Some(time) => at_window(&request.arguments, time, &window.baseline()),
         None => request.arguments.clone(),
     };
     Request {
-        tool: request.tool.clone(),
         arguments,
-        signal: request.signal,
+        ..request.clone()
     }
 }
 
 /// Widening, logs: list the stream field names over the window.
-pub fn field_names_request(window: &Window) -> Request {
-    Request {
-        tool: "stream_field_names".to_string(),
-        arguments: json!({
-            "query": "*",
-            "start": ts(window.start),
-            "end": ts(window.end)
-        }),
-        signal: Signal::Activity,
-    }
+pub fn field_names_request(widening: &Widening, window: &Window) -> Request {
+    request(&widening.field_names, &[], Signal::Activity, window)
 }
 
 /// Field names from a `stream_field_names` result whose name contains (case-insensitive) one of
-/// "container", "app", "service", "job", "pod", "unit" (systemd journal), ordered by that keyword order then result order;
-/// names must match [A-Za-z0-9_.-]{1,128}; at most MAX_FIELDS. Unparsable input gives an empty list.
+/// the recipe's `field_keywords`, ordered by keyword order then result order; names must match
+/// [A-Za-z0-9_.-]{1,128}; at most MAX_FIELDS. Unparsable input gives an empty list.
 ///
 /// Namespace fields are ignored even when they contain "pod".
-pub fn pick_fields(raw: &str) -> Vec<String> {
+pub fn pick_fields(widening: &Widening, raw: &str) -> Vec<String> {
     let mut scored = Vec::new();
     for (index, name) in listing_values(raw).into_iter().enumerate() {
         if !valid_field_name(&name) {
             continue;
         }
-        if let Some(keyword) = pick_keyword_index(&name) {
+        let lower = name.to_lowercase();
+        if lower.contains("namespace") {
+            continue;
+        }
+        if let Some(keyword) = widening
+            .field_keywords
+            .iter()
+            .position(|keyword| lower.contains(keyword.as_str()))
+        {
             scored.push((keyword, index, name));
         }
     }
@@ -243,32 +176,32 @@ pub fn pick_fields(raw: &str) -> Vec<String> {
 }
 
 /// Widening, logs: list the values of one stream field over the window.
-pub fn field_values_request(field: &str, window: &Window) -> Request {
-    Request {
-        tool: "stream_field_values".to_string(),
-        arguments: json!({
-            "query": "*",
-            "field": field,
-            "start": ts(window.start),
-            "end": ts(window.end)
-        }),
-        signal: Signal::Activity,
-    }
+pub fn field_values_request(widening: &Widening, field: &str, window: &Window) -> Request {
+    request(
+        &widening.field_values,
+        &[("field", field)],
+        Signal::Activity,
+        window,
+    )
 }
 
-/// Selectors `{<field>="<value>"}` for the values of a `stream_field_values` result whose `similar(name, value)` is at least
-/// SIMILAR_MIN, best score first (ties: result order), at most MAX_CANDIDATES. Values longer than 256 chars or holding a
-/// control character are dropped; `\` and `"` in a value are escaped. A field failing the pick_fields name rule gives none.
-pub fn candidates(raw: &str, field: &str, name: &str) -> Vec<String> {
+/// Selectors from the recipe's `selector` template for the values of a `stream_field_values`
+/// result whose `similar(name, value)` is at least SIMILAR_MIN, best score first (ties: result
+/// order), at most MAX_CANDIDATES. Values longer than 256 chars or holding a control character
+/// are dropped; a value is escaped by the recipe. A field failing the pick_fields name rule gives none.
+pub fn candidates(
+    recipe: &Recipe,
+    widening: &Widening,
+    raw: &str,
+    field: &str,
+    name: &str,
+) -> Vec<String> {
     if !valid_field_name(field) {
         return Vec::new();
     }
     let mut scored = Vec::new();
     for (index, value) in listing_values(raw).into_iter().enumerate() {
-        if value.chars().count() > 256 {
-            continue;
-        }
-        if value.chars().any(char::is_control) {
+        if value.chars().count() > 256 || value.chars().any(char::is_control) {
             continue;
         }
         let score = similar(name, &value);
@@ -280,74 +213,62 @@ pub fn candidates(raw: &str, field: &str, name: &str) -> Vec<String> {
     scored
         .into_iter()
         .take(MAX_CANDIDATES)
-        .map(|(_, _, value)| format!("{{{}=\"{}\"}}", field, escape_logs_string(&value)))
+        .map(|(_, _, value)| {
+            fill(
+                &widening.selector,
+                &[("field", field), ("value", &recipe.value(&value))],
+            )
+        })
         .collect()
 }
 
-/// Plain log fields matched by one probe.
-pub const MAX_PLAIN_FIELDS: usize = 8;
-
 /// Widening probe: list all field names (not only stream fields) over the window.
-pub fn plain_field_names_request(window: &Window) -> Request {
-    Request {
-        tool: "field_names".into(),
-        arguments: json!({
-            "query": "*",
-            "start": ts(window.start),
-            "end": ts(window.end),
-        }),
-        signal: Signal::Activity,
-    }
+pub fn plain_field_names_request(widening: &Widening, window: &Window) -> Request {
+    request(&widening.plain_field_names, &[], Signal::Activity, window)
 }
 
-/// Pick workload-identifier-like plain field names from a field_names response, in response order, deduplicated and capped.
-pub fn pick_plain_fields(raw: &str) -> Vec<String> {
+/// Plain field names containing one of the recipe's `plain_keywords`, in response order,
+/// deduplicated and capped; names starting with `_` are internal and skipped.
+pub fn pick_plain_fields(widening: &Widening, raw: &str) -> Vec<String> {
     let mut out = Vec::new();
-
     for value in listing_values(raw) {
-        if !valid_field_name(&value) {
+        if !valid_field_name(&value) || value.starts_with('_') {
             continue;
         }
-
-        if value.starts_with('_') {
-            continue;
-        }
-
         let lower = value.to_lowercase();
-        let interesting = [
-            "namespace",
-            "pod",
-            "container",
-            "app",
-            "service",
-            "job",
-            "unit",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle));
-
+        let interesting = widening
+            .plain_keywords
+            .iter()
+            .any(|keyword| lower.contains(keyword.as_str()));
         if interesting && out.len() < MAX_PLAIN_FIELDS && !out.contains(&value) {
             out.push(value);
         }
     }
-
     out
 }
 
-/// A LogsQL filter matching lines where any of `fields` contains `name`, case-insensitive; renamed copies of a field across teams are matched by the same probe.
-pub fn plain_selector(fields: &[String], name: &str) -> Option<String> {
-    if fields.is_empty() || name.is_empty() {
+/// A filter matching lines where any of `fields` contains `name`, case-insensitive; renamed
+/// copies of a field across teams are matched by the same probe.
+pub fn plain_selector(
+    recipe: &Recipe,
+    widening: &Widening,
+    fields: &[String],
+    name: &str,
+) -> Option<String> {
+    if name.is_empty() {
         return None;
     }
-
-    let pattern = escape_logs_string(&format!("(?i){}", regex_literal(name)));
-
+    let name = recipe.name(name);
     let terms: Vec<String> = fields
         .iter()
         .filter(|field| valid_field_name(field.as_str()))
-        .map(|field| format!("\"{}\":~\"{}\"", field, pattern))
+        .map(|field| {
+            fill(
+                &widening.plain_selector,
+                &[("field", field), ("name", &name)],
+            )
+        })
         .collect();
-
     if terms.is_empty() {
         None
     } else {
@@ -355,31 +276,12 @@ pub fn plain_selector(fields: &[String], name: &str) -> Option<String> {
     }
 }
 
-/// Last resort: match `_msg` containing `name`, case-insensitive.
-pub fn full_text_selector(name: &str) -> Option<String> {
+/// Last resort: match the message containing `name`, case-insensitive.
+pub fn full_text_selector(recipe: &Recipe, widening: &Widening, name: &str) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-
-    let pattern = escape_logs_string(&format!("(?i){}", regex_literal(name)));
-    Some(format!("~\"{}\"", pattern))
-}
-
-fn ts(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-fn metric_arguments(query: &str, window: &Window) -> Value {
-    json!({
-        "query": query,
-        "start": ts(window.start),
-        "end": ts(window.end),
-        "step": step(window, MAX_POINTS)
-    })
-}
-
-fn escape_logs_string(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    Some(fill(&widening.full_text, &[("name", &recipe.name(name))]))
 }
 
 fn listing_values(raw: &str) -> Vec<String> {
@@ -406,21 +308,31 @@ fn valid_field_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
 }
 
-fn pick_keyword_index(name: &str) -> Option<usize> {
-    let lower = name.to_lowercase();
-    // Namespace fields are not widening candidates even when they contain "pod".
-    if lower.contains("namespace") {
-        return None;
-    }
-    ["container", "app", "service", "job", "pod", "unit"]
-        .iter()
-        .position(|keyword| lower.contains(keyword))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use crate::recipe::{Kind, builtins, step};
+    use chrono::{DateTime, Duration, Utc};
+    use serde_json::json;
+
+    fn vm() -> &'static Recipe {
+        &builtins()[0]
+    }
+
+    fn vl() -> &'static Recipe {
+        &builtins()[1]
+    }
+
+    fn widening() -> &'static Widening {
+        vl().widening.as_ref().unwrap()
+    }
+
+    fn time() -> Option<TimeFields> {
+        Some(TimeFields {
+            start: "/start".to_string(),
+            end: "/end".to_string(),
+        })
+    }
 
     fn window() -> Window {
         let start = DateTime::parse_from_rfc3339("2026-11-11T20:00:00Z")
@@ -433,34 +345,36 @@ mod tests {
     }
 
     #[test]
-    fn backend_is_read_from_tools() {
+    fn recipe_is_read_from_tools() {
+        let recipes = builtins();
+        let kind = |tools: &[&str]| recipe_for(recipes, tools).map(|r| r.kind);
         assert_eq!(
-            backend(&["query", "query_range", "series", "metrics", "labels"]),
-            Some(Backend::Metrics)
+            kind(&["query", "query_range", "series", "metrics", "labels"]),
+            Some(Kind::Metrics)
         );
         assert_eq!(
-            backend(&["query", "hits", "stream_field_values", "field_names"]),
-            Some(Backend::Logs)
+            kind(&["query", "hits", "stream_field_values", "field_names"]),
+            Some(Kind::Logs)
         );
-        assert_eq!(backend(&["query_prometheus", "query_loki_logs"]), None);
+        assert_eq!(kind(&["query_prometheus", "query_loki_logs"]), None);
     }
 
     #[test]
     fn step_bounds_points() {
         let w = window();
-        assert_eq!(step(&w, MAX_POINTS), "192s");
-        assert_eq!(step(&w, HITS_BUCKETS), "1200s");
+        assert_eq!(step(&w, 300), "192s");
+        assert_eq!(step(&w, 48), "1200s");
         let ten = Window {
             start: w.start,
             end: w.start + Duration::seconds(10),
         };
-        assert_eq!(step(&ten, MAX_POINTS), "1s");
+        assert_eq!(step(&ten, 300), "1s");
     }
 
     #[test]
     fn metrics_requests_are_exact() {
         let w = window();
-        let errors = metrics_requests("kopia", None, Signal::Errors, &w);
+        let errors = metrics_requests(vm(), "kopia", None, Signal::Errors, &w);
         assert_eq!(
             errors,
             vec![Request {
@@ -471,14 +385,15 @@ mod tests {
                     "end": "2026-11-12T12:00:00Z",
                     "step": "192s"
                 }),
-                signal: Signal::Errors
+                signal: Signal::Errors,
+                time: time()
             }]
         );
 
-        let jobs = metrics_requests("kopia", None, Signal::Jobs, &w);
+        let jobs = metrics_requests(vm(), "kopia", None, Signal::Jobs, &w);
         assert_eq!(jobs.len(), 3);
 
-        let dotted = metrics_requests("a.b", None, Signal::Restarts, &w);
+        let dotted = metrics_requests(vm(), "a.b", None, Signal::Restarts, &w);
         let query = dotted[0].arguments["query"].as_str().unwrap();
         assert!(query.contains(r"a\.b"));
     }
@@ -486,7 +401,7 @@ mod tests {
     #[test]
     fn activity_uses_the_alias_when_known() {
         let w = window();
-        let alias = metrics_requests("kopia", Some("{job=\"kopia\"}"), Signal::Activity, &w);
+        let alias = metrics_requests(vm(), "kopia", Some("{job=\"kopia\"}"), Signal::Activity, &w);
         assert_eq!(alias[0].arguments["query"], json!("{job=\"kopia\"}"));
     }
 
@@ -495,7 +410,7 @@ mod tests {
         let w = window();
         let selector = r#"{kubernetes.container_name="kopia"}"#;
 
-        let errors = logs_requests(selector, Signal::Errors, &w);
+        let errors = logs_requests(vl(), selector, Signal::Errors, &w);
         assert_eq!(
             errors,
             vec![Request {
@@ -506,11 +421,12 @@ mod tests {
                     "end": "2026-11-12T12:00:00Z",
                     "limit": 1000
                 }),
-                signal: Signal::Errors
+                signal: Signal::Errors,
+                time: time()
             }]
         );
 
-        let activity = logs_requests(selector, Signal::Activity, &w);
+        let activity = logs_requests(vl(), selector, Signal::Activity, &w);
         assert_eq!(
             activity,
             vec![Request {
@@ -521,30 +437,32 @@ mod tests {
                     "end": "2026-11-12T12:00:00Z",
                     "step": "1200s"
                 }),
-                signal: Signal::Activity
+                signal: Signal::Activity,
+                time: time()
             }]
         );
 
-        assert!(logs_requests(selector, Signal::Saturation, &w).is_empty());
+        assert!(logs_requests(vl(), selector, Signal::Saturation, &w).is_empty());
     }
 
     #[test]
-    fn patterns_request_is_exact() {
-        let request = patterns_request(r#"{app="kopia"}"#, &window());
+    fn patterns_requests_are_exact() {
+        let requests = patterns_requests(vl(), r#"{app="kopia"}"#, &window());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].tool, "query");
+        assert_eq!(requests[0].signal, Signal::Activity);
         assert_eq!(
-            request.arguments,
-            json!({
-                "query": r#"{app="kopia"} | collapse_nums | stats by (_msg) count() basile_count, min(_time) _time, max(_time) basile_last | sort by (basile_count) | limit 200"#,
-                "start": "2026-11-11T20:00:00Z",
-                "end": "2026-11-12T12:00:00Z"
-            })
+            requests[0].arguments["query"],
+            r#"{app="kopia"} | collapse_nums | stats by (_msg) count() basile_count, min(_time) _time, max(_time) basile_last | sort by (basile_count) | limit 200"#
         );
+        assert_eq!(requests[0].arguments["start"], "2026-11-11T20:00:00Z");
+        assert!(patterns_requests(vm(), "up", &window()).is_empty());
     }
 
     #[test]
     fn baseline_shifts_only_the_window() {
         let w = window();
-        let request = metrics_requests("kopia", None, Signal::Errors, &w)[0].clone();
+        let request = metrics_requests(vm(), "kopia", None, Signal::Errors, &w)[0].clone();
         let base = baseline(&request, &w);
         assert_eq!(base.arguments["start"], json!("2026-11-11T04:00:00Z"));
         assert_eq!(base.arguments["end"], json!("2026-11-11T20:00:00Z"));
@@ -567,7 +485,7 @@ mod tests {
             ]
         }"#;
         assert_eq!(
-            pick_fields(raw),
+            pick_fields(widening(), raw),
             vec![
                 "kubernetes.container_name".to_string(),
                 "app".to_string(),
@@ -579,7 +497,7 @@ mod tests {
     #[test]
     fn systemd_journal_unit_is_picked() {
         let raw = r#"{"values":[{"value":"host","hits":49},{"value":"unit","hits":49}]}"#;
-        assert_eq!(pick_fields(raw), vec!["unit".to_string()]);
+        assert_eq!(pick_fields(widening(), raw), vec!["unit".to_string()]);
     }
 
     #[test]
@@ -596,7 +514,7 @@ mod tests {
         })
         .to_string();
 
-        let out = candidates(&raw, "kubernetes.container_name", "kopia");
+        let out = candidates(vl(), widening(), &raw, "kubernetes.container_name", "kopia");
         assert_eq!(
             out.first().map(String::as_str),
             Some(r#"{kubernetes.container_name="kopia"}"#)
@@ -613,8 +531,17 @@ mod tests {
             !has_unescaped_quote(inner)
         }));
 
-        assert!(candidates("not json", "kubernetes.container_name", "kopia").is_empty());
-        assert!(candidates(&raw, "bad field", "kopia").is_empty());
+        assert!(
+            candidates(
+                vl(),
+                widening(),
+                "not json",
+                "kubernetes.container_name",
+                "kopia"
+            )
+            .is_empty()
+        );
+        assert!(candidates(vl(), widening(), &raw, "bad field", "kopia").is_empty());
     }
 
     #[test]
@@ -657,7 +584,7 @@ mod tests {
 
     #[test]
     fn activity_query_also_matches_name_labels() {
-        let requests = metrics_requests("immich", None, Signal::Activity, &window());
+        let requests = metrics_requests(vm(), "immich", None, Signal::Activity, &window());
         assert_eq!(requests.len(), 1);
 
         let query = requests[0].arguments["query"].as_str().unwrap();
@@ -671,7 +598,7 @@ mod tests {
         let raw = r#"{"values":[{"value":"_msg"},{"value":"level"},{"value":"kubernetes.namespace_name"},{"value":"kubernetes.pod_name"},{"value":"k8s.pod"},{"value":"bad\"name"},{"value":"host"}]}"#;
 
         assert_eq!(
-            pick_plain_fields(raw),
+            pick_plain_fields(widening(), raw),
             vec![
                 "kubernetes.namespace_name".to_string(),
                 "kubernetes.pod_name".to_string(),
@@ -679,7 +606,7 @@ mod tests {
             ]
         );
 
-        assert!(pick_plain_fields("not json").is_empty());
+        assert!(pick_plain_fields(widening(), "not json").is_empty());
     }
 
     #[test]
@@ -687,14 +614,14 @@ mod tests {
         let fields = vec!["kubernetes.namespace_name".to_string(), "pod".to_string()];
 
         assert_eq!(
-            plain_selector(&fields, "immich"),
+            plain_selector(vl(), widening(), &fields, "immich"),
             Some(
                 r#"("kubernetes.namespace_name":~"(?i)immich" OR "pod":~"(?i)immich")"#.to_string()
             )
         );
 
-        assert_eq!(plain_selector(&[], "immich"), None);
-        assert_eq!(plain_selector(&fields, ""), None);
+        assert_eq!(plain_selector(vl(), widening(), &[], "immich"), None);
+        assert_eq!(plain_selector(vl(), widening(), &fields, ""), None);
     }
 
     #[test]
@@ -702,17 +629,17 @@ mod tests {
         let name = r#"a" OR * OR "b\"#;
 
         assert_eq!(
-            plain_selector(&["pod".to_string()], name),
+            plain_selector(vl(), widening(), &["pod".to_string()], name),
             Some(r#"("pod":~"(?i)a\" OR * OR \"b\\")"#.to_string())
         );
 
         assert_eq!(
-            full_text_selector(name),
+            full_text_selector(vl(), widening(), name),
             Some(r#"~"(?i)a\" OR * OR \"b\\""#.to_string())
         );
 
         assert_eq!(
-            full_text_selector("kopia.x"),
+            full_text_selector(vl(), widening(), "kopia.x"),
             Some(r#"~"(?i)kopia\\.x""#.to_string())
         );
     }
@@ -726,5 +653,25 @@ mod tests {
             previous = Some(ch);
         }
         false
+    }
+
+    #[test]
+    fn sweep_requests_aggregate_without_a_name() {
+        let logs = sweep_requests(vl(), Signal::Errors, &window());
+        assert!(!logs.is_empty());
+        for r in &logs {
+            assert_eq!(r.tool, "stats_query_range");
+            assert!(r.arguments["query"].as_str().unwrap().contains("| stats"));
+        }
+        let metrics = sweep_requests(vm(), Signal::Restarts, &window());
+        assert!(!metrics.is_empty());
+        for r in &metrics {
+            assert_eq!(r.tool, "query_range");
+            let query = r.arguments["query"].as_str().unwrap();
+            assert!(
+                !query.contains("{name}") && !query.contains("{{"),
+                "{query}"
+            );
+        }
     }
 }

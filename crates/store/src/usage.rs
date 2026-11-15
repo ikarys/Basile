@@ -72,3 +72,12 @@ pub async fn totals_since(
         )
         .collect())
 }
+
+/// When `tool` last recorded usage, if ever.
+pub async fn last_at(conn: &mut PgConnection, tool: &str) -> crate::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar("SELECT MAX(at) FROM usage_record WHERE tool = $1")
+        .bind(tool)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(crate::db)
+}
