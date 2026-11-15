@@ -587,7 +587,7 @@ fn entities_of(v: Option<&Value>) -> Result<Vec<PlanEntity>, PlanRefusal> {
         };
 
         let name = name.trim();
-        if !plain(name, 1, NAME_MAX_CHARS) {
+        if crate::memory::check_name(name).is_err() {
             return Err(PlanRefusal::EntityName);
         }
         let Some(kind) = EntityKind::parse(kind) else {

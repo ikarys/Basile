@@ -1604,7 +1604,7 @@ impl Ctx<'_> {
 
         let (entity, selector) = (redact(&entity), redact(&selector));
         if entity.chars().count() > ENTITY_MAX_CHARS {
-            return Err(Refusal::EntityLength.message());
+            return Err(Refusal::EntityName.message());
         }
         if selector.chars().count() > SELECTOR_MAX_CHARS {
             return Err(Refusal::SelectorLength.message());
