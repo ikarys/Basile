@@ -41,6 +41,17 @@ pub async fn set(conn: &mut PgConnection, key: &str, value: i64, by: Uuid) -> Re
     .map_err(db)
 }
 
+/// Who last stored a value for `key`; `None` when it has no stored value.
+pub async fn updated_by(conn: &mut PgConnection, key: &str) -> Result<Option<Uuid>> {
+    let by: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT updated_by FROM platform_setting WHERE key = $1")
+            .bind(key)
+            .fetch_optional(conn)
+            .await
+            .map_err(db)?;
+    Ok(by.flatten())
+}
+
 /// Delete the override of `key`, returning the value it had.
 pub async fn reset(conn: &mut PgConnection, key: &str) -> Result<Option<i64>> {
     sqlx::query_scalar("DELETE FROM platform_setting WHERE key = $1 RETURNING value")

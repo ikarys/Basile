@@ -78,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
     basile_server::mcp_reload::spawn(state.clone());
 
     tokio::spawn(purge_expired(state.pool.clone()));
+    tokio::spawn(schedule_discovery(state.clone()));
     basile_precinct::worker::spawn(&state.precinct(), state.config.agent_workers);
 
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
@@ -111,6 +112,19 @@ async fn purge_expired(pool: basile_store::PgPool) {
         log_purge(purge_rows(&pool).await);
         log_archive(archive_stale(&pool).await);
         log_review(basile_server::superintendent::review_casebook(&pool).await);
+    }
+}
+
+/// Every ten minutes, start the scheduled discovery when it is due.
+async fn schedule_discovery(state: basile_server::AppState) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+    loop {
+        interval.tick().await;
+        match basile_server::map_api::scheduled_discovery(&state).await {
+            Ok(Some(case)) => tracing::info!(%case, "scheduled discovery started"),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "scheduled discovery failed"),
+        }
     }
 }
 
