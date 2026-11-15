@@ -343,22 +343,20 @@ function Shell({
       : t.nav.viewer;
 
   const teamAdmin = me.memberships.some((m) => m.role === "team_admin");
-  const adminMode = path.startsWith("/admin/");
   const workspaceItems = [
     ...(me.memberships.length > 0
       ? [
           { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
-          { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
-          { label: t.nav.archives, href: "/archives", icon: <ListIcon /> },
+          { label: t.nav.cases, href: "/history", icon: <ClockIcon /> },
         ]
       : []),
-    { label: t.nav.tools, href: "/", icon: <GridIcon /> },
   ];
   const adminGroups = [
     {
       label: t.nav.adminSupervision,
       items: admin
         ? [
+            { label: t.nav.toolStatus, href: "/admin/tools", icon: <GridIcon /> },
             { label: t.nav.auditLog, href: "/admin/audit", icon: <ListIcon /> },
             { label: t.nav.connections, href: "/admin/connections", icon: <PlugIcon /> },
           ]
@@ -388,13 +386,18 @@ function Shell({
     },
   ].filter((group) => group.items.length > 0);
   const adminHome = adminGroups[0]?.items[0]?.href;
+  // "/" is an alias, not a page: a team member lands on a new investigation, a
+  // platform admin without a team (the only other user who gets this far) on the admin home.
+  const current = path === "/" ? (me.memberships.length > 0 ? "/ask" : (adminHome ?? path)) : path;
+  const adminMode = current.startsWith("/admin/");
 
   const renderNav = (mobile: boolean) => {
     if (adminMode) {
       if (mobile) {
         return (
           <>
-            {navLink({ label: t.nav.backToDesk, href: "/", icon: <span>←</span> }, true)}
+            {workspaceItems.length > 0 &&
+              navLink({ label: t.nav.backToDesk, href: "/", icon: <span>←</span> }, true)}
             {adminGroups.flatMap((group) => group.items.map((item) => navLink(item, true)))}
           </>
         );
@@ -413,16 +416,18 @@ function Shell({
               {group.items.map((item) => navLink(item, false))}
             </div>
           ))}
-          <a
-            href="/"
-            onClick={(event) => {
-              event.preventDefault();
-              onNavigate("/");
-            }}
-            className="mt-auto px-3 py-2 text-sm text-drift hover:text-fog"
-          >
-            ← {t.nav.backToDesk}
-          </a>
+          {workspaceItems.length > 0 && (
+            <a
+              href="/"
+              onClick={(event) => {
+                event.preventDefault();
+                onNavigate("/");
+              }}
+              className="mt-auto px-3 py-2 text-sm text-drift hover:text-fog"
+            >
+              ← {t.nav.backToDesk}
+            </a>
+          )}
         </>
       );
     }
@@ -439,12 +444,14 @@ function Shell({
 
     return (
       <>
-        <div className="space-y-1 pb-3">
-          <p className="px-3 pb-1 pt-2 text-xs uppercase tracking-wide text-drift">
-            {t.nav.everyone}
-          </p>
-          {workspaceItems.map((item) => navLink(item, false))}
-        </div>
+        {workspaceItems.length > 0 && (
+          <div className="space-y-1 pb-3">
+            <p className="px-3 pb-1 pt-2 text-xs uppercase tracking-wide text-drift">
+              {t.nav.everyone}
+            </p>
+            {workspaceItems.map((item) => navLink(item, false))}
+          </div>
+        )}
         {adminHome && (
           <a
             href={adminHome}
@@ -467,7 +474,8 @@ function Shell({
     item: { label: string; href: string; icon: React.ReactNode },
     mobile: boolean,
   ) => {
-      const active = path === item.href;
+      const active =
+        current === item.href || (item.href === "/history" && current === "/archives");
 
       const baseClasses = mobile
         ? "flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']"
@@ -493,20 +501,20 @@ function Shell({
       );
   };
 
-  const caseId = /^\/cases\/([0-9a-f-]{36})$/i.exec(path)?.[1];
-  const chat = path === "/ask" || caseId !== undefined;
+  const caseId = /^\/cases\/([0-9a-f-]{36})$/i.exec(current)?.[1];
+  const chat = current === "/ask" || caseId !== undefined;
   const route =
-    path === "/ask" || caseId ? (
+    current === "/ask" || caseId ? (
       <Conversation me={me} id={caseId ?? null} onOpen={onNavigate} />
-    ) : path === "/about" ? (
+    ) : current === "/about" ? (
       <About me={me} />
-    ) : path === "/history" ? (
+    ) : current === "/history" ? (
       <History onOpen={onNavigate} />
-    ) : path === "/archives" ? (
+    ) : current === "/archives" ? (
       <Archives onOpen={onNavigate} />
-    ) : path === "/admin/proposals" ? (
+    ) : current === "/admin/proposals" ? (
       <Proposals csrf={me.csrf_token} onOpen={onNavigate} />
-    ) : path === "/admin/audit" ? (
+    ) : current === "/admin/audit" ? (
       admin ? (
         <Audit me={me} />
       ) : (
@@ -514,7 +522,7 @@ function Shell({
           {t.nav.auditAdminOnly}
         </div>
       )
-    ) : path === "/admin/connections" ? (
+    ) : current === "/admin/connections" ? (
       admin ? (
         <Connections me={me} />
       ) : (
@@ -522,7 +530,7 @@ function Shell({
           {t.nav.connectionsAdminOnly}
         </div>
       )
-    ) : path === "/admin/teams" ? (
+    ) : current === "/admin/teams" ? (
       admin ? (
         <Teams me={me} />
       ) : (
@@ -530,7 +538,7 @@ function Shell({
           {t.nav.teamsAdminOnly}
         </div>
       )
-    ) : path === "/admin/map" ? (
+    ) : current === "/admin/map" ? (
       admin ? (
         <MapPage me={me} onOpen={onNavigate} />
       ) : (
@@ -538,7 +546,7 @@ function Shell({
           {t.nav.mapAdminOnly}
         </div>
       )
-    ) : path === "/admin/advanced" ? (
+    ) : current === "/admin/advanced" ? (
       admin ? (
         <Advanced me={me} />
       ) : (
@@ -546,7 +554,7 @@ function Shell({
           {t.nav.advancedAdminOnly}
         </div>
       )
-    ) : path === "/admin/recipes" ? (
+    ) : current === "/admin/recipes" ? (
       admin ? (
         <Recipes me={me} />
       ) : (
@@ -554,7 +562,7 @@ function Shell({
           {t.nav.recipesAdminOnly}
         </div>
       )
-    ) : path === "/admin/mcp-servers" ? (
+    ) : current === "/admin/mcp-servers" ? (
       admin ? (
         <McpServers me={me} />
       ) : (
@@ -562,7 +570,7 @@ function Shell({
           {t.nav.mcpServersAdminOnly}
         </div>
       )
-    ) : path === "/admin/mcp-tools" ? (
+    ) : current === "/admin/mcp-tools" ? (
       admin || teamAdmin ? (
         <McpTools me={me} />
       ) : (
@@ -570,7 +578,7 @@ function Shell({
           {t.nav.mcpToolsAdminOnly}
         </div>
       )
-    ) : path === "/admin/alerts" ? (
+    ) : current === "/admin/alerts" ? (
       admin || teamAdmin ? (
         <Alerts me={me} />
       ) : (
@@ -578,8 +586,14 @@ function Shell({
           {t.nav.alertsAdminOnly}
         </div>
       )
-    ) : path === "/" ? (
-      <Home me={me} />
+    ) : current === "/admin/tools" ? (
+      admin ? (
+        <Home />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.toolStatusAdminOnly}
+        </div>
+      )
     ) : (
       <NotFound onNavigate={onNavigate} />
     );

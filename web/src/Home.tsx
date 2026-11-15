@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchTools, type Me, type Tool } from "./api";
+import { fetchTools, type Tool } from "./api";
 import { useI18n } from "./i18n";
 
 function RefreshIcon({ spinning }: { spinning: boolean }) {
@@ -101,7 +101,7 @@ function ToolCard({ tool, loading }: { tool: Tool; loading: boolean }) {
   );
 }
 
-export default function Home({ me }: { me: Me }) {
+export default function Home() {
   const { t } = useI18n();
   const [tools, setTools] = useState<Tool[]>([]);
   const [loading, setLoading] = useState(true);
@@ -191,30 +191,6 @@ export default function Home({ me }: { me: Me }) {
     return t.common.hoursAgo(hours);
   };
 
-  const comingItems = [
-    {
-      name: t.home.comingIncidentAnalysisTitle,
-      description: t.home.comingIncidentAnalysisDescription,
-    },
-    {
-      name: t.home.comingAlertHygieneTitle,
-      description: t.home.comingAlertHygieneDescription,
-    },
-    {
-      name: t.home.comingTicketTriageTitle,
-      description: t.home.comingTicketTriageDescription,
-    },
-  ];
-
-  const firstName = me.name.split(" ")[0];
-  const hour = new Date().getHours();
-  const greeting =
-    hour < 12
-      ? t.home.goodMorning
-      : hour < 18
-        ? t.home.goodAfternoon
-        : t.home.goodEvening;
-
   const upCount = tools.filter((tool) => tool.health === "up").length;
   const downCount = tools.filter((tool) => tool.health === "down").length;
   const total = tools.length;
@@ -243,12 +219,8 @@ export default function Home({ me }: { me: Me }) {
 
   return (
     <div>
-      <p className="text-sm text-drift">
-        {firstName ? `${greeting}, ${firstName}` : greeting}
-      </p>
-
       <section
-        className="mt-4 rounded-xl border border-rule bg-deck/50 p-6"
+        className="rounded-xl border border-rule bg-deck/50 p-6"
         aria-live="polite"
       >
         <h1
@@ -345,29 +317,6 @@ export default function Home({ me }: { me: Me }) {
             ))}
         </div>
       )}
-
-      <section className="mt-10">
-        <h3 className="text-sm font-medium text-fog">
-          {t.home.comingNext}
-        </h3>
-
-        <div className="mt-4 grid gap-6 md:grid-cols-3">
-          {comingItems.map((item) => (
-            <div key={item.name} className="flex items-start gap-3">
-              <span
-                className="mt-1.5 h-1.5 w-1.5 rounded-full bg-rule"
-                aria-hidden="true"
-              />
-              <div>
-                <p className="text-sm text-fog">{item.name}</p>
-                <p className="mt-1 text-[13px] text-drift">
-                  {item.description}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
     </div>
   );
 }

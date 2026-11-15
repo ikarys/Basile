@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { fetchArchives, type ArchivedCase, type ArchiveFilter } from "./api";
+import { CaseTabs } from "./History";
 import { useI18n } from "./i18n";
 
 const PREVIEW_CHARS = 120;
@@ -34,8 +35,8 @@ export default function Archives({ onOpen }: { onOpen: (path: string) => void })
 
   return (
     <div>
-      <h1 className="font-display text-2xl">{t.archives.title}</h1>
-      <p className="mt-1 text-sm text-drift">{t.archives.description}</p>
+      <CaseTabs onOpen={onOpen} />
+      <p className="mt-4 text-sm text-drift">{t.archives.description}</p>
       {error && (
         <p role="alert" className="mt-4 rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
           {t.archives.loadError} {error}
