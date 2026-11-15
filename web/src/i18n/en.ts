@@ -604,6 +604,9 @@ export const en = {
     status: "Status",
     date: "Date",
     question: "Question",
+    delete: "Delete",
+    deleteConfirm: "Delete this question and all of its data? This cannot be undone.",
+    deleteError: "Could not delete the question.",
   },
   mcpServers: {
     title: "MCP servers",

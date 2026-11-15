@@ -6,6 +6,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 const app = read("../src/App.tsx");
 const signIn = read("../src/SignIn.tsx");
+const history = read("../src/History.tsx");
 const fr = read("../src/i18n/fr.ts");
 const en = read("../src/i18n/en.ts");
 
@@ -42,4 +43,17 @@ test("the sidebar shows About with the build version in the footer card", () => 
     "sidebar must render the build version (t.about.version with me.version) on the about line below the user row",
   );
   assert.ok(app.includes("me.version"), "version must come from me.version");
+});
+
+test("the history page offers a delete button to administrators only", () => {
+  assert.match(
+    history,
+    /deleteCase/,
+    "History.tsx: must call the deleteCase API to remove a row",
+  );
+  assert.match(
+    history,
+    /isAdmin/,
+    "History.tsx: the delete button must be gated on isAdmin",
+  );
 });

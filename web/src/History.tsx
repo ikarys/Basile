@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
-import { fetchCases, type CaseSummary } from "./api";
+import { deleteCase, fetchCases, isAdmin, type CaseSummary, type Me } from "./api";
 import { useI18n } from "./i18n";
 import { StatusBadge } from "./Conversation";
 
 const PREVIEW_CHARS = 120;
+
+const DELETE_BUTTON =
+  "rounded-md border border-rule px-2 py-1 text-[12px] text-drift hover:bg-deck hover:text-down disabled:opacity-50";
 
 function preview(question: string): string {
   const chars = Array.from(question.replace(/\s+/g, " "));
@@ -44,19 +47,34 @@ export function CaseTabs({ onOpen }: { onOpen: (path: string) => void }) {
   );
 }
 
-export default function History({ onOpen }: { onOpen: (path: string) => void }) {
+export default function History({ me, onOpen }: { me: Me; onOpen: (path: string) => void }) {
   const { t, formatDate, errorMessage } = useI18n();
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     fetchCases(controller.signal).then(setCases, (failure) => {
-      if (!controller.signal.aborted) setError(errorMessage(failure));
+      if (!controller.signal.aborted)
+        setError(`${t.history.loadError} ${errorMessage(failure)}`);
     });
     return () => controller.abort();
     // errorMessage changes with the locale only; refetching then would be noise.
   }, []);
+
+  const remove = async (id: string) => {
+    if (!window.confirm(t.history.deleteConfirm)) return;
+    setBusy(true);
+    try {
+      await deleteCase(me.csrf_token, id);
+      setCases((current) => (current ?? []).filter((c) => c.id !== id));
+    } catch (failure) {
+      setError(`${t.history.deleteError} ${errorMessage(failure)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -64,7 +82,7 @@ export default function History({ onOpen }: { onOpen: (path: string) => void }) 
       <p className="mt-4 text-sm text-drift">{t.history.description}</p>
       {error && (
         <p role="alert" className="mt-4 rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
-          {t.history.loadError} {error}
+          {error}
         </p>
       )}
       {cases?.length === 0 && <p className="mt-6 text-sm text-drift">{t.history.empty}</p>}
@@ -77,6 +95,7 @@ export default function History({ onOpen }: { onOpen: (path: string) => void }) 
                 <th className="px-4 py-2 font-normal">{t.history.team}</th>
                 <th className="px-4 py-2 font-normal">{t.history.status}</th>
                 <th className="px-4 py-2 font-normal">{t.history.date}</th>
+                {isAdmin(me) && <th className="px-4 py-2" />}
               </tr>
             </thead>
             <tbody>
@@ -99,6 +118,18 @@ export default function History({ onOpen }: { onOpen: (path: string) => void }) 
                     <StatusBadge status={c.run_status ?? c.status} />
                   </td>
                   <td className="whitespace-nowrap px-4 py-2 text-drift">{formatDate(c.created_at)}</td>
+                  {isAdmin(me) && (
+                    <td className="px-4 py-2 text-right">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => remove(c.id)}
+                        className={DELETE_BUTTON}
+                      >
+                        {t.history.delete}
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

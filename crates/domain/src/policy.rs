@@ -26,6 +26,7 @@ pub enum Action {
     ViewAudit,
     ManagePlatform,
     CloseCase,
+    DeleteCase,
     DecideProposal,
 }
 
@@ -40,6 +41,7 @@ impl Action {
             Self::ViewAudit => "view_audit",
             Self::ManagePlatform => "manage_platform",
             Self::CloseCase => "close_case",
+            Self::DeleteCase => "delete_case",
             Self::DecideProposal => "decide_proposal",
         }
     }
@@ -83,7 +85,7 @@ mod tests {
     use crate::{Access, Membership, TeamRole};
     use uuid::Uuid;
 
-    const ACTIONS: [Action; 8] = [
+    const ACTIONS: [Action; 9] = [
         Action::ViewPortal,
         Action::RunTool,
         Action::ViewTeam,
@@ -91,6 +93,7 @@ mod tests {
         Action::ViewAudit,
         Action::ManagePlatform,
         Action::CloseCase,
+        Action::DeleteCase,
         Action::DecideProposal,
     ];
 
@@ -107,6 +110,7 @@ mod tests {
                 "view_audit",
                 "manage_platform",
                 "close_case",
+                "delete_case",
                 "decide_proposal"
             ]
         );

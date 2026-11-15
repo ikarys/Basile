@@ -547,6 +547,145 @@ async fn cancel_on_finished_run_is_409() {
     assert_eq!(body_json(response).await["error"], "already_finished");
 }
 
+// ---- case deletion ----
+
+fn delete_with_cookie(path: &str, cookie: &str, csrf: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("DELETE")
+        .uri(path)
+        .header("cookie", cookie);
+    if let Some(csrf) = csrf {
+        builder = builder.header("x-csrf-token", csrf);
+    }
+    builder.body(Body::empty()).expect("build request")
+}
+
+async fn admin_session(state: &AppState) -> Session {
+    let (subject, cookie, csrf) = login(state, &["admin"], HOUR).await;
+    Session {
+        subject,
+        cookie,
+        csrf,
+    }
+}
+
+#[tokio::test]
+async fn admin_deletes_case_and_it_is_audited() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let admin = admin_session(&state).await;
+    let (case, run, evidence) = seed(&state, team, &operator).await;
+    finish(&state, run).await;
+
+    let response = request(
+        state.clone(),
+        delete_with_cookie(
+            &format!("/api/cases/{case}"),
+            &admin.cookie,
+            Some(&admin.csrf),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let mut conn = state.pool.acquire().await.expect("connection");
+    assert!(cases::get(&mut conn, case).await.expect("get").is_none());
+    assert!(
+        cases::runs_for_case(&mut conn, case)
+            .await
+            .expect("runs")
+            .is_empty()
+    );
+    assert!(
+        cases::get_evidence(&mut conn, evidence)
+            .await
+            .expect("evidence")
+            .is_none()
+    );
+    drop(conn);
+
+    assert_eq!(
+        request(
+            state.clone(),
+            get_with_cookie(&format!("/api/cases/{case}"), &admin.cookie)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(audit_count(&state, &admin.subject, "case.deleted").await, 1);
+}
+
+#[tokio::test]
+async fn non_admin_cannot_delete_case() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let team_admin = member(&state, team, TeamRole::TeamAdmin).await;
+    let (case, run, _) = seed(&state, team, &team_admin).await;
+    finish(&state, run).await;
+
+    let response = request(
+        state.clone(),
+        delete_with_cookie(
+            &format!("/api/cases/{case}"),
+            &team_admin.cookie,
+            Some(&team_admin.csrf),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        audit_count(&state, &team_admin.subject, "access.denied").await,
+        1
+    );
+
+    let mut conn = state.pool.acquire().await.expect("connection");
+    assert!(cases::get(&mut conn, case).await.expect("get").is_some());
+}
+
+#[tokio::test]
+async fn delete_unknown_case_is_404() {
+    let state = state_llm(true).await;
+    let admin = admin_session(&state).await;
+
+    let response = request(
+        state,
+        delete_with_cookie(
+            &format!("/api/cases/{}", Uuid::new_v4()),
+            &admin.cookie,
+            Some(&admin.csrf),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_with_running_run_is_409() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+    let admin = admin_session(&state).await;
+    let (case, _, _) = seed(&state, team, &operator).await;
+    // The seeded run is still queued: not finished, so the case is busy.
+
+    let response = request(
+        state.clone(),
+        delete_with_cookie(
+            &format!("/api/cases/{case}"),
+            &admin.cookie,
+            Some(&admin.csrf),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(response).await["error"], "run_in_progress");
+
+    let mut conn = state.pool.acquire().await.expect("connection");
+    assert!(cases::get(&mut conn, case).await.expect("get").is_some());
+}
+
 /// Two configured sources: `fake`, shared with a new team through a read-only layer, and `other`,
 /// configured but with no team layer. The scripted model concludes at once.
 struct Connectors {
