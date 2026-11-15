@@ -43,3 +43,7 @@ sweep:
       - 'sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total[5m])) / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total[5m])) > 0.25'
     jobs:
       - 'sum by (namespace, job_name) (kube_job_status_failed) > 0'
+    # Firing alerts carry what the rules already know is off (node disks, CPU throttling);
+    # `activity` is in every plan, so they are always read.
+    activity:
+      - 'count by (alertname, severity, namespace, instance) (ALERTS{{alertstate="firing", alertname!~"Watchdog|InfoInhibitor"}})'
