@@ -2618,6 +2618,128 @@ async fn lead_tool_refusals() {
     assert!(refusal(&answer).contains("20 leads"));
 }
 
+async fn lead_count(fx: &Fx, case_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM lead WHERE case_id = $1")
+        .bind(case_id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("count")
+}
+
+#[tokio::test]
+async fn lead_open_links_and_decides_in_one_call() {
+    let fx = fx("unused", |_| vec![say("x")]).await;
+    let run_id = open(&fx).await;
+    let case = case_of(&fx, run_id).await;
+    let good = case_evidence(&fx, case, run_id, true).await;
+    let other = case_evidence(&fx, case, run_id, true).await;
+    let rejected = case_evidence(&fx, case, run_id, false).await;
+    let item =
+        |e: i64, stance: &str| json!({ "evidence_id": e, "stance": stance, "strength": "strong" });
+
+    // Each refusal is checked before any write: no half-built lead is left behind.
+    for (args, expected) in [
+        (
+            json!({ "title": "t", "links": [item(other, "against")], "status": "supported", "reason": "r" }),
+            "at least one piece of evidence linked for it",
+        ),
+        (
+            json!({ "title": "t", "links": [item(rejected, "for")] }),
+            "rejected",
+        ),
+        (
+            json!({ "title": "t", "links": [item(good, "maybe")] }),
+            "stance is for or against",
+        ),
+        (
+            json!({ "title": "t", "links": item(good, "for") }),
+            "must be an array",
+        ),
+        (json!({ "title": "t", "status": "refuted" }), "together"),
+    ] {
+        let answer = lead_tool(&fx, case, "lead_open", args).await;
+        assert!(refusal(&answer).contains(expected), "{answer}");
+    }
+    assert_eq!(lead_count(&fx, case).await, 0);
+
+    let answer = lead_tool(
+        &fx,
+        case,
+        "lead_open",
+        json!({
+            "title": "Pool exhausted",
+            "links": [item(good, "for"), item(other, "against")],
+            "status": "supported",
+            "reason": "pool at 100%",
+            "lead_id": null,
+        }),
+    )
+    .await;
+    assert!(
+        answer.contains("[supported, ")
+            && answer.contains(&format!("for E-{good} strong"))
+            && answer.contains(&format!("against E-{other} strong"))
+            && answer.contains("reason: pool at 100%"),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn a_report_sent_with_its_lead_calls_ends_the_turn() {
+    let e = fixed_id();
+    let fx = fx("ok", |_| {
+        let mut closing = calls(vec![call(
+            "c1",
+            "lead_open",
+            json!({
+                "title": "Pool exhausted",
+                "links": [{ "evidence_id": e, "stance": "for", "strength": "strong" }],
+                "status": "supported",
+                "reason": "pool at 100%",
+            }),
+        )]);
+        closing["content"] = json!(format!("## Root cause\nPool exhausted [E-{e}]"));
+        vec![closing, say("never asked")]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(
+        requests(&fx).len(),
+        1,
+        "no model call to read the lead back"
+    );
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("## Root cause\nPool exhausted"), "{c}");
+    assert!(c.contains(": confidence ~"), "{c}");
+}
+
+#[tokio::test]
+async fn a_report_whose_lead_call_is_refused_gets_another_turn() {
+    let fx = fx("ok", |_| {
+        let mut closing = calls(vec![call(
+            "c1",
+            "lead_open",
+            json!({ "title": "Pool exhausted", "status": "supported", "reason": "r" }),
+        )]);
+        closing["content"] = json!("## Root cause\nPool exhausted");
+        vec![closing, say("fixed")]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(requests(&fx).len(), 2);
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert_eq!(c, "fixed");
+}
+
 #[tokio::test]
 async fn lead_title_is_redacted_before_storage() {
     let fx = fx("unused", |_| vec![say("x")]).await;

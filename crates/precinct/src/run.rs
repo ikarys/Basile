@@ -386,7 +386,40 @@ impl Ctx<'_> {
             json!({ "content": completion.content, "tool_calls": listed }),
         )
         .await?;
-        Ok(None)
+        if !self.is_closing(&completion.content, &calls) {
+            return Ok(None);
+        }
+        // A report that only files its leads and memory needs no extra turn to read them back,
+        // unless a write was refused: then the model gets the turn to fix it.
+        let ids: Vec<String> = calls.iter().map(|c| c.id.clone()).collect();
+        for call in calls {
+            self.handle_call(call).await?;
+        }
+        let steps = self.steps().await?;
+        let refused = steps.iter().any(|(kind, p)| {
+            ids.iter().any(|id| p["call_id"] == id.as_str())
+                && (kind != "memory"
+                    || p["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("\"refused\"")))
+        });
+        if refused {
+            return Ok(None);
+        }
+        self.conclude(&steps, &completion.content, was_cut(&completion))
+            .await
+    }
+
+    /// A final report sent together with internal writes only. The report is told apart from a
+    /// preamble by its `## ` headings, which every component asks for once leads are used.
+    fn is_closing(&self, content: &str, calls: &[Call]) -> bool {
+        content.lines().any(|l| l.starts_with("## "))
+            && calls.iter().all(|c| {
+                self.toolset
+                    .iter()
+                    .find(|s| s.name == c.name)
+                    .is_some_and(|s| s.source.is_empty() && write_of(s).is_some())
+            })
     }
 
     /// Only the class of a model error is logged: its text can echo the prompt or the response.
