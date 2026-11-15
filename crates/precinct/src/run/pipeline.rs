@@ -179,8 +179,17 @@ fn one_line(text: &str, max_chars: usize) -> String {
     .0
 }
 
-/// Top-level arguments as `name*:type (hint)`, `*` marking required ones; `plan::check` still
-/// validates calls against the full schema.
+const REQUIREMENT_HINT_CHARS: usize = 60;
+
+/// The sentence stating a conditional requirement, which the JSON schema cannot express.
+fn requirement(description: &str) -> Option<&str> {
+    description
+        .split(". ")
+        .find(|sentence| sentence.to_lowercase().contains("required"))
+}
+
+/// Top-level arguments as `name*:type (hint)`, `*` marking required ones; a requirement sentence
+/// is the hint whatever `hint_chars` is; `plan::check` still validates calls against the full schema.
 fn tool_args(schema: &Value, hint_chars: usize) -> String {
     let required = schema["required"].as_array();
     let args: Vec<String> = schema["properties"]
@@ -201,10 +210,13 @@ fn tool_args(schema: &Value, hint_chars: usize) -> String {
                     .join("|"),
                 None => prop["type"].as_str().unwrap_or("any").to_string(),
             };
-            let hint = if hint_chars == 0 {
+            let description = prop["description"].as_str().unwrap_or("");
+            let hint = if let Some(sentence) = requirement(description) {
+                one_line(sentence, REQUIREMENT_HINT_CHARS)
+            } else if hint_chars == 0 {
                 String::new()
             } else {
-                one_line(prop["description"].as_str().unwrap_or(""), hint_chars)
+                one_line(description, hint_chars)
             };
             if hint.is_empty() {
                 format!("{name}{star}:{kind}")
@@ -1462,5 +1474,23 @@ mod tests {
             scoped("kopia", &Some(("tenant".to_string(), "0:1".to_string()))),
             "kopia [tenant=0:1]"
         );
+    }
+
+    #[test]
+    fn requirement_sentence_survives_compact_hints() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "stepSeconds": {
+                    "type": "integer",
+                    "description": "The time series step size in seconds. Required if queryType is 'range', ignored if queryType is 'instant'"
+                },
+                "limit": { "type": "integer", "description": "Maximum number of lines to return" }
+            }
+        });
+        let args0 = tool_args(&schema, 0);
+        assert!(args0.contains("Required if queryType is 'range'"));
+        assert!(!args0.contains("Maximum"));
+        assert!(tool_args(&schema, 40).contains("Required if queryType"));
     }
 }
