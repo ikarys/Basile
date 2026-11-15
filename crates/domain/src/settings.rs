@@ -21,7 +21,7 @@ const fn d(key: &'static str, default: i64, min: i64, max: i64) -> SettingDef {
 }
 
 /// Every setting an admin may change.
-pub const DEFS: [SettingDef; 11] = [
+pub const DEFS: [SettingDef; 12] = [
     d("digest_max_chars", 1500, 500, 4000),
     d("search_page_lines", 30, 10, 100),
     d("search_max_chars", 3000, 1000, 6000),
@@ -33,6 +33,7 @@ pub const DEFS: [SettingDef; 11] = [
     d("source_cache_open_seconds", 120, 60, 300),
     d("source_cache_listing_seconds", 300, 300, 21_600),
     d("archive_after_days", 30, 1, 3650),
+    d("discovery_interval_hours", 0, 0, 720),
 ];
 
 /// The definition of `key`, if it is a known setting.
@@ -61,6 +62,8 @@ pub struct Settings {
     pub source_cache_listing_seconds: u64,
     /// A closed case is archived this many days after it closed.
     pub archive_after_days: u32,
+    /// Hours between scheduled discoveries over every source; 0 turns scheduling off.
+    pub discovery_interval_hours: u32,
 }
 
 impl Default for Settings {
@@ -93,6 +96,7 @@ impl Settings {
             source_cache_open_seconds: get("source_cache_open_seconds") as u64,
             source_cache_listing_seconds: get("source_cache_listing_seconds") as u64,
             archive_after_days: get("archive_after_days") as u32,
+            discovery_interval_hours: get("discovery_interval_hours") as u32,
         }
     }
 
@@ -123,6 +127,10 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.budget(), Budget::DEFAULT);
         assert_eq!(s.discovery_budget().max_tool_calls, 60);
+        assert_eq!(
+            s.discovery_interval_hours, 0,
+            "scheduled discovery is off by default"
+        );
     }
 
     #[test]

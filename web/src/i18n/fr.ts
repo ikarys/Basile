@@ -338,6 +338,7 @@ export const fr: Messages = {
       source_cache_open_seconds: { label: "Durée du cache, fenêtre ouverte", help: "Durée de réutilisation, en secondes, d'un résultat d'outil pour une fenêtre qui va jusqu'à maintenant." },
       source_cache_listing_seconds: { label: "Durée du cache, listes", help: "Durée de réutilisation, en secondes, du résultat d'un outil de liste sans plage de temps. Une liste peut montrer un état courant, d'où une valeur par défaut courte." },
       archive_after_days: { label: "Archiver après", help: "Nombre de jours après la clôture avant l'archivage d'une enquête. Une enquête archivée est en lecture seule et ne peut pas être rouverte." },
+      discovery_interval_hours: { label: "Découverte planifiée", help: "Heures entre deux découvertes automatiques sur toutes les sources, lancées au nom de l'admin qui a réglé cette valeur. 0 la désactive." },
     },
   },
   map: {

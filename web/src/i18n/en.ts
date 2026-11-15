@@ -330,6 +330,7 @@ export const en = {
       source_cache_open_seconds: { label: "Cache lifetime, open time window", help: "How long a tool result for a window that reaches now is reused, in seconds." },
       source_cache_listing_seconds: { label: "Cache lifetime, listings", help: "How long the result of a list tool without a time range is reused, in seconds. Listings may show live state, so the default is short." },
       archive_after_days: { label: "Archive after", help: "Days after closing when a case is archived. An archived case is read-only and cannot be reopened." },
+      discovery_interval_hours: { label: "Scheduled discovery", help: "Hours between automatic discoveries over every source, started on behalf of the admin who set this value. 0 turns it off." },
     },
   },
   map: {

@@ -10,7 +10,7 @@ mod connections;
 pub mod detective;
 pub mod error;
 pub mod local_auth;
-mod map_api;
+pub mod map_api;
 pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod oidc;

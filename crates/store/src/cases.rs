@@ -403,6 +403,24 @@ pub async fn list_discoveries(conn: &mut PgConnection) -> Result<Vec<CaseSummary
     Ok(rows.into_iter().map(summary).collect())
 }
 
+/// Whether no discovery started within the last `hours`. Every server replica runs the
+/// scheduler, so in a transaction this first takes a lock that makes concurrent callers check
+/// one after the other; the winner's new case is then visible to the others.
+pub async fn discovery_due(conn: &mut PgConnection, hours: u32) -> Result<bool> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('scheduled_discovery'))")
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM \"case\" WHERE kind = 'discovery' \
+         AND created_at > now() - make_interval(hours => $1))",
+    )
+    .bind(i32::try_from(hours).unwrap_or(i32::MAX))
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)
+}
+
 /// The latest run of a case.
 pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Option<Run>> {
     let rows = raw::<_, Run>(
