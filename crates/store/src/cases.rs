@@ -432,6 +432,17 @@ pub async fn run_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result<Opti
     Ok(rows.into_iter().next())
 }
 
+/// Hand a run to the component of kind `component` instead of the case's own.
+pub async fn set_component(conn: &mut PgConnection, run_id: Uuid, component: &str) -> Result<()> {
+    sqlx::query("UPDATE run SET component = $2 WHERE id = $1")
+        .bind(run_id)
+        .bind(component)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 /// A run by id.
 pub async fn get_run(conn: &mut PgConnection, run_id: Uuid) -> Result<Option<Run>> {
     rango::get::<_, Run>(conn, &SqlValue::Uuid(run_id)).await
