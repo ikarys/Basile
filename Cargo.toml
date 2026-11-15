@@ -9,6 +9,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+metrics = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
 tracing = "0.1"

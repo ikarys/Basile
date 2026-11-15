@@ -103,6 +103,7 @@ enum Outcome {
 
 struct Ctx<'a> {
     p: &'a Precinct,
+    kind: &'static str,
     run_id: Uuid,
     case_id: Uuid,
     /// The case's team; `None` for a discovery case, which has no archives.
@@ -196,6 +197,7 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let tools = prompt::tools_json(&prompt::native_tools(&toolset));
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
+        kind: declaration.kind,
         team_id: case.team_id.as_ref().map(|t| t.0),
         p,
         run_id,
@@ -258,7 +260,12 @@ impl Ctx<'_> {
         unsupported: Option<&[i64]>,
         error: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.set(status, conclusion, unsupported, error).await?;
+        if self.set(status, conclusion, unsupported, error).await? {
+            let labels = [("kind", self.kind), ("status", status.as_str())];
+            metrics::counter!("basile_runs_total", &labels).increment(1);
+            metrics::histogram!("basile_run_duration_seconds", "kind" => self.kind)
+                .record(self.started.elapsed().as_secs_f64());
+        }
         Ok(())
     }
 

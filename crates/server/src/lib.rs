@@ -13,6 +13,7 @@ pub mod local_auth;
 pub mod map_api;
 pub mod mcp_reload;
 mod mcp_servers_api;
+pub mod metrics;
 pub mod oidc;
 mod proposals_api;
 mod recipes_api;
@@ -132,6 +133,7 @@ pub fn app(state: AppState) -> Router {
                 "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             ),
         ))
+        .layer(axum::middleware::from_fn(metrics::track))
         .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .with_state(state)
 }
