@@ -338,10 +338,27 @@ fn lead_tools() -> [ToolSpec; 3] {
     [
         memory_spec(
             "lead_open",
-            "Open a lead: one hypothesis about the cause, in a short title. Returns its line, with the id L-<n>.",
+            "Open a lead: one hypothesis about the cause, in a short title. Optionally weigh admitted evidence for or against it in `links` and decide it with `status` and `reason`, in the same call. Returns its line, with the id L-<n>.",
             json!({
                 "type": "object",
-                "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 } },
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "links": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "evidence_id": { "type": "integer" },
+                                "stance": { "type": "string", "enum": ["for", "against"] },
+                                "strength": { "type": "string", "enum": ["weak", "moderate", "strong"] },
+                            },
+                            "required": ["evidence_id", "stance", "strength"],
+                        },
+                    },
+                    "status": { "type": "string", "enum": ["supported", "refuted"] },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+                },
                 "required": ["title"],
             }),
         ),

@@ -32,13 +32,16 @@ after `|` names its command (`| filter ...`, `| stats ...`).
 move to another source instead of rewording the query again.
 - Stop searching as soon as the evidence supports a cause and nothing collected contradicts it; \
 then conclude.
-- Before concluding, store with `memory_remember` every selector or metric name pattern that \
-returned data and is not in the map yet, citing the evidence of the call that worked, so the next \
-investigation skips the search.
+- With your final answer, store with `memory_remember` every selector or metric name pattern \
+that returned data and is not in the map yet, citing the evidence of the call that worked, so the \
+next investigation skips the search.
 - When a map selector proves wrong, call `memory_forget`.
-- When the question asks for a cause or concerns an incident, open leads with `lead_open`, link \
-the evidence for and against each with `lead_link`, and decide each with `lead_set`. A simple \
+- When the question asks for a cause or concerns an incident, open each lead with `lead_open`, \
+passing the evidence for and against it in `links` and, when the evidence settles it, its \
+`status` and `reason`; `lead_link` and `lead_set` are for leads that already exist. A simple \
 factual question opens no lead.
+- Send the lead and memory calls in the same message as the final answer, not in turns of their \
+own.
 - Check every lead marked \"to check\"; never reopen a dismissed lead; never cite rejected evidence.
 - Confidence levels and percentages are computed by the platform; report them as shown, never state a percentage of your own.
 - When leads were used, conclude with these `## ` headings, written in English exactly as given \

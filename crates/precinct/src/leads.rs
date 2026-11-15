@@ -234,7 +234,77 @@ pub async fn tool(
                     "Refused: a human dismissed a lead with this title; do not reopen it.",
                 );
             }
-            leads::create(conn, case_id, &title, Origin::Agent, None).await?
+            let links = match &args["links"] {
+                Value::Null => Vec::new(),
+                Value::Array(items) => {
+                    if items.len() > MAX_LINKS {
+                        return refused("Refused: a lead can have at most 50 evidence links.");
+                    }
+                    let mut parsed = Vec::with_capacity(items.len());
+                    for item in items {
+                        let Some(evidence_id) = item.get("evidence_id").and_then(Value::as_i64)
+                        else {
+                            return refused("evidence_id must be an integer.");
+                        };
+                        let (Some(stance), Some(strength)) = (
+                            item.get("stance")
+                                .and_then(Value::as_str)
+                                .and_then(Stance::parse),
+                            item.get("strength")
+                                .and_then(Value::as_str)
+                                .and_then(Strength::parse),
+                        ) else {
+                            return refused(
+                                "stance is for or against; strength is weak, moderate or strong.",
+                            );
+                        };
+                        let Some(evidence) = loaded.evidence.iter().find(|e| e.id == evidence_id)
+                        else {
+                            return refused("No such evidence in this case.");
+                        };
+                        if !evidence.admitted {
+                            return refused("Refused: this evidence was rejected by a human.");
+                        }
+                        parsed.push((evidence_id, stance, strength));
+                    }
+                    parsed
+                }
+                _ => return refused("links must be an array."),
+            };
+            let status = if !args["status"].is_null() {
+                match args["status"].as_str().and_then(LeadStatus::parse) {
+                    Some(s @ (LeadStatus::Supported | LeadStatus::Refuted)) => Some(s),
+                    _ => return refused("status is supported or refuted."),
+                }
+            } else {
+                None
+            };
+            let reason = if !args["reason"].is_null() {
+                match clean(&args["reason"], check_reason, "The reason must be text.") {
+                    Ok(reason) => Some(reason),
+                    Err(message) => return refused(message),
+                }
+            } else {
+                None
+            };
+            if status.is_some() != reason.is_some() {
+                return refused("status and reason must be given together.");
+            }
+            if status == Some(LeadStatus::Supported)
+                && !links.iter().any(|(_, stance, _)| stance == &Stance::For)
+            {
+                return refused(
+                    "Refused: a supported lead needs at least one piece of evidence linked for it.",
+                );
+            }
+            let lead_id = leads::create(conn, case_id, &title, Origin::Agent, None).await?;
+            for (evidence_id, stance, strength) in links {
+                leads::link(conn, lead_id, evidence_id, stance, strength).await?;
+            }
+            if let (Some(status), Some(reason)) = (status, reason) {
+                leads::set_status(conn, lead_id, status, Some(&reason)).await?;
+            }
+            lead_id
         }
         "lead_link" => {
             let (Some(lead_id), Some(evidence_id)) =
