@@ -548,6 +548,7 @@ struct SeriesStats {
     step_from: f64,
     step_to: f64,
     step_at: String,
+    step_count: usize,
 }
 
 fn series_lines(
@@ -683,17 +684,20 @@ fn stats(points: &[(String, f64)]) -> SeriesStats {
     let sum = points.iter().map(|p| p.1).sum::<f64>();
     let mean = finite(sum / n as f64);
     let last = points.last().map(|p| p.1).unwrap_or(0.0);
-    let (step, step_from, step_to, step_at) = points.windows(2).fold(
+    let (step, step_from, step_to, step_at, step_count) = points.windows(2).fold(
         (
             0.0,
             last,
             last,
             points.last().map(|p| p.0.clone()).unwrap_or_default(),
+            0,
         ),
         |best, w| {
             let s = finite(w[1].1 - w[0].1).abs();
             if s > best.0 {
-                (s, w[0].1, w[1].1, w[1].0.clone())
+                (s, w[0].1, w[1].1, w[1].0.clone(), 1)
+            } else if s == best.0 && s > 0.0 {
+                (best.0, best.1, best.2, best.3, best.4 + 1)
             } else {
                 best
             }
@@ -709,6 +713,7 @@ fn stats(points: &[(String, f64)]) -> SeriesStats {
         step_from: finite(step_from),
         step_to: finite(step_to),
         step_at,
+        step_count,
     }
 }
 
@@ -813,8 +818,13 @@ fn series_fact_line(r: &SeriesRow, cite: &str) -> String {
         ));
     }
 
+    let step_note = if w.step_count > 1 {
+        format!(", first of {} steps of that size", w.step_count)
+    } else {
+        String::new()
+    };
     format!(
-        "{{{}}} {window_part}{baseline_part}{compare_part}{extra_part}; largest step {}->{} at {} {cite}",
+        "{{{}}} {window_part}{baseline_part}{compare_part}{extra_part}; largest step {}->{} at {}{step_note} {cite}",
         r.labels,
         val(w.step_from),
         val(w.step_to),
@@ -1144,6 +1154,26 @@ mod tests {
         };
         let out = brief("plan", &[f], &limits());
         assert!(out.contains("mean +100.0%"));
+    }
+
+    #[test]
+    fn tied_steps_are_counted() {
+        let raw = series_raw(&[("pg", &["1", "0", "1", "1", "0", "1"])]);
+        let f = Fetched {
+            source: "vm",
+            subject: "pg",
+            signal: "status",
+            evidence: 1,
+            raw: &raw,
+            baseline: None,
+        };
+        let out = brief("plan", &[f], &limits());
+        assert!(out.contains("first of 4 steps of that size"), "{out}");
+
+        let raw = series_raw(&[("pg", &["1", "1", "0", "0"])]);
+        let f = Fetched { raw: &raw, ..f };
+        let out = brief("plan", &[f], &limits());
+        assert!(!out.contains("steps of that size"), "{out}");
     }
 
     #[test]
