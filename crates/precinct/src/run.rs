@@ -35,6 +35,7 @@ use uuid::Uuid;
 use crate::Precinct;
 use crate::Write;
 use crate::cache;
+use crate::handover;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
 use crate::recipe::{self, Recipe};
@@ -134,9 +135,15 @@ struct Ctx<'a> {
     started: Instant,
 }
 
-/// Drive a run to a terminal state. Returns `Ok` when the run ended or was already ended; an
-/// `Err` is an infrastructure failure after which the job may be retried (the log resumes it).
+/// Drive a run to a terminal state, then queue the run it hands over to, if any. Returns `Ok`
+/// when the run ended or was already ended; an `Err` is an infrastructure failure after which the
+/// job may be retried (the log resumes the run, and the hand-over is idempotent).
 pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
+    drive(p, run_id).await?;
+    handover::after(p, run_id).await
+}
+
+async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(run) = cases::get_run(&mut conn, run_id).await? else {
         anyhow::bail!("run not found");
@@ -167,8 +174,8 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let settings = settings::load(&mut conn).await?;
     let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
     let declaration = p
-        .declaration(&case.kind)
-        .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?;
+        .declaration(run.component.as_deref().unwrap_or(&case.kind))
+        .ok_or_else(|| anyhow::anyhow!("no component for run"))?;
     let toolset: Vec<ToolSpec> = serde_json::from_value(run.toolset.0.clone())?;
     let sources = sources_of(&toolset);
     let unverified = unverified_selectors(

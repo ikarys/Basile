@@ -19,6 +19,12 @@ string_enum!(Stance { For => "for", Against => "against" });
 string_enum!(Strength { Weak => "weak", Moderate => "moderate", Strong => "strong" });
 string_enum!(CaseStatus { Open => "open", Solved => "solved", Unsolved => "unsolved", Cold => "cold", Archived => "archived" });
 
+/// Whether an alert analysis left work for an investigation: no lead is supported and at least
+/// one is still open.
+pub fn left_open(statuses: &[LeadStatus]) -> bool {
+    !statuses.contains(&LeadStatus::Supported) && statuses.contains(&LeadStatus::Open)
+}
+
 /// Confidence in a lead, computed by `assess`, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -327,6 +333,15 @@ pub fn render_leads(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn analysis_left_open_only_without_a_supported_lead() {
+        use LeadStatus::*;
+        assert!(left_open(&[Open, Refuted]));
+        assert!(!left_open(&[Open, Supported]));
+        assert!(!left_open(&[Refuted, Dismissed]));
+        assert!(!left_open(&[]));
+    }
+
     use super::*;
 
     fn ev(id: i64, admitted: bool, source: &str) -> EvidenceFact {

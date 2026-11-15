@@ -1,6 +1,7 @@
 //! The precinct: the agent engine that runs cases against the team's MCP tools.
 
 pub mod cache;
+pub mod handover;
 pub mod leads;
 pub mod limier;
 pub mod prompt;
