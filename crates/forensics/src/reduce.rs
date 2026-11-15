@@ -592,10 +592,10 @@ fn series_lines(
                     .max(b_stats.as_ref().map_or(0.0, |b| b.mean.abs()))
                     .max(1e-12);
             let xs: Vec<f64> = w.points.iter().map(|p| p.1).collect();
-            // baseline values are the robust reference; without one the window is its own reference.
+            // baseline values are the robust reference; without one (empty) the window is its own.
             let reference: Vec<f64> = b_data
                 .map(|b| b.points.iter().map(|p| p.1).collect())
-                .unwrap_or_else(|| xs.clone());
+                .unwrap_or_default();
             // SeriesStats only carries numbers, so the timestamp is kept here.
             let shift = crate::shift::mean_shift(&xs).map(|s| {
                 let at = w.points.get(s.at).map(|p| p.0.clone()).unwrap_or_default();

@@ -109,7 +109,8 @@ pub fn mean_shift(xs: &[f64]) -> Option<Shift> {
 /// sorted by |x - median| descending (ties: index ascending). Returns empty when the flagged
 /// count exceeds max(1, xs.len() / MAX_OUTLIER_SHARE_DIVISOR): many outliers mean a level change.
 /// MAD == 0: returns the indices of points different from the median only if the reference has
-/// at least MIN_SEGMENT points (a flat reference makes any change an outlier), else empty.
+/// at least MIN_SEGMENT points (a flat reference makes any change an outlier), else empty;
+/// a value the baseline already takes at least as often is its usual noise, not an outlier.
 pub fn outliers(xs: &[f64], reference: &[f64]) -> Vec<usize> {
     if xs.is_empty()
         || xs.iter().any(|x| !x.is_finite())
@@ -130,9 +131,15 @@ pub fn outliers(xs: &[f64], reference: &[f64]) -> Vec<usize> {
         if ref_values.len() < MIN_SEGMENT {
             return Vec::new();
         }
+        let share = |values: &[f64], x: f64| {
+            values.iter().filter(|&&v| v == x).count() as f64 / values.len() as f64
+        };
+        // ponytail: quadratic in the series length, only on the MAD == 0 path of short series.
         xs.iter()
             .enumerate()
-            .filter(|&(_, &x)| x != med)
+            .filter(|&(_, &x)| {
+                x != med && (reference.is_empty() || share(xs, x) > share(reference, x))
+            })
             .map(|(i, _)| i)
             .collect()
     } else {
@@ -255,6 +262,28 @@ mod tests {
         let reference = vec![0.0; 3];
         let xs = vec![0.0, 0.0, 143.0];
         assert!(outliers(&xs, &reference).is_empty());
+    }
+
+    #[test]
+    fn value_the_baseline_takes_as_often_is_not_an_outlier() {
+        let reference: Vec<f64> = (0..301)
+            .map(|i| if i % 16 == 0 { 0.0 } else { 1.0 })
+            .collect();
+        let xs: Vec<f64> = (0..301)
+            .map(|i| if i % 33 == 0 { 0.0 } else { 1.0 })
+            .collect();
+
+        assert!(outliers(&xs, &reference).is_empty());
+    }
+
+    #[test]
+    fn value_rarer_in_the_baseline_is_an_outlier() {
+        let reference: Vec<f64> = (0..301).map(|i| if i == 0 { 0.0 } else { 1.0 }).collect();
+        let xs: Vec<f64> = (0..301)
+            .map(|i| if (100..105).contains(&i) { 0.0 } else { 1.0 })
+            .collect();
+
+        assert_eq!(outliers(&xs, &reference).len(), 5);
     }
 
     #[test]
