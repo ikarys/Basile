@@ -125,23 +125,28 @@ fn allowed_sources(toolset: &[ToolSpec], recipes: &[Recipe]) -> Vec<String> {
     sources
 }
 
-/// The generic tool listing for the plan prompt, capped as a whole; one compact line per tool,
-/// sources interleaved so the cap cuts every source alike instead of dropping the last ones.
+/// The generic tool listing for the plan prompt, capped as a whole; sources interleaved so the cap
+/// cuts every source alike. It uses compact lines so every tool keeps its argument names before
+/// any is dropped.
 fn generic_tools_section(specs: &[&ToolSpec]) -> String {
-    let mut section = String::from(
-        "Sources without an adapter: write `calls` for them, using only these read tools.\n",
-    );
+    let header =
+        "Sources without an adapter: write `calls` for them, using only these read tools.\n";
     // Room for the closing "(N more tools not listed)" line.
     let budget = GENERIC_TOOLS_MAX_CHARS.saturating_sub(40);
     let ordered = round_robin(specs);
+    let detailed_chars = header.chars().count()
+        + ordered
+            .iter()
+            .map(|spec| tool_line(spec, 160, 40).chars().count())
+            .sum::<usize>();
+    let (description_chars, hint_chars) = if detailed_chars > budget {
+        (60, 0)
+    } else {
+        (160, 40)
+    };
+    let mut section = String::from(header);
     for (index, spec) in ordered.iter().enumerate() {
-        let line = format!(
-            "- {}/{}: {} Args: {}\n",
-            spec.source,
-            spec.tool,
-            one_line(&spec.description, 160),
-            tool_args(&spec.input_schema)
-        );
+        let line = tool_line(spec, description_chars, hint_chars);
         if section.chars().count() + line.chars().count() > budget {
             section.push_str(&format!(
                 "({} more tools not listed)\n",
@@ -152,6 +157,17 @@ fn generic_tools_section(specs: &[&ToolSpec]) -> String {
         section.push_str(&line);
     }
     section
+}
+
+/// One listing line for a tool, with the description and argument hints capped.
+fn tool_line(spec: &ToolSpec, description_chars: usize, hint_chars: usize) -> String {
+    format!(
+        "- {}/{}: {} Args: {}\n",
+        spec.source,
+        spec.tool,
+        one_line(&spec.description, description_chars),
+        tool_args(&spec.input_schema, hint_chars)
+    )
 }
 
 /// `text` on one line, capped: the listing is line-based.
@@ -165,7 +181,7 @@ fn one_line(text: &str, max_chars: usize) -> String {
 
 /// Top-level arguments as `name*:type (hint)`, `*` marking required ones; `plan::check` still
 /// validates calls against the full schema.
-fn tool_args(schema: &Value) -> String {
+fn tool_args(schema: &Value, hint_chars: usize) -> String {
     let required = schema["required"].as_array();
     let args: Vec<String> = schema["properties"]
         .as_object()
@@ -185,7 +201,11 @@ fn tool_args(schema: &Value) -> String {
                     .join("|"),
                 None => prop["type"].as_str().unwrap_or("any").to_string(),
             };
-            let hint = one_line(prop["description"].as_str().unwrap_or(""), 40);
+            let hint = if hint_chars == 0 {
+                String::new()
+            } else {
+                one_line(prop["description"].as_str().unwrap_or(""), hint_chars)
+            };
             if hint.is_empty() {
                 format!("{name}{star}:{kind}")
             } else {
@@ -1259,7 +1279,7 @@ mod tests {
     #[test]
     fn generic_listing_keeps_every_source_under_the_cap() {
         let mut specs = Vec::new();
-        for (source, count) in [("a", 80), ("b", 3)] {
+        for (source, count) in [("a", 400), ("b", 3)] {
             for i in 0..count {
                 let mut spec = spec_read(source, &format!("tool_{i}"));
                 spec.description = "x".repeat(160);
@@ -1270,6 +1290,35 @@ mod tests {
         let section = generic_tools_section(&refs);
         assert!(section.contains("- b/tool_2:"));
         assert!(section.contains("more tools not listed"));
+        assert!(section.chars().count() <= GENERIC_TOOLS_MAX_CHARS);
+    }
+
+    #[test]
+    fn generic_listing_compacts_before_dropping_tools() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "a1": { "type": "string", "description": "y".repeat(80) },
+                "a2": { "type": "string", "description": "y".repeat(80) },
+                "a3": { "type": "string", "description": "y".repeat(80) },
+                "a4": { "type": "string", "description": "y".repeat(80) },
+                "a5": { "type": "string", "description": "y".repeat(80) }
+            },
+            "required": ["a1"]
+        });
+        let mut specs = Vec::new();
+        for i in 0..53 {
+            let mut spec = spec_read("g", &format!("tool_{i}"));
+            spec.description = "x".repeat(160);
+            spec.input_schema = schema.clone();
+            specs.push(spec);
+        }
+        let refs: Vec<&ToolSpec> = specs.iter().collect();
+        let section = generic_tools_section(&refs);
+        assert!(section.contains("- g/tool_52:"));
+        assert!(section.contains("a1*:string; a2:string"));
+        assert!(!section.contains("more tools not listed"));
+        assert!(!section.contains("yyyy"));
         assert!(section.chars().count() <= GENERIC_TOOLS_MAX_CHARS);
     }
 
