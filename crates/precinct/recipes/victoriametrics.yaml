@@ -25,3 +25,21 @@ signals:
     - 'kube_pod_status_phase{{pod=~"{name}.*", phase!="Running"}}'
   activity:
     - '{{__name__=~".*{name}.*"}} or {{namespace=~"(?i).*{name}.*"}} or {{exported_namespace=~"(?i).*{name}.*"}} or {{pod=~"(?i).*{name}.*"}} or {{container=~"(?i).*{name}.*"}} or {{job=~"(?i).*{name}.*"}} or {{exported_job=~"(?i).*{name}.*"}} or {{service=~"(?i).*{name}.*"}} or {{app=~"(?i).*{name}.*"}} or {{persistentvolumeclaim=~"(?i).*{name}.*"}}'
+# A plan that names no system sweeps the whole cluster: each query keeps only what is off.
+sweep:
+  signals:
+    restarts:
+      - 'sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[5m])) > 0'
+      - '(max by (namespace, pod, reason) (kube_pod_container_status_last_terminated_reason{{reason!="Completed"}}) * on (namespace, pod) group_left sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[5m]))) > 0'
+      - 'max by (namespace, pod, reason) (kube_pod_container_status_waiting_reason{{reason!="ContainerCreating"}}) > 0'
+    availability:
+      - 'count by (job, instance) (up == 0)'
+      - 'sum by (namespace, pod, phase) (kube_pod_status_phase{{phase=~"Pending|Failed|Unknown"}}) > 0'
+      - 'sum by (namespace, deployment) (kube_deployment_status_replicas_unavailable) > 0'
+    errors:
+      - 'sum by (__name__) (rate({{__name__=~".*(error|fail|failure|failed)s?_total"}}[5m]) keep_metric_names) > 0'
+    saturation:
+      - 'max by (namespace, pod) (max by (namespace, pod, container) (container_memory_working_set_bytes{{container!=""}}) / on (namespace, pod, container) max by (namespace, pod, container) (kube_pod_container_resource_limits{{resource="memory"}})) > 0.8'
+      - 'sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total[5m])) / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total[5m])) > 0.25'
+    jobs:
+      - 'sum by (namespace, job_name) (kube_job_status_failed) > 0'

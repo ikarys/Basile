@@ -57,6 +57,17 @@ pub struct Widening {
     pub full_text: String,
 }
 
+/// Aggregated queries for a plan that names no system: each must aggregate on the server,
+/// since a raw query over every series is cut at capture and loses most of them.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sweep {
+    /// Defaults to the recipe's `request`.
+    #[serde(default)]
+    pub request: Option<Template>,
+    pub signals: BTreeMap<String, Vec<String>>,
+}
+
 /// A validated recipe document.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +82,8 @@ pub struct Recipe {
     pub activity: Option<Template>,
     #[serde(default)]
     pub signals: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub sweep: Option<Sweep>,
     #[serde(default)]
     pub widening: Option<Widening>,
 }
@@ -114,19 +127,12 @@ impl Recipe {
         if let Some(activity) = &self.activity {
             check_request(activity, "activity")?;
         }
-        for (key, queries) in &self.signals {
-            if !Signal::ALL.iter().any(|s| s.as_str() == key) {
-                return Err(format!("unknown signal {key}"));
+        check_signals(&self.signals, "signals")?;
+        if let Some(sweep) = &self.sweep {
+            if let Some(request) = &sweep.request {
+                check_request(request, "sweep.request")?;
             }
-            if queries.len() > 8 {
-                return Err(format!("signals.{key} has more than 8 queries"));
-            }
-            for query in queries {
-                if query.chars().count() > 2_000 {
-                    return Err(format!("a query in signals.{key} is over 2000 characters"));
-                }
-                check_template(query).map_err(|e| format!("{e} in signals.{key}"))?;
-            }
+            check_signals(&sweep.signals, "sweep.signals")?;
         }
         if let Some(w) = &self.widening {
             check_request(&w.field_names, "widening.field_names")?;
@@ -242,6 +248,26 @@ fn check_tool(tool: &str, context: &str) -> Result<(), String> {
         return Err(format!(
             "a tool name in {context} is empty, too long or has spaces"
         ));
+    }
+    Ok(())
+}
+
+fn check_signals(signals: &BTreeMap<String, Vec<String>>, context: &str) -> Result<(), String> {
+    for (key, queries) in signals {
+        if !Signal::ALL.iter().any(|s| s.as_str() == key) {
+            return Err(format!("unknown signal {key}"));
+        }
+        if queries.len() > 8 {
+            return Err(format!("{context}.{key} has more than 8 queries"));
+        }
+        for query in queries {
+            if query.chars().count() > 2_000 {
+                return Err(format!(
+                    "a query in {context}.{key} is over 2000 characters"
+                ));
+            }
+            check_template(query).map_err(|e| format!("{e} in {context}.{key}"))?;
+        }
     }
     Ok(())
 }
@@ -602,10 +628,25 @@ request:
             },
             activity: None,
             signals: BTreeMap::new(),
+            sweep: None,
             widening: None,
         };
 
         assert_eq!(recipe.value("a\"b"), "a\\\"b");
         assert_eq!(recipe.name("a.b"), "a\\\\.b");
+    }
+
+    #[test]
+    fn sweep_signals_are_validated() {
+        let base = "id: s\nkind: metrics\nmatch: [query_range]\nescape: promql_regex\n\
+                    request: { tool: query_range, arguments: { query: \"{query}\" } }\n";
+        let err =
+            Recipe::parse(&format!("{base}sweep: {{ signals: {{ bogus: [up] }} }}\n")).unwrap_err();
+        assert!(err.contains("unknown signal bogus"), "{err}");
+        let err = Recipe::parse(&format!(
+            "{base}sweep: {{ request: {{ tool: \"\", arguments: {{}} }}, signals: {{}} }}\n"
+        ))
+        .unwrap_err();
+        assert!(err.contains("sweep.request"), "{err}");
     }
 }

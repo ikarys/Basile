@@ -100,6 +100,21 @@ pub fn logs_requests(
         .collect()
 }
 
+/// Sweep requests for `signal` over every series or stream; none without a sweep section.
+pub fn sweep_requests(recipe: &Recipe, signal: Signal, window: &Window) -> Vec<Request> {
+    let Some(sweep) = &recipe.sweep else {
+        return Vec::new();
+    };
+    let template = sweep.request.as_ref().unwrap_or(&recipe.request);
+    sweep
+        .signals
+        .get(signal.as_str())
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|query| request(template, &[("query", &fill(query, &[]))], signal, window))
+        .collect()
+}
+
 /// The same request over `window.baseline()`: only the `time` slots move; without them the
 /// request is returned unchanged.
 pub fn baseline(request: &Request, window: &Window) -> Request {
@@ -613,5 +628,25 @@ mod tests {
             previous = Some(ch);
         }
         false
+    }
+
+    #[test]
+    fn sweep_requests_aggregate_without_a_name() {
+        let logs = sweep_requests(vl(), Signal::Errors, &window());
+        assert!(!logs.is_empty());
+        for r in &logs {
+            assert_eq!(r.tool, "stats_query_range");
+            assert!(r.arguments["query"].as_str().unwrap().contains("| stats"));
+        }
+        let metrics = sweep_requests(vm(), Signal::Restarts, &window());
+        assert!(!metrics.is_empty());
+        for r in &metrics {
+            assert_eq!(r.tool, "query_range");
+            let query = r.arguments["query"].as_str().unwrap();
+            assert!(
+                !query.contains("{name}") && !query.contains("{{"),
+                "{query}"
+            );
+        }
     }
 }

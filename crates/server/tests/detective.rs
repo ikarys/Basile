@@ -4063,6 +4063,10 @@ async fn logs_fx(script: impl FnOnce(&str) -> Vec<Value>) -> Fx {
                 r#"{"hits":[{"fields":{},"timestamps":["2026-01-01T00:00:00Z"],"values":[4]}]}"#,
             ),
             ("query", r#"{"lines":[{"_msg":"snapshot failed: disk full"}]}"#),
+            (
+                "stats_query_range",
+                r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"_stream":"{app=\"kopia\"}"},"values":[[1767225600,"4"]]}]}}"#,
+            ),
         ],
         script,
         None,
@@ -4159,6 +4163,46 @@ async fn pipeline_answers_from_a_brief() {
         .as_array()
         .expect("evidence_ids array");
     assert!(!evidence_ids.is_empty());
+}
+
+#[tokio::test]
+async fn a_plan_without_entities_sweeps_every_stream() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &[], &["activity", "errors"])),
+            say("Snapshots failed: disk full."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+    let step_list = steps(&fx, run_id).await;
+    let fetches = of_kind(&step_list, "fetch");
+    let queries: Vec<(&str, &str)> = fetches
+        .iter()
+        .map(|f| {
+            (
+                f["tool"].as_str().unwrap_or_default(),
+                f["arguments"]["query"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    // The window and its baseline.
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    for (tool, query) in queries {
+        assert_eq!(tool, "stats_query_range");
+        assert!(query.contains("| stats by (_stream)"), "{query}");
+    }
+    let brief = &of_kind(&step_list, "brief")[0]["text"];
+    assert!(
+        brief.as_str().unwrap_or_default().contains("· all ·"),
+        "{brief}"
+    );
 }
 
 #[tokio::test]
