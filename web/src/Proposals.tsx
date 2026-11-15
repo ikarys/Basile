@@ -98,6 +98,16 @@ export default function Proposals({ csrf, onOpen }: { csrf: string; onOpen: (pat
                         </div>
                         <div className="text-drift">{proposal.payload.source}</div>
                       </>
+                    ) : proposal.kind === "setting_change" ? (
+                      <>
+                        <div>
+                          {t.advanced.settings[proposal.payload.key as keyof typeof t.advanced.settings]?.label ??
+                            proposal.payload.key}
+                        </div>
+                        <div className="text-drift">
+                          {t.proposals.settingChange(proposal.payload.current, proposal.payload.value)}
+                        </div>
+                      </>
                     ) : proposal.kind === "superintendent" ? (
                       <>
                         <div>

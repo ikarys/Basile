@@ -350,6 +350,7 @@ dependencies = [
  "basile-investigator",
  "basile-precinct",
  "basile-store",
+ "basile-superintendent",
  "chrono",
  "futures-util",
  "http-body-util",
@@ -390,6 +391,15 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "basile-superintendent"
+version = "0.1.0"
+dependencies = [
+ "basile-domain",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

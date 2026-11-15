@@ -331,6 +331,7 @@ export const en = {
       source_cache_listing_seconds: { label: "Cache lifetime, listings", help: "How long the result of a list tool without a time range is reused, in seconds. Listings may show live state, so the default is short." },
       archive_after_days: { label: "Archive after", help: "Days after closing when a case is archived. An archived case is read-only and cannot be reopened." },
       discovery_interval_hours: { label: "Scheduled discovery", help: "Hours between automatic discoveries over every source, started on behalf of the admin who set this value. 0 turns it off." },
+      superintendent_interval_hours: { label: "Superintendent review", help: "Hours between two reviews of the run figures by the Superintendent model, which may propose setting changes on the Proposals page. 0 turns it off." },
     },
   },
   map: {
@@ -575,6 +576,7 @@ export const en = {
     aliasActions: { confirm: "Confirm alias", reject: "Reject alias" },
     aliasFigures: (hits: number, misses: number) =>
       `Used ${hits} times; ${misses} failures in a row.`,
+    settingChange: (from: number, to: number) => `Set from ${from} to ${to}`,
     changes: {
       threshold: "threshold",
       duration: "duration",

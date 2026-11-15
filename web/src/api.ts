@@ -758,11 +758,19 @@ export interface AliasReview {
   misses_in_a_row: number;
 }
 
+export interface SettingChange {
+  key: string;
+  value: number;
+  current: number;
+  reason: string;
+}
+
 export type Proposal = ProposalBase &
   (
     | { kind: "label_suggestion"; payload: LabelSuggestion }
     | { kind: "rule_suggestion"; payload: RuleSuggestion }
     | { kind: "superintendent"; payload: AliasReview }
+    | { kind: "setting_change"; payload: SettingChange }
   );
 
 interface ProposalBase {
