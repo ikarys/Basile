@@ -21,6 +21,7 @@ pub fn test_config(database_url: String) -> Config {
     Config {
         database_url,
         bind_addr: "127.0.0.1:0".to_string(),
+        metrics_addr: None,
         public_url: "http://localhost".to_string(),
         session_ttl: chrono::Duration::hours(1),
         cookie_secure: false,

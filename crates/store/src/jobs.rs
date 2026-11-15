@@ -149,3 +149,14 @@ pub async fn requeue_stale(conn: &mut PgConnection, older_than: chrono::Duration
 pub async fn get(conn: &mut PgConnection, id: Uuid) -> Result<Option<Job>> {
     rango::get::<_, Job>(conn, &SqlValue::Uuid(id)).await
 }
+
+/// Runnable queued jobs: how many, and how long the oldest has waited in seconds (0 when none).
+pub async fn queue_depth(conn: &mut PgConnection) -> Result<(i64, f64)> {
+    sqlx::query_as::<_, (i64, f64)>(
+        "SELECT count(*), coalesce(extract(epoch FROM now() - min(run_after)), 0)::float8 \
+         FROM job WHERE status = 'queued' AND run_after <= now()",
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(crate::db)
+}

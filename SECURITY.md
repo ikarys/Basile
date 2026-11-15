@@ -9,6 +9,7 @@ Report vulnerabilities through GitHub private vulnerability reporting: "Report a
 It protects:
 
 - who may use the platform: a session is required on every route except `/healthz`, `/readyz`, `/auth/sources`, the OIDC login and callback, and the local login and set-password routes.
+- what the metrics reveal: `METRICS_ADDR` serves `/metrics` without authentication on its own port, so it is never routed by the Service or the Ingress, and its labels hold route templates, model names, MCP server ids and statuses, never a raw path, a case id or a user name.
 - what each role may do.
 - the integrity of the audit trail.
 - the secrets it holds: OIDC client secret, LLM key, MCP tokens, and the API keys of MCP servers added in the app (encrypted at rest with AES-256-GCM under `SECRETS_KEY`, bound to the server id).
@@ -112,6 +113,7 @@ Paths are relative to the repository root; `file::name` is a test function in th
 | State-changing requests need the CSRF token | `crates/server/tests/http.rs::logout_requires_csrf_and_records_audit`, `crates/server/tests/connections.rs::llm_test_requires_csrf` |
 | Audit events cannot be updated or deleted by the app (a trigger: guards against application bugs, not against the database owner) | `crates/store/tests/store.rs::audit_append_only` |
 | Each AI call is recorded in the usage ledger and the audit log | `crates/server/tests/connections.rs::llm_test_records_usage_and_audit`, `crates/server/tests/connections.rs::llm_test_writes_usage_and_audit_together` |
+| Metrics label requests by route template, not by the raw path (no case id in a label) | `crates/server/src/metrics.rs::requests_are_labelled_by_route_template_not_raw_path` |
 | Alertmanager can only post with its team's current webhook token, and only a team admin manages it | `crates/server/tests/alerts.rs::missing_or_wrong_token_is_401`, `crates/server/tests/alerts.rs::rotation_invalidates_the_old_token`, `crates/server/tests/alerts.rs::member_cannot_manage_the_webhook` |
 | The LLM key and MCP tokens never appear in debug output | `crates/connectors/src/llm.rs::config_debug_redacts_api_key`, `crates/connectors/src/mcp.rs::debug_does_not_contain_token` |
 | Only platform admins list, add, edit, test and delete MCP servers | `crates/server/tests/mcp_servers.rs::non_admin_is_forbidden` |

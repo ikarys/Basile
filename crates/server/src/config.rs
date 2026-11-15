@@ -5,6 +5,8 @@
 pub struct Config {
     pub database_url: String,
     pub bind_addr: String,
+    /// Address of the Prometheus `/metrics` listener (`METRICS_ADDR`); no metrics when unset.
+    pub metrics_addr: Option<String>,
     pub public_url: String,
     pub session_ttl: chrono::Duration,
     pub cookie_secure: bool,
@@ -200,6 +202,7 @@ impl Config {
         Ok(Config {
             database_url,
             bind_addr,
+            metrics_addr: non_empty_var(&get, "METRICS_ADDR"),
             public_url,
             session_ttl: chrono::Duration::hours(session_ttl_hours),
             cookie_secure,
@@ -292,6 +295,7 @@ mod tests {
         .expect("config loads");
 
         assert_eq!(config.bind_addr, "0.0.0.0:8080");
+        assert!(config.metrics_addr.is_none());
         assert_eq!(config.session_ttl, chrono::Duration::hours(8));
         assert!(config.oidc.is_none());
         assert!(config.llm.is_none());

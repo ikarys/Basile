@@ -60,6 +60,14 @@ networkPolicy:
   ingressFrom: []
   egress:
     allowAll: true
+# Prometheus /metrics on a port of its own, unauthenticated, never behind the Service or Ingress.
+# ingressFrom lists the scraper's peers (same-namespace pods when empty); podMonitor needs the Prometheus Operator.
+metrics:
+  enabled: false
+  port: 9090
+  ingressFrom: []
+  podMonitor:
+    enabled: false
 # Modest defaults avoid noisy OOMs while leaving headroom for AI requests.
 resources:
   requests:

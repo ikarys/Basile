@@ -48,6 +48,9 @@ PUBLIC_URL: {{ $publicUrl | quote }}
 OIDC_ISSUER_URL: {{ $oidcIssuerUrl | quote }}
 WEB_DIR: "/app/web"
 RUST_LOG: {{ $cfg.rustLog | default "info" | quote }}
+{{- if .Values.metrics.enabled }}
+METRICS_ADDR: {{ printf "0.0.0.0:%v" .Values.metrics.port | quote }}
+{{- end }}
 {{- if $cfg.oidcScopes }}
 OIDC_SCOPES: {{ $cfg.oidcScopes | quote }}
 {{- end }}

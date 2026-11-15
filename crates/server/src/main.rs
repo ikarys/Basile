@@ -81,6 +81,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(purge_expired(state.clone()));
     basile_precinct::worker::spawn(&state.precinct(), state.config.agent_workers);
 
+    if let Some(addr) = state.config.metrics_addr.as_deref() {
+        basile_server::metrics::serve(addr, state.pool.clone()).await?;
+    }
+
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
     tracing::info!(bind_addr = %state.config.bind_addr, "listening");
 

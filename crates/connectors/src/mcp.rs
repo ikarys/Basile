@@ -301,9 +301,18 @@ impl McpServer {
             anyhow::bail!("mcp server {}: tool {name} is not allowed", self.id);
         }
 
-        tokio::time::timeout(Duration::from_secs(120), self.call_tool_inner(name, args))
-            .await
-            .map_err(|_| anyhow::anyhow!("mcp server {}: timed out after 120 s", self.id))?
+        let started = std::time::Instant::now();
+        let result =
+            tokio::time::timeout(Duration::from_secs(120), self.call_tool_inner(name, args))
+                .await
+                .map_err(|_| anyhow::anyhow!("mcp server {}: timed out after 120 s", self.id))
+                .and_then(|called| called);
+        let outcome = if result.is_ok() { "ok" } else { "error" };
+        metrics::counter!("basile_mcp_calls_total", "server" => self.id.clone(), "outcome" => outcome)
+            .increment(1);
+        metrics::histogram!("basile_mcp_call_duration_seconds", "server" => self.id.clone())
+            .record(started.elapsed().as_secs_f64());
+        result
     }
 
     /// Open the session on first use and reuse it until the transport closes.

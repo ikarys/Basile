@@ -88,6 +88,13 @@ Agent:
 |---|---|---|
 | `AGENT_WORKERS` | `2` | Detective workers in this process. `0` serves HTTP only. See `crates/server/src/config.rs`. |
 
+Observability:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RUST_LOG` | `info` | Log filter; logs are JSON lines on stdout. |
+| `METRICS_ADDR` | unset | Address of a separate listener serving Prometheus `/metrics` (e.g. `0.0.0.0:9090`); no metrics when unset. It has no authentication: keep it off the ingress (the Helm chart's `metrics` block does). |
+
 Local accounts have no email step: an admin creates the account and gets a one-time set-password link to hand over. The first platform admin is created from the command line, which prompts for the password twice:
 
 ```sh

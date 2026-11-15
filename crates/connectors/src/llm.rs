@@ -113,14 +113,27 @@ impl Llm {
             stream(&endpoint, &req, &stop_task, &mut |_: Delta| {})
         });
 
-        let completion = tokio::time::timeout(timeout, handle)
+        let result = tokio::time::timeout(timeout, handle)
             .await
             .map_err(|_| {
                 stop.store(true, Ordering::SeqCst);
                 anyhow::anyhow!("model did not answer within {} s", timeout.as_secs())
-            })?
-            .map_err(|e| anyhow::anyhow!("model task failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("model: {e}"))?;
+            })
+            .and_then(|joined| joined.map_err(|e| anyhow::anyhow!("model task failed: {e}")))
+            .and_then(|answered| answered.map_err(|e| anyhow::anyhow!("model: {e}")));
+        let outcome = if result.is_ok() { "ok" } else { "error" };
+        metrics::counter!("basile_llm_calls_total", "model" => model.clone(), "outcome" => outcome)
+            .increment(1);
+        metrics::histogram!("basile_llm_call_duration_seconds", "model" => model.clone())
+            .record(started.elapsed().as_secs_f64());
+        let completion = result?;
+        for (kind, tokens) in [
+            ("prompt", completion.prompt_tokens),
+            ("completion", completion.completion_tokens),
+        ] {
+            metrics::counter!("basile_llm_tokens_total", "model" => model.clone(), "type" => kind)
+                .increment(tokens);
+        }
         tracing::info!(
             %model,
             seconds = started.elapsed().as_secs(),

@@ -207,6 +207,24 @@ async fn audit_rollback() {
 async fn jobs() {
     jobs_lifecycle().await;
     claim_skips_locked_jobs().await;
+    queue_depth_counts_runnable_jobs().await;
+}
+
+async fn queue_depth_counts_runnable_jobs() {
+    let pool = pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    let (before, _) = jobs::queue_depth(&mut conn).await.unwrap();
+    jobs::enqueue(
+        &mut conn,
+        &format!("kind-{}", Uuid::new_v4()),
+        json!({}),
+        "creator",
+    )
+    .await
+    .unwrap();
+    let (after, oldest) = jobs::queue_depth(&mut conn).await.unwrap();
+    assert!(after > before);
+    assert!(oldest >= 0.0);
 }
 
 async fn jobs_lifecycle() {
