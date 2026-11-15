@@ -753,7 +753,7 @@ export default function Conversation({
   };
   const manageHref =
     me.platform_admin || me.memberships.some((m) => m.team_id === teamId && m.role === "team_admin")
-      ? "/mcp-tools"
+      ? "/admin/mcp-tools"
       : null;
 
   if (id === null && teams.length === 0) {

@@ -343,60 +343,125 @@ function Shell({
       : t.nav.viewer;
 
   const teamAdmin = me.memberships.some((m) => m.role === "team_admin");
-  const navGroups = [
+  const adminMode = path.startsWith("/admin/");
+  const workspaceItems = [
+    ...(me.memberships.length > 0
+      ? [
+          { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
+          { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
+          { label: t.nav.archives, href: "/archives", icon: <ListIcon /> },
+        ]
+      : []),
+    { label: t.nav.tools, href: "/", icon: <GridIcon /> },
+  ];
+  const adminGroups = [
     {
-      label: t.nav.everyone,
-      items: [
-        ...(me.memberships.length > 0
-          ? [
-              { label: t.nav.ask, href: "/ask", icon: <ChatIcon /> },
-              { label: t.nav.history, href: "/history", icon: <ClockIcon /> },
-              { label: t.nav.archives, href: "/archives", icon: <ListIcon /> },
-            ]
-          : []),
-        { label: t.nav.tools, href: "/", icon: <GridIcon /> },
-      ],
+      label: t.nav.adminSupervision,
+      items: admin
+        ? [
+            { label: t.nav.auditLog, href: "/admin/audit", icon: <ListIcon /> },
+            { label: t.nav.connections, href: "/admin/connections", icon: <PlugIcon /> },
+          ]
+        : [],
     },
     {
-      label: t.nav.platform,
-      items: [
-        ...(admin
-          ? [
-              { label: t.nav.auditLog, href: "/audit", icon: <ListIcon /> },
-              { label: t.nav.connections, href: "/connections", icon: <PlugIcon /> },
-            ]
-          : []),
-        ...(admin || teamAdmin
-          ? [
-              { label: t.nav.mcpTools, href: "/mcp-tools", icon: <WrenchIcon /> },
-              { label: t.nav.proposals, href: "/proposals", icon: <ListIcon /> },
-              { label: t.nav.alerts, href: "/alerts", icon: <ClockIcon /> },
-            ]
-          : []),
-        ...(admin
-          ? [
-              { label: t.nav.mcpServers, href: "/platform/mcp-servers", icon: <PlugIcon /> },
-              { label: t.nav.map, href: "/platform/map", icon: <GridIcon /> },
-              { label: t.nav.recipes, href: "/platform/recipes", icon: <ListIcon /> },
-              { label: t.nav.advanced, href: "/platform/advanced", icon: <WrenchIcon /> },
-              { label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> },
-            ]
-          : []),
-      ],
+      label: t.nav.adminTeam,
+      items: admin || teamAdmin
+        ? [
+            { label: t.nav.mcpTools, href: "/admin/mcp-tools", icon: <WrenchIcon /> },
+            { label: t.nav.proposals, href: "/admin/proposals", icon: <ListIcon /> },
+            { label: t.nav.alerts, href: "/admin/alerts", icon: <ClockIcon /> },
+          ]
+        : [],
+    },
+    {
+      label: t.nav.adminConfiguration,
+      items: admin
+        ? [
+            { label: t.nav.mcpServers, href: "/admin/mcp-servers", icon: <PlugIcon /> },
+            { label: t.nav.map, href: "/admin/map", icon: <GridIcon /> },
+            { label: t.nav.recipes, href: "/admin/recipes", icon: <ListIcon /> },
+            { label: t.nav.advanced, href: "/admin/advanced", icon: <WrenchIcon /> },
+            { label: t.nav.teams, href: "/admin/teams", icon: <PeopleIcon /> },
+          ]
+        : [],
     },
   ].filter((group) => group.items.length > 0);
+  const adminHome = adminGroups[0]?.items[0]?.href;
 
-  const renderNav = (mobile: boolean) =>
-    navGroups.map((group) => (
-      <div key={group.label} className={mobile ? "contents" : "space-y-1 pb-3"}>
-        {!mobile && (
-          <p className="px-3 pb-1 pt-2 text-xs uppercase tracking-wide text-drift">
-            {group.label}
+  const renderNav = (mobile: boolean) => {
+    if (adminMode) {
+      if (mobile) {
+        return (
+          <>
+            {navLink({ label: t.nav.backToDesk, href: "/", icon: <span>←</span> }, true)}
+            {adminGroups.flatMap((group) => group.items.map((item) => navLink(item, true)))}
+          </>
+        );
+      }
+
+      return (
+        <>
+          <p className="mb-2 rounded-md bg-signal/10 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-signal">
+            {t.nav.admin}
           </p>
+          {adminGroups.map((group) => (
+            <div key={group.label} className="space-y-1">
+              <p className="px-3 pb-1 pt-3 text-[11px] tracking-wide text-drift/70">
+                {group.label}
+              </p>
+              {group.items.map((item) => navLink(item, false))}
+            </div>
+          ))}
+          <a
+            href="/"
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate("/");
+            }}
+            className="mt-auto px-3 py-2 text-sm text-drift hover:text-fog"
+          >
+            ← {t.nav.backToDesk}
+          </a>
+        </>
+      );
+    }
+
+    if (mobile) {
+      return (
+        <>
+          {workspaceItems.map((item) => navLink(item, true))}
+          {adminHome &&
+            navLink({ label: t.nav.admin, href: adminHome, icon: <WrenchIcon /> }, true)}
+        </>
+      );
+    }
+
+    return (
+      <>
+        <div className="space-y-1 pb-3">
+          <p className="px-3 pb-1 pt-2 text-xs uppercase tracking-wide text-drift">
+            {t.nav.everyone}
+          </p>
+          {workspaceItems.map((item) => navLink(item, false))}
+        </div>
+        {adminHome && (
+          <a
+            href={adminHome}
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate(adminHome);
+            }}
+            className="mx-0 mt-auto flex items-center gap-3 rounded-lg border border-rule bg-harbor/70 px-3 py-2 text-sm font-semibold text-signal hover:bg-deck-2"
+          >
+            <WrenchIcon />
+            <span>{t.nav.admin}</span>
+            <span className="ml-auto text-drift">→</span>
+          </a>
         )}
-        {group.items.map((item) => navLink(item, mobile))}
-      </div>
-    ));
+      </>
+    );
+  };
 
   const navLink = (
     item: { label: string; href: string; icon: React.ReactNode },
@@ -439,9 +504,9 @@ function Shell({
       <History onOpen={onNavigate} />
     ) : path === "/archives" ? (
       <Archives onOpen={onNavigate} />
-    ) : path === "/proposals" ? (
+    ) : path === "/admin/proposals" ? (
       <Proposals csrf={me.csrf_token} onOpen={onNavigate} />
-    ) : path === "/audit" ? (
+    ) : path === "/admin/audit" ? (
       admin ? (
         <Audit me={me} />
       ) : (
@@ -449,7 +514,7 @@ function Shell({
           {t.nav.auditAdminOnly}
         </div>
       )
-    ) : path === "/connections" ? (
+    ) : path === "/admin/connections" ? (
       admin ? (
         <Connections me={me} />
       ) : (
@@ -457,7 +522,7 @@ function Shell({
           {t.nav.connectionsAdminOnly}
         </div>
       )
-    ) : path === "/teams" ? (
+    ) : path === "/admin/teams" ? (
       admin ? (
         <Teams me={me} />
       ) : (
@@ -465,7 +530,7 @@ function Shell({
           {t.nav.teamsAdminOnly}
         </div>
       )
-    ) : path === "/platform/map" ? (
+    ) : path === "/admin/map" ? (
       admin ? (
         <MapPage me={me} onOpen={onNavigate} />
       ) : (
@@ -473,7 +538,7 @@ function Shell({
           {t.nav.mapAdminOnly}
         </div>
       )
-    ) : path === "/platform/advanced" ? (
+    ) : path === "/admin/advanced" ? (
       admin ? (
         <Advanced me={me} />
       ) : (
@@ -481,7 +546,7 @@ function Shell({
           {t.nav.advancedAdminOnly}
         </div>
       )
-    ) : path === "/platform/recipes" ? (
+    ) : path === "/admin/recipes" ? (
       admin ? (
         <Recipes me={me} />
       ) : (
@@ -489,7 +554,7 @@ function Shell({
           {t.nav.recipesAdminOnly}
         </div>
       )
-    ) : path === "/platform/mcp-servers" ? (
+    ) : path === "/admin/mcp-servers" ? (
       admin ? (
         <McpServers me={me} />
       ) : (
@@ -497,7 +562,7 @@ function Shell({
           {t.nav.mcpServersAdminOnly}
         </div>
       )
-    ) : path === "/mcp-tools" ? (
+    ) : path === "/admin/mcp-tools" ? (
       admin || teamAdmin ? (
         <McpTools me={me} />
       ) : (
@@ -505,7 +570,7 @@ function Shell({
           {t.nav.mcpToolsAdminOnly}
         </div>
       )
-    ) : path === "/alerts" ? (
+    ) : path === "/admin/alerts" ? (
       admin || teamAdmin ? (
         <Alerts me={me} />
       ) : (
@@ -550,7 +615,9 @@ function Shell({
         </div>
       </header>
 
-      <aside className="fixed inset-y-0 left-0 hidden w-56 flex-col border-r border-rule bg-deck/40 md:flex">
+      <aside
+        className={`fixed inset-y-0 left-0 hidden w-56 flex-col border-r bg-deck/40 md:flex ${adminMode ? "border-signal/35" : "border-rule"}`}
+      >
         <div className="flex items-center gap-3 px-4 py-5">
           <BrandMark size={36} />
           <span className="font-display text-xl tracking-tight">
@@ -558,7 +625,7 @@ function Shell({
           </span>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
+        <nav className="flex flex-1 flex-col overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
 
         <div className="mx-2 mb-2 rounded-md border border-rule bg-deck/50">
           <UserButton
