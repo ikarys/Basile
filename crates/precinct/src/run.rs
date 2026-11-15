@@ -515,7 +515,7 @@ impl Ctx<'_> {
         let unsupported = self.unsupported(text).await?;
         // No retry on a bad citation: the reply replaced the whole report with a partial fix.
         // The ids are recorded and the UI flags them.
-        let text = self.with_confidence(text).await?;
+        let text = self.with_confidence(steps, text).await?;
         self.step(
             "conclusion",
             json!({ "text": text, "unsupported": unsupported }),
@@ -526,15 +526,25 @@ impl Ctx<'_> {
         Ok(Some(Ok(())))
     }
 
-    /// The model text with the platform confidence of the best live lead placed by [`place_confidence`].
-    async fn with_confidence(&self, text: &str) -> anyhow::Result<String> {
+    /// The model text with the platform confidence of the best live lead placed by [`place_confidence`],
+    /// then the data cutoff from the last question step when one exists.
+    async fn with_confidence(
+        &self,
+        steps: &[(String, Value)],
+        text: &str,
+    ) -> anyhow::Result<String> {
         let mut conn = self.conn().await?;
-        Ok(
-            match leads::conclusion_confidence(&mut conn, self.case_id).await? {
-                Some(confidence) => place_confidence(text, &confidence),
-                None => text.to_string(),
-            },
-        )
+        let mut text = match leads::conclusion_confidence(&mut conn, self.case_id).await? {
+            Some(confidence) => place_confidence(text, &confidence),
+            None => text.to_string(),
+        };
+        if let Some((_, payload)) = steps.iter().rev().find(|(kind, _)| kind == "question")
+            && let Some(cutoff) = prompt::data_cutoff(payload)
+        {
+            text.push_str("\n\n");
+            text.push_str(&cutoff);
+        }
+        Ok(text)
     }
 
     async fn unsupported(&self, text: &str) -> anyhow::Result<Vec<i64>> {
@@ -583,7 +593,7 @@ impl Ctx<'_> {
                 .await;
         };
         let unsupported = self.unsupported(&text).await?;
-        let text = self.with_confidence(&text).await?;
+        let text = self.with_confidence(&steps, &text).await?;
         self.step(
             "conclusion",
             json!({ "text": text, "unsupported": unsupported }),
@@ -819,7 +829,9 @@ impl Ctx<'_> {
 
     /// One source call through the cache, the source and the evidence store. The caller has
     /// already checked the toolset snapshot and `refusal`, and counts the request itself.
+    /// A timestamp argument later than now is sent as now.
     async fn gateway(&mut self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
+        let arguments = &clamp_future(arguments, Utc::now());
         let cache_key = spec
             .read
             .then(|| cache::key(&spec.source, &spec.tool, arguments, Utc::now()));
@@ -1871,6 +1883,30 @@ fn write_of(spec: &ToolSpec) -> Option<Write> {
 
 /// The confidence goes at the end of the `## Retained lead` section, where the reader looks for
 /// it; appended after the last section it reads as part of the commands block.
+fn clamp_future(v: &Value, now: DateTime<Utc>) -> Value {
+    // ponytail: only RFC 3339 strings are recognised; epoch-second arguments pass through,
+    // parse them too if a source takes epochs.
+    match v {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, value)| (k.clone(), clamp_future(value, now)))
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| clamp_future(item, now)).collect())
+        }
+        Value::String(s) => {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
+                && dt.with_timezone(&Utc) > now
+            {
+                return Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            }
+            Value::String(s.clone())
+        }
+        other => other.clone(),
+    }
+}
+
 fn place_confidence(text: &str, confidence: &str) -> String {
     let Some(heading) = text.match_indices("## ").map(|(at, _)| at).find(|&at| {
         (at == 0 || text[..at].ends_with('\n'))
@@ -1894,6 +1930,32 @@ fn place_confidence(text: &str, confidence: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_future_rewrites_only_later_rfc3339_strings() {
+        let now = "2026-11-15T21:47:00Z".parse::<DateTime<Utc>>().unwrap();
+        let v = json!({
+            "end": "2026-11-15T23:00:00Z",
+            "start": "2026-11-15T20:00:00Z",
+            "query": "pool",
+            "n": 1,
+            "items": ["pool", 1]
+        });
+        let out = clamp_future(&v, now);
+        assert_eq!(out["end"], "2026-11-15T21:47:00Z");
+        assert_eq!(out["start"], "2026-11-15T20:00:00Z");
+        assert_eq!(out["query"], "pool");
+        assert_eq!(out["n"], json!(1));
+        assert_eq!(out["items"][0], "pool");
+        assert_eq!(out["items"][1], json!(1));
+    }
+
+    #[test]
+    fn clamp_future_uses_now_for_a_later_offset_timestamp() {
+        let now = "2026-11-15T21:47:00Z".parse::<DateTime<Utc>>().unwrap();
+        let v = json!({"end": "2026-11-15T23:30:00+01:00"});
+        assert_eq!(clamp_future(&v, now)["end"], "2026-11-15T21:47:00Z");
+    }
 
     #[test]
     fn confidence_lands_in_the_retained_lead_section() {

@@ -2497,12 +2497,12 @@ async fn agent_builds_leads() {
     let texts = memory_texts(&steps(&fx, run_id).await);
     assert_eq!(texts.len(), 3);
     assert!(
-        texts[0].contains("[open, hypothesis] Pool exhausted"),
+        texts[0].contains("[open, evidence hypothesis] Pool exhausted"),
         "{texts:?}"
     );
     assert!(texts[1].contains(&format!("for E-{e} strong")), "{texts:?}");
     assert!(
-        texts[2].contains("[supported, medium] Pool exhausted")
+        texts[2].contains("[supported, evidence medium] Pool exhausted")
             && texts[2].contains("reason: pool at 100%"),
         "{texts:?}"
     );
@@ -2523,7 +2523,7 @@ async fn agent_builds_leads() {
     assert!(
         content.contains("\n\nLeads (confidence computed by the platform):\n- L-")
             && content.contains(&format!(
-                "[supported, medium] Pool exhausted · for E-{e} strong"
+                "[supported, evidence medium] Pool exhausted · for E-{e} strong"
             )),
         "{content}"
     );

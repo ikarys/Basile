@@ -247,7 +247,7 @@ pub fn render_lead(
     let mine: Vec<&LinkFact> = links.iter().filter(|l| l.lead_id == line.id).collect();
     let to_check = line.origin == Origin::Human && line.status == LeadStatus::Open;
     let mut out = format!(
-        "- L-{} [{}, {}{}] {}",
+        "- L-{} [{}, evidence {}{}] {}",
         line.id,
         line.status.as_str(),
         score.level.as_str(),
@@ -594,9 +594,9 @@ mod tests {
             ambiguous: Some((3, 6)),
         };
         let want = "Leads (confidence computed by the platform):\n\
-- L-3 [open, medium] Connection pool exhausted on checkout-db · for E-12 strong, E-15 moderate · against E-18 weak · confidence ~40% (uncalibrated estimate)\n\
-- L-4 [refuted, hypothesis] Bad deploy at 13:55 · against E-14 strong · reason: no deploy in the window · confidence ~10% (uncalibrated estimate)\n\
-- L-5 [open, hypothesis, added by a human, to check] DNS resolution failures · confidence not estimable (no evidence)\n\
+- L-3 [open, evidence medium] Connection pool exhausted on checkout-db · for E-12 strong, E-15 moderate · against E-18 weak · confidence ~40% (uncalibrated estimate)\n\
+- L-4 [refuted, evidence hypothesis] Bad deploy at 13:55 · against E-14 strong · reason: no deploy in the window · confidence ~10% (uncalibrated estimate)\n\
+- L-5 [open, evidence hypothesis, added by a human, to check] DNS resolution failures · confidence not estimable (no evidence)\n\
 Dismissed by a human, do not reopen: L-2 Node pressure\n\
 Rejected evidence, do not cite: E-11, E-16\n\
 Ambiguous: L-3 and L-6 are equally supported.";
