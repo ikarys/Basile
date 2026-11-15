@@ -9,8 +9,9 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::{Call, Ctx, Outcome, sources_of};
-use crate::limier::{self, Backend};
+use crate::limier;
 use crate::prompt;
+use crate::recipe::{self, Kind, Recipe, Widening};
 use crate::toolset::ToolSpec;
 
 /// Source requests of one round, listing and baseline requests included.
@@ -40,7 +41,7 @@ fn searches(steps: &[(String, Value)]) -> usize {
 }
 
 /// The run's sources that have an adapter, in `sources_of` order, read from their snapshot tool names.
-fn adapted(toolset: &[ToolSpec]) -> Vec<(String, Backend)> {
+fn adapted(toolset: &[ToolSpec]) -> Vec<(String, &'static Recipe)> {
     sources_of(toolset)
         .into_iter()
         .filter_map(|source| {
@@ -49,7 +50,7 @@ fn adapted(toolset: &[ToolSpec]) -> Vec<(String, Backend)> {
                 .filter(|s| s.source == source)
                 .map(|s| s.tool.as_str())
                 .collect();
-            limier::backend(&names).map(|backend| (source, backend))
+            limier::recipe_for(recipe::builtins(), &names).map(|recipe| (source, recipe))
         })
         .collect()
 }
@@ -376,9 +377,9 @@ impl Ctx<'_> {
         let adapted = adapted(&self.toolset);
         let sources = adapted
             .iter()
-            .map(|(source, backend)| match backend {
-                Backend::Metrics => format!("{source} (metrics)"),
-                Backend::Logs => format!("{source} (logs)"),
+            .map(|(source, recipe)| match recipe.kind {
+                Kind::Metrics => format!("{source} (metrics)"),
+                Kind::Logs => format!("{source} (logs)"),
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -553,7 +554,7 @@ impl Ctx<'_> {
         drop(conn);
 
         for entity in &plan.entities {
-            for (source, backend) in adapted(&self.toolset) {
+            for (source, recipe) in adapted(&self.toolset) {
                 if !plan.sources.iter().any(|s| s == &source) {
                     continue;
                 }
@@ -566,8 +567,8 @@ impl Ctx<'_> {
                     .and_then(|s| s.fan_out().cloned());
                 for scope in scopes(fan_out.as_ref()) {
                     round.scope = scope;
-                    match &backend {
-                        Backend::Metrics => {
+                    match recipe.kind {
+                        Kind::Metrics => {
                             let alias = aliases
                                 .iter()
                                 .find(|a| a.entity == entity.name && a.source == source)
@@ -580,6 +581,7 @@ impl Ctx<'_> {
                                     1
                                 };
                                 for req in limier::metrics_requests(
+                                    recipe,
                                     &entity.name,
                                     alias,
                                     *signal,
@@ -591,18 +593,20 @@ impl Ctx<'_> {
                                         &subject,
                                         &req,
                                         widening,
+                                        true,
                                         &plan.window,
                                     )
                                     .await?;
                                 }
                             }
                         }
-                        Backend::Logs => {
+                        Kind::Logs => {
                             let subject = scoped(&entity.name, &round.scope);
                             let found = self
                                 .find_selector(
                                     &mut round,
                                     &source,
+                                    recipe,
                                     entity,
                                     &aliases,
                                     &relations,
@@ -619,13 +623,16 @@ impl Ctx<'_> {
                                 if signal == &Signal::Activity {
                                     continue;
                                 }
-                                for req in limier::logs_requests(&selector, *signal, &plan.window) {
+                                for req in
+                                    limier::logs_requests(recipe, &selector, *signal, &plan.window)
+                                {
                                     self.window_request(
                                         &mut round,
                                         &source,
                                         &subject,
                                         &req,
                                         level,
+                                        false,
                                         &plan.window,
                                     )
                                     .await?;
@@ -725,6 +732,9 @@ impl Ctx<'_> {
         self.step("brief", payload).await
     }
 
+    /// `always`: take the baseline even when the window is empty, as for metrics, where an
+    /// empty window next to a busy baseline is the finding.
+    #[allow(clippy::too_many_arguments)] // one request's worth of independent inputs
     async fn window_request(
         &mut self,
         round: &mut Round,
@@ -732,14 +742,13 @@ impl Ctx<'_> {
         subject: &str,
         req: &limier::Request,
         widening: u8,
+        always: bool,
         window: &basile_domain::plan::Window,
     ) -> anyhow::Result<()> {
         let Some(stored) = self.request(round, source, req, widening).await? else {
             return Ok(());
         };
         let (evidence, raw) = stored;
-        // Metrics always get one: an empty window next to a busy baseline is the finding.
-        let always = req.tool == "query_range";
         let baseline = if always || has_data(&raw) {
             let baseline_req = limier::baseline(req, window);
             self.request(round, source, &baseline_req, widening).await?
@@ -757,8 +766,6 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// One planned call of a generic read tool; the baseline moves only the time fields the plan
-    /// named, unlike `limier::baseline` which knows the adapter's argument names.
     /// Run the plan's calls for sources without an adapter.
     async fn generic_requests(&mut self, round: &mut Round, plan: &Plan) -> anyhow::Result<()> {
         for call in &plan.calls {
@@ -807,21 +814,17 @@ impl Ctx<'_> {
             tool: call.tool.clone(),
             arguments: call.arguments.clone(),
             signal: call.signal,
+            time: call.time.clone(),
         };
         let Some(stored) = self.request(round, &call.source, &req, 1).await? else {
             return Ok(());
         };
         let (evidence, raw) = stored;
-        let baseline = match &call.time {
-            Some(time) if has_data(&raw) => {
-                let baseline_req = limier::Request {
-                    tool: call.tool.clone(),
-                    arguments: plan::at_window(&call.arguments, time, &window.baseline()),
-                    signal: call.signal,
-                };
-                self.request(round, &call.source, &baseline_req, 1).await?
-            }
-            _ => None,
+        let baseline = if req.time.is_some() && has_data(&raw) {
+            let baseline_req = limier::baseline(&req, window);
+            self.request(round, &call.source, &baseline_req, 1).await?
+        } else {
+            None
         };
         round.push(Hit {
             source: call.source.clone(),
@@ -834,10 +837,12 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)] // one lookup's worth of independent inputs
     async fn find_selector(
         &mut self,
         round: &mut Round,
         source: &str,
+        recipe: &Recipe,
         entity: &PlanEntity,
         aliases: &[map::Alias],
         relations: &[relations::Relation],
@@ -851,7 +856,7 @@ impl Ctx<'_> {
         for (index, selector) in own.iter().enumerate() {
             let level = if index == 0 { 1 } else { 2 };
             if let Some(found) = self
-                .probe(round, source, entity, selector, level, window)
+                .probe(round, source, recipe, entity, selector, level, window)
                 .await?
             {
                 return Ok(Some(found));
@@ -881,21 +886,33 @@ impl Ctx<'_> {
         }
         for selector in related_selectors {
             if let Some(found) = self
-                .probe(round, source, entity, selector, 2, window)
+                .probe(round, source, recipe, entity, selector, 2, window)
                 .await?
             {
                 return Ok(Some(found));
             }
         }
 
-        let fields = self.listing_fields(round, source, window).await?;
+        // A recipe without widening stops at the selectors the map already holds.
+        let Some(widening) = &recipe.widening else {
+            return Ok(None);
+        };
+        let fields = self.listing_fields(round, source, widening, window).await?;
         for field in fields {
             let values = self
-                .listing_values(round, source, &field, &entity.name, window)
+                .listing_values(
+                    round,
+                    source,
+                    recipe,
+                    widening,
+                    &field,
+                    &entity.name,
+                    window,
+                )
                 .await?;
             for candidate in values {
                 if let Some(found) = self
-                    .probe(round, source, entity, &candidate, 3, window)
+                    .probe(round, source, recipe, entity, &candidate, 3, window)
                     .await?
                 {
                     return Ok(Some(found));
@@ -903,35 +920,41 @@ impl Ctx<'_> {
             }
         }
         // Kubernetes metadata is often a plain field, not a stream field.
-        let req = limier::plain_field_names_request(window);
+        let req = limier::plain_field_names_request(widening, window);
         if let Some((_, raw)) = self.request(round, source, &req, 3).await?
-            && let Some(selector) =
-                limier::plain_selector(&limier::pick_plain_fields(&raw), &entity.name)
+            && let Some(selector) = limier::plain_selector(
+                recipe,
+                widening,
+                &limier::pick_plain_fields(widening, &raw),
+                &entity.name,
+            )
             && let Some(found) = self
-                .probe(round, source, entity, &selector, 3, window)
+                .probe(round, source, recipe, entity, &selector, 3, window)
                 .await?
         {
             return Ok(Some(found));
         }
-        match limier::full_text_selector(&entity.name) {
+        match limier::full_text_selector(recipe, widening, &entity.name) {
             Some(selector) => {
-                self.probe(round, source, entity, &selector, 4, window)
+                self.probe(round, source, recipe, entity, &selector, 4, window)
                     .await
             }
             None => Ok(None),
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // one probe's worth of independent inputs
     async fn probe(
         &mut self,
         round: &mut Round,
         source: &str,
+        recipe: &Recipe,
         entity: &PlanEntity,
         selector: &str,
         level: u8,
         window: &basile_domain::plan::Window,
     ) -> anyhow::Result<Option<(String, u8)>> {
-        let req = limier::logs_requests(selector, Signal::Activity, window)
+        let req = limier::logs_requests(recipe, selector, Signal::Activity, window)
             .into_iter()
             .next();
         let Some(req) = req else {
@@ -966,30 +989,34 @@ impl Ctx<'_> {
         &mut self,
         round: &mut Round,
         source: &str,
+        widening: &Widening,
         window: &basile_domain::plan::Window,
     ) -> anyhow::Result<Vec<String>> {
-        let req = limier::field_names_request(window);
+        let req = limier::field_names_request(widening, window);
         let Some(stored) = self.request(round, source, &req, 3).await? else {
             return Ok(Vec::new());
         };
         let (_, raw) = stored;
-        Ok(limier::pick_fields(&raw))
+        Ok(limier::pick_fields(widening, &raw))
     }
 
+    #[allow(clippy::too_many_arguments)] // one listing's worth of independent inputs
     async fn listing_values(
         &mut self,
         round: &mut Round,
         source: &str,
+        recipe: &Recipe,
+        widening: &Widening,
         field: &str,
         name: &str,
         window: &basile_domain::plan::Window,
     ) -> anyhow::Result<Vec<String>> {
-        let req = limier::field_values_request(field, window);
+        let req = limier::field_values_request(widening, field, window);
         let Some(stored) = self.request(round, source, &req, 3).await? else {
             return Ok(Vec::new());
         };
         let (_, raw) = stored;
-        Ok(limier::candidates(&raw, field, name))
+        Ok(limier::candidates(recipe, widening, &raw, field, name))
     }
 
     /// One request through the gateway, written as a `fetch` step. `None` when it was not run,
@@ -1023,9 +1050,8 @@ impl Ctx<'_> {
                 let mut arguments = req.arguments.clone();
                 arguments[argument.as_str()] = Value::String(value.clone());
                 scoped_req = limier::Request {
-                    tool: req.tool.clone(),
                     arguments,
-                    signal: req.signal,
+                    ..req.clone()
                 };
                 &scoped_req
             } else {
@@ -1246,10 +1272,13 @@ mod tests {
             spec("other", "search"),
         ];
         assert_eq!(
-            adapted(&toolset),
+            adapted(&toolset)
+                .into_iter()
+                .map(|(source, recipe)| (source, recipe.kind))
+                .collect::<Vec<_>>(),
             vec![
-                ("vl".to_string(), Backend::Logs),
-                ("vm".to_string(), Backend::Metrics),
+                ("vl".to_string(), Kind::Logs),
+                ("vm".to_string(), Kind::Metrics),
             ]
         );
     }

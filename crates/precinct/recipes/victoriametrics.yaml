@@ -1,0 +1,27 @@
+# Assumes kube-state-metrics and cAdvisor metric names on Kubernetes, except `activity`,
+# which matches any metric whose name or workload label contains the entity.
+id: victoriametrics
+kind: metrics
+match: [query_range, series]
+escape: promql_regex
+request:
+  tool: query_range
+  arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" }
+  points: 300
+signals:
+  errors:
+    - 'sum by (__name__) ({{__name__=~"{name}.*(error|fail|failed).*"}})'
+  restarts:
+    - 'kube_pod_container_status_restarts_total{{pod=~"{name}.*"}}'
+  jobs:
+    - 'kube_job_status_failed{{job_name=~"{name}.*"}}'
+    - 'kube_job_status_succeeded{{job_name=~"{name}.*"}}'
+    - 'kube_cronjob_status_last_schedule_time{{cronjob=~"{name}.*"}}'
+  saturation:
+    - 'container_memory_working_set_bytes{{pod=~"{name}.*"}}'
+    - 'rate(container_cpu_usage_seconds_total{{pod=~"{name}.*"}}[5m])'
+  availability:
+    - 'up{{job=~"{name}.*"}}'
+    - 'kube_pod_status_phase{{pod=~"{name}.*", phase!="Running"}}'
+  activity:
+    - '{{__name__=~".*{name}.*"}} or {{namespace=~"(?i).*{name}.*"}} or {{exported_namespace=~"(?i).*{name}.*"}} or {{pod=~"(?i).*{name}.*"}} or {{container=~"(?i).*{name}.*"}} or {{job=~"(?i).*{name}.*"}} or {{exported_job=~"(?i).*{name}.*"}} or {{service=~"(?i).*{name}.*"}} or {{app=~"(?i).*{name}.*"}} or {{persistentvolumeclaim=~"(?i).*{name}.*"}}'

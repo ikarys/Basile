@@ -4,6 +4,7 @@ pub mod cache;
 pub mod leads;
 pub mod limier;
 pub mod prompt;
+pub mod recipe;
 pub mod run;
 pub mod toolset;
 pub mod worker;
