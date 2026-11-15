@@ -578,7 +578,6 @@ export default function Conversation({
   const [focusSource, setFocusSource] = useState<number | null>(null);
   // Only the newest fetch may land; a slow older one must not undo the `end` refetch.
   const latest = useRef(0);
-  const knownEvidence = useRef(new Set<number>());
   const thread = useRef<HTMLDivElement>(null);
 
   const teamId = detail?.case.team_id ?? pickedTeam;
@@ -596,7 +595,6 @@ export default function Conversation({
     return fetchCase(id).then(
       (next) => {
         if (ticket !== latest.current) return null;
-        knownEvidence.current = new Set(next.evidence.map((e) => e.id));
         setDetail(next);
         setSteps((current) =>
           Object.fromEntries(next.runs.map((run) => [run.id, mergeSteps(current[run.id] ?? [], run.steps)])),
@@ -613,7 +611,6 @@ export default function Conversation({
 
   useEffect(() => {
     latest.current++;
-    knownEvidence.current = new Set();
     setDetail(null);
     setSteps({});
     setError(null);
@@ -633,8 +630,8 @@ export default function Conversation({
 
   useEffect(() => {
     if (streamRun === null || id === null) return;
-    // Ids already asked for, so a replayed burst of tool results costs one refetch per new row.
-    const requested = new Set<number>();
+    // Counters and evidence live on the case, not in the steps; one refetch per burst keeps them current.
+    let pending: number | undefined;
     // The browser reconnects by itself and resends Last-Event-ID; merging by seq absorbs replays.
     const source = new EventSource(
       `/api/cases/${encodeURIComponent(id)}/events?run=${encodeURIComponent(streamRun)}`,
@@ -643,24 +640,27 @@ export default function Conversation({
       try {
         const step = JSON.parse(event.data) as StepView;
         setSteps((current) => ({ ...current, [streamRun]: mergeSteps(current[streamRun] ?? [], [step]) }));
-        const row = step.evidence_id;
-        if (step.kind === "tool_result" && row !== undefined && !knownEvidence.current.has(row) && !requested.has(row)) {
-          requested.add(row);
+        pending ??= window.setTimeout(() => {
+          pending = undefined;
           void refresh();
-        }
+        }, 2000);
       } catch {
         // A frame that is not a step view is ignored; the final refetch is authoritative.
       }
     };
     source.addEventListener("end", () => {
       source.close();
+      window.clearTimeout(pending);
       void refresh();
     });
     // Transient errors reconnect natively; CLOSED means the browser gave up (401, 403, 404).
     source.onerror = () => {
       if (source.readyState === EventSource.CLOSED) setError(t.caseView.streamLost);
     };
-    return () => source.close();
+    return () => {
+      source.close();
+      window.clearTimeout(pending);
+    };
     // t changes with the locale only; reopening the stream then would be noise.
   }, [id, streamRun, refresh]);
 
