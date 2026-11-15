@@ -185,7 +185,7 @@ impl PlanRefusal {
                 "The window must span at most 7 days: narrow it to the period the question names."
             }
             Self::WindowOutOfRange => {
-                "The window must end within the last 90 days and not more than one hour in the future."
+                "The window must end within the last 90 days and start before the time the question was asked."
             }
             Self::Signals => {
                 "signals: 1 to 5 of errors, restarts, jobs, saturation, availability, activity."
@@ -624,13 +624,11 @@ fn window_of(v: Option<&Value>, now: DateTime<Utc>) -> Result<Window, PlanRefusa
         return Err(PlanRefusal::WindowTooLong);
     }
 
-    let Some(max_end) = now.checked_add_signed(TimeDelta::hours(1)) else {
-        return Err(PlanRefusal::WindowOutOfRange);
-    };
     let Some(min_end) = now.checked_sub_signed(TimeDelta::days(WINDOW_LOOKBACK_DAYS)) else {
         return Err(PlanRefusal::WindowOutOfRange);
     };
-    if end > max_end || end < min_end {
+    let end = if end > now { now } else { end };
+    if end < min_end || start >= end {
         return Err(PlanRefusal::WindowOutOfRange);
     }
 
@@ -904,6 +902,21 @@ mod tests {
         let mut v = valid();
         v["window"] = json!({
             "start": "2026-11-13T10:00:00Z",
+            "end": "2026-11-13T14:00:00Z"
+        });
+        let plan = check_with(v).unwrap();
+        assert_eq!(
+            plan.window.start,
+            Utc.with_ymd_and_hms(2026, 11, 13, 10, 0, 0).unwrap()
+        );
+        assert_eq!(
+            plan.window.end,
+            Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap()
+        );
+
+        let mut v = valid();
+        v["window"] = json!({
+            "start": "2026-11-13T12:30:00Z",
             "end": "2026-11-13T14:00:00Z"
         });
         assert_eq!(check_with(v), Err(PlanRefusal::WindowOutOfRange));

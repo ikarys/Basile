@@ -174,6 +174,23 @@ fn tool_message(payload: &Value, content: String) -> Value {
 /// Model-facing notice for an empty environment map.
 pub const EMPTY_MAP_NOTICE: &str = "The environment map has no entry for the sources of this turn: no discovery has been run on them, so stream, job and index names are unknown. List the names once per source (one listing call each) before querying, use the names exactly as returned, never guess a name twice, and record every selector that works with the memory tools you have.";
 
+/// The asked-at time in the asker's zone, None without a valid offset.
+pub fn asked_local(payload: &Value) -> Option<String> {
+    let at = payload["asked_at"].as_str()?;
+    // ponytail: the asker's offset at ask time; a question about a date across a DST change
+    // is an hour off, a zone name and a tz database fix it if that matters.
+    payload["utc_offset"]
+        .as_i64()
+        .filter(|m| (-840..=840).contains(m))
+        .and_then(|m| chrono::FixedOffset::east_opt(m as i32 * 60))
+        .and_then(|offset| {
+            chrono::DateTime::parse_from_rfc3339(at).ok().map(|dt| {
+                dt.with_timezone(&offset)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            })
+        })
+}
+
 pub fn question_text(payload: &Value) -> String {
     let ids: Vec<&str> = payload["connectors"]
         .as_array()
@@ -186,24 +203,14 @@ pub fn question_text(payload: &Value) -> String {
     };
     let mut out = format!("{}\n\n{sources}", text(payload, "text"));
     if let Some(at) = payload["asked_at"].as_str() {
-        // ponytail: the asker's offset at ask time; a question about a date across a DST change
-        // is an hour off, a zone name and a tz database fix it if that matters.
-        let local = payload["utc_offset"]
-            .as_i64()
-            .filter(|m| (-840..=840).contains(m))
-            .and_then(|m| chrono::FixedOffset::east_opt(m as i32 * 60))
-            .and_then(|offset| {
-                chrono::DateTime::parse_from_rfc3339(at).ok().map(|dt| {
-                    dt.with_timezone(&offset)
-                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                })
-            });
+        let local = asked_local(payload);
         match local {
             Some(local) => out.push_str(&format!(
                 " Asked at {at} (UTC), {local} in the asker's time zone: a time the question gives without a zone is in that zone, and the answer gives times in it."
             )),
             None => out.push_str(&format!(" Asked at {at} (UTC).")),
         }
+        out.push_str(" This is the current time: no source holds data after it, so a period reaching past it ends there; never state a value or an event dated after it.");
     }
     for key in ["map", "leads"] {
         if let Some(section) = payload[key].as_str().filter(|s| !s.is_empty()) {
@@ -339,6 +346,17 @@ pub fn earlier_exchange(steps: &[(String, Value)]) -> Vec<Value> {
             _ => None,
         })
         .collect()
+}
+
+/// The line the engine appends to a report so the reader sees the moment its data stops.
+pub fn data_cutoff(payload: &Value) -> Option<String> {
+    let at = payload["asked_at"].as_str()?;
+    match asked_local(payload) {
+        Some(local) => Some(format!(
+            "Data read up to {local} (time of the question); nothing later is known."
+        )),
+        None => Some(format!("Data read up to {at} UTC; nothing later is known.")),
+    }
 }
 
 #[cfg(test)]
@@ -630,12 +648,34 @@ mod tests {
     }
 
     #[test]
+    fn data_cutoff_names_the_local_time() {
+        let local = serde_json::json!({
+            "asked_at": "2026-11-15T12:02:00Z",
+            "utc_offset": 60
+        });
+        assert_eq!(
+            data_cutoff(&local).as_deref(),
+            Some(
+                "Data read up to 2026-11-15T13:02:00+01:00 (time of the question); nothing later is known."
+            )
+        );
+
+        let utc_only = serde_json::json!({
+            "asked_at": "2026-11-13T05:40:19Z"
+        });
+        assert_eq!(
+            data_cutoff(&utc_only).as_deref(),
+            Some("Data read up to 2026-11-13T05:40:19Z UTC; nothing later is known.")
+        );
+    }
+
+    #[test]
     fn question_carries_the_time_it_was_asked() {
         let payload =
             json!({ "text": "q", "connectors": ["a"], "asked_at": "2026-11-13T05:40:19Z" });
         assert_eq!(
             question_text(&payload),
-            "q\n\nSources enabled for this turn: a. Asked at 2026-11-13T05:40:19Z (UTC)."
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-13T05:40:19Z (UTC). This is the current time: no source holds data after it, so a period reaching past it ends there; never state a value or an event dated after it."
         );
     }
 
@@ -649,7 +689,7 @@ mod tests {
         });
         assert_eq!(
             question_text(&payload),
-            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC), 2026-11-15T13:02:00+01:00 in the asker's time zone: a time the question gives without a zone is in that zone, and the answer gives times in it."
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC), 2026-11-15T13:02:00+01:00 in the asker's time zone: a time the question gives without a zone is in that zone, and the answer gives times in it. This is the current time: no source holds data after it, so a period reaching past it ends there; never state a value or an event dated after it."
         );
 
         let payload = json!({
@@ -668,7 +708,7 @@ mod tests {
         });
         assert_eq!(
             question_text(&payload),
-            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC)."
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC). This is the current time: no source holds data after it, so a period reaching past it ends there; never state a value or an event dated after it."
         );
 
         let payload = json!({
@@ -679,7 +719,7 @@ mod tests {
         });
         assert_eq!(
             question_text(&payload),
-            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC)."
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC). This is the current time: no source holds data after it, so a period reaching past it ends there; never state a value or an event dated after it."
         );
     }
 
