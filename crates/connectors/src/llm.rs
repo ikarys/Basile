@@ -81,6 +81,11 @@ impl Llm {
         let system = system.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_task = stop.clone();
+        // A reasoning model can think for a minute before its first token: without these two
+        // lines a slow call and a hung server look the same. Never the prompt or the answer.
+        let model = config.model.clone();
+        let started = std::time::Instant::now();
+        tracing::info!(%model, "model call started");
 
         let handle = tokio::task::spawn_blocking(move || {
             let endpoint = Endpoint {
@@ -106,6 +111,13 @@ impl Llm {
             })?
             .map_err(|e| anyhow::anyhow!("model task failed: {e}"))?
             .map_err(|e| anyhow::anyhow!("model: {e}"))?;
+        tracing::info!(
+            %model,
+            seconds = started.elapsed().as_secs(),
+            prompt_tokens = completion.prompt_tokens,
+            completion_tokens = completion.completion_tokens,
+            "model call finished"
+        );
 
         Ok(completion)
     }
