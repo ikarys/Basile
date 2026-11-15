@@ -18,6 +18,7 @@ basile-precinct = { path = "../precinct" }
 basile-investigator = { path = "../investigator" }
 basile-analyst = { path = "../analyst" }
 basile-discovery = { path = "../discovery" }
+basile-superintendent = { path = "../superintendent" }
 anyhow.workspace = true
 argon2 = "0.6.0"
 axum.workspace = true

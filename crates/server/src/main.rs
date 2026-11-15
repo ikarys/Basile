@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
     }
     basile_server::mcp_reload::spawn(state.clone());
 
-    tokio::spawn(purge_expired(state.pool.clone()));
+    tokio::spawn(purge_expired(state.clone()));
     basile_precinct::worker::spawn(&state.precinct(), state.config.agent_workers);
 
     let listener = tokio::net::TcpListener::bind(&state.config.bind_addr).await?;
@@ -102,15 +102,21 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every hour, delete expired sessions and login failures, then archive closed cases that
-/// have passed the retention window.
-async fn purge_expired(pool: basile_store::PgPool) {
+/// Every hour, delete expired sessions and login failures, archive closed cases that have
+/// passed the retention window, then run the Superintendent reviews that are due.
+async fn purge_expired(state: basile_server::AppState) {
+    let pool = &state.pool;
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
     loop {
         interval.tick().await;
-        log_purge(purge_rows(&pool).await);
-        log_archive(archive_stale(&pool).await);
-        log_review(basile_server::superintendent::review_casebook(&pool).await);
+        log_purge(purge_rows(pool).await);
+        log_archive(archive_stale(pool).await);
+        log_review(basile_server::superintendent::review_casebook(pool).await);
+        match basile_server::superintendent::review_platform(&state).await {
+            Ok(n) if n > 0 => tracing::info!(filed = n, "superintendent setting proposals filed"),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "superintendent platform review failed"),
+        }
     }
 }
 

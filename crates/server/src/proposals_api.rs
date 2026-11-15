@@ -6,7 +6,10 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, put};
 use basile_domain::policy::{self, Action, Scope};
-use basile_domain::proposal::{AliasAction, AliasReview, ProposalKind, ProposalStatus};
+use basile_domain::proposal::{
+    AliasAction, AliasReview, ProposalKind, ProposalStatus, SettingChange,
+};
+use basile_domain::settings;
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::{map, proposals, teams};
 use serde::Deserialize;
@@ -77,8 +80,8 @@ async fn list(
     Ok(Json(rows))
 }
 
-/// Approve or reject a pending proposal. Approving a Superintendent proposal applies the alias
-/// change in the same transaction; other kinds are applied by a human outside Basile.
+/// Approve or reject a pending proposal. Approving a Superintendent alias review or setting change
+/// applies it in the same transaction; other kinds are applied by a human outside Basile.
 async fn decide(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -107,6 +110,31 @@ async fn decide(
     let decided = proposals::decide(&mut tx, id, status, &user.principal.subject).await?;
     if !decided {
         return Err(ApiError::Conflict("already_decided"));
+    }
+
+    if status == ProposalStatus::Approved
+        && ProposalKind::parse(&proposal.kind) == Some(ProposalKind::SettingChange)
+    {
+        let change: SettingChange = serde_json::from_value(proposal.payload.clone())
+            .map_err(|e| ApiError::Internal(e.into()))?;
+        // The bounds may have changed since the proposal was filed.
+        if settings::check(&change.key, change.value).is_none() {
+            return Err(ApiError::Conflict("setting_out_of_bounds"));
+        }
+        let old =
+            basile_store::settings::set(&mut tx, &change.key, change.value, user.user_id).await?;
+        audit::record(
+            &mut tx,
+            NewAuditEvent {
+                actor: &user.principal.subject,
+                actor_name: &user.principal.name,
+                action: AuditAction::PlatformSettingUpdated,
+                target: &change.key,
+                outcome: Outcome::Ok,
+                details: json!({ "key": change.key, "old": old, "new": change.value, "proposal": id }),
+            },
+        )
+        .await?;
     }
 
     if status == ProposalStatus::Approved
