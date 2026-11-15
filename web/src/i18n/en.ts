@@ -274,6 +274,16 @@ export const en = {
     hintedAs: (c: string) => `The server declares: ${c}`,
     noTools: "This source lists no tools.",
   },
+  offline: {
+    title: "Basile is unreachable",
+    body: "The server stopped answering. This page comes back by itself once it is up again.",
+    retrying: "Checking again every 15 seconds…",
+  },
+  notFound: {
+    title: "Page not found",
+    body: "This address does not match any page in Basile.",
+    home: "Back to home",
+  },
   advanced: {
     title: "Advanced",
     description: "Limits that shape how the agent reads tool results and how long a run may go. Changes apply to the next run.",

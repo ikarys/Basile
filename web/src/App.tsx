@@ -23,6 +23,7 @@ import Archives from "./Archives";
 import Proposals from "./Proposals";
 import History from "./History";
 import About from "./About";
+import { NotFound, OfflineNotice, useBackendOnline } from "./Offline";
 
 type Status =
   "loading" | "unauthenticated" | "signedOut" | "noAccess" | "error" | "ready";
@@ -502,8 +503,10 @@ function Shell({
           {t.nav.alertsAdminOnly}
         </div>
       )
-    ) : (
+    ) : path === "/" ? (
       <Home me={me} />
+    ) : (
+      <NotFound onNavigate={onNavigate} />
     );
 
   return (
@@ -605,6 +608,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const online = useBackendOnline();
 
   const loadMe = useCallback(async () => {
     setStatus("loading");
@@ -709,6 +713,8 @@ export default function App() {
         userButtonRef={userButtonRef}
         menuRef={menuRef}
       />
+      {/* Before the first answer the "error" screen already says the server is down. */}
+      <OfflineNotice visible={!online && status === "ready"} />
     </LocaleProvider>
   );
 }

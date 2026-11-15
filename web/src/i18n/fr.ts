@@ -282,6 +282,16 @@ export const fr: Messages = {
     hintedAs: (c: string) => `Le serveur déclare : ${c}`,
     noTools: "Cette source ne liste aucun outil.",
   },
+  offline: {
+    title: "Basile est injoignable",
+    body: "Le serveur ne répond plus. Cette page revient d'elle-même dès qu'il est de nouveau là.",
+    retrying: "Nouvelle vérification toutes les 15 secondes…",
+  },
+  notFound: {
+    title: "Page introuvable",
+    body: "Cette adresse ne correspond à aucune page de Basile.",
+    home: "Retour à l'accueil",
+  },
   advanced: {
     title: "Avancé",
     description: "Limites qui encadrent la lecture des résultats d'outils par l'agent et la durée d'une exécution. Les changements s'appliquent à la prochaine exécution.",
