@@ -25,6 +25,8 @@ and propose a stream selector for each service found there.
 proves the selector of every value it returned: cite that listing for each of them.
 - When a service's metrics do not carry its job label, propose their name pattern too, such as \
 `{__name__=~\"kopia_.*\"}`.
+- An entity name is the system's own name as a source spells it, such as `pg-rw` or \
+`sys-chaos`: no spaces, no description. What you learned about it goes in the source note.
 - Run `memory_search` on each new name before recording it.
 - When content shows two entities belong together, call `memory_relate` citing the evidence that \
 showed the pair.
