@@ -125,6 +125,7 @@ async fn fx_with(
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: std::time::Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )
@@ -1016,6 +1017,7 @@ async fn final_call_model_error_fails_the_run() {
         model: "fake-model".into(),
         max_tokens: 1000,
         timeout: std::time::Duration::from_secs(5),
+        plan_effort: None,
     })));
 
     run::execute(&tool_loop(&fx), run_id)

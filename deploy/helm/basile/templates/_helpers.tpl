@@ -85,6 +85,9 @@ LLM_MAX_TOKENS: {{ $cfg.llmMaxTokens | quote }}
 {{- if $cfg.llmTimeoutSecs }}
 LLM_TIMEOUT_SECS: {{ $cfg.llmTimeoutSecs | quote }}
 {{- end }}
+{{- if $cfg.llmPlanReasoningEffort }}
+LLM_PLAN_REASONING_EFFORT: {{ $cfg.llmPlanReasoningEffort | quote }}
+{{- end }}
 {{- if .Values.tools }}
 TOOLS_FILE: "/etc/basile/tools.yaml"
 tools.yaml: {{ .Values.tools | quote }}

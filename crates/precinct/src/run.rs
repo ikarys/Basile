@@ -349,7 +349,10 @@ impl Ctx<'_> {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
         let messages = self.request_messages(steps).await?;
-        let completion = match llm.chat(&self.system, messages, self.tools.clone()).await {
+        let completion = match llm
+            .chat(&self.system, messages, self.tools.clone(), None)
+            .await
+        {
             Ok(completion) => completion,
             Err(error) => {
                 self.log_model_error(&error);
@@ -562,7 +565,10 @@ impl Ctx<'_> {
         let answer = match self.p.llm.clone() {
             Some(llm) => {
                 let messages = self.request_messages(&steps).await?;
-                match llm.chat(&self.system, messages, self.tools.clone()).await {
+                match llm
+                    .chat(&self.system, messages, self.tools.clone(), None)
+                    .await
+                {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
                         let mut text = completion.content.clone();

@@ -82,6 +82,7 @@ async fn fx(script: impl FnOnce(&str) -> Vec<Value>) -> (Fx, String) {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: std::time::Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )

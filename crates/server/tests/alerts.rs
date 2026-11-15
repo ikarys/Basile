@@ -21,6 +21,7 @@ fn llm() -> Option<LlmConfig> {
         model: "fake-model".into(),
         max_tokens: 1000,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     })
 }
 

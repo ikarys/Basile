@@ -407,7 +407,8 @@ impl Ctx<'_> {
                 }));
             }
         }
-        llm.chat(&system, messages, json!([])).await
+        llm.chat(&system, messages, json!([]), llm.plan_effort())
+            .await
     }
 
     async fn plan_refused_step(&mut self, text: &str, refusal: PlanRefusal) -> anyhow::Result<()> {

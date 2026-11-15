@@ -32,6 +32,7 @@ async fn state(mcp: Vec<basile_connectors::mcp::McpServer>) -> AppState {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: Duration::from_secs(5),
+            plan_effort: None,
         }),
         mcp,
     )
@@ -345,6 +346,7 @@ async fn digest_setting_applies_to_the_next_run() {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )
