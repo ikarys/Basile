@@ -55,7 +55,7 @@ export const fr: Messages = {
     mapAdminOnly: "La carte de l'environnement est gérée par les administrateurs de la plateforme uniquement.",
     advanced: "Avancé",
     advancedAdminOnly: "Les réglages avancés sont gérés par les administrateurs de la plateforme uniquement.",
-    ask: "Demander",
+    ask: "Enquêter",
     history: "Historique",
     archives: "Archives",
     proposals: "Propositions",

@@ -50,7 +50,7 @@ export const en = {
     mapAdminOnly: "The environment map is managed by platform administrators only.",
     advanced: "Advanced",
     advancedAdminOnly: "Advanced settings are managed by platform administrators only.",
-    ask: "Ask",
+    ask: "Investigate",
     history: "History",
     archives: "Archives",
     proposals: "Proposals",
