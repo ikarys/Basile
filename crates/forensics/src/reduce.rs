@@ -237,7 +237,14 @@ fn block(f: &Fetched, budget: usize) -> (String, Vec<Event>) {
     let c = cite(f);
     let base = f.baseline.map(|(_, raw)| rows(raw));
     match rows(f.raw) {
-        Rows::Empty => (format!("no data {c}"), Vec::new()),
+        Rows::Empty => {
+            let text = if base.as_ref().is_some_and(|b| !matches!(b, Rows::Empty)) {
+                format!("no data in the window, data in the baseline {c}")
+            } else {
+                format!("no data in the window or the baseline {c}: the query matched nothing")
+            };
+            (text, Vec::new())
+        }
         Rows::Logs(window) => {
             let baseline = base.map(|b| match b {
                 Rows::Logs(e) => e,
@@ -1278,7 +1285,29 @@ mod tests {
             baseline: None,
         };
         let out3 = brief("plan", &[f3], &limits());
-        assert!(out3.contains("no data [E-1]"));
+        assert!(out3.contains("no data in the window or the baseline [E-1]"));
+    }
+
+    #[test]
+    fn empty_window_says_whether_the_query_matched_anything() {
+        fn fetched(baseline: &str) -> Fetched<'_> {
+            Fetched {
+                source: "vl",
+                subject: "host",
+                signal: "errors",
+                evidence: 1,
+                raw: "",
+                baseline: Some((2, baseline)),
+            }
+        }
+        let out = brief("plan", &[fetched("")], &limits());
+        assert!(out.contains("the query matched nothing"), "{out}");
+        let line = log_raw(&["ERROR boom"]);
+        let out = brief("plan", &[fetched(&line)], &limits());
+        assert!(
+            out.contains("no data in the window, data in the baseline"),
+            "{out}"
+        );
     }
 
     #[test]

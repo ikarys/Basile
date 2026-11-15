@@ -169,7 +169,8 @@ fn tool_message(payload: &Value, content: String) -> Value {
 /// The user message of a turn: the question plus the sources enabled for it. The per-turn fact
 /// lives here, not in the system prompt, so changing it never invalidates the cached prefix.
 /// Runs stored before `connectors` existed read as having none. `asked_at` is frozen at insert so
-/// the model can resolve "last night" without a volatile clock breaking the cache.
+/// the model can resolve "last night" without a volatile clock breaking the cache; `utc_offset`
+/// (minutes east of UTC, from the asker's browser) places a time given without a zone.
 /// Model-facing notice for an empty environment map.
 pub const EMPTY_MAP_NOTICE: &str = "The environment map has no entry for the sources of this turn: no discovery has been run on them, so stream, job and index names are unknown. List the names once per source (one listing call each) before querying, use the names exactly as returned, never guess a name twice, and record every selector that works with the memory tools you have.";
 
@@ -185,7 +186,24 @@ pub fn question_text(payload: &Value) -> String {
     };
     let mut out = format!("{}\n\n{sources}", text(payload, "text"));
     if let Some(at) = payload["asked_at"].as_str() {
-        out.push_str(&format!(" Asked at {at} (UTC)."));
+        // ponytail: the asker's offset at ask time; a question about a date across a DST change
+        // is an hour off, a zone name and a tz database fix it if that matters.
+        let local = payload["utc_offset"]
+            .as_i64()
+            .filter(|m| (-840..=840).contains(m))
+            .and_then(|m| chrono::FixedOffset::east_opt(m as i32 * 60))
+            .and_then(|offset| {
+                chrono::DateTime::parse_from_rfc3339(at).ok().map(|dt| {
+                    dt.with_timezone(&offset)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                })
+            });
+        match local {
+            Some(local) => out.push_str(&format!(
+                " Asked at {at} (UTC), {local} in the asker's time zone: a time the question gives without a zone is in that zone, and the answer gives times in it."
+            )),
+            None => out.push_str(&format!(" Asked at {at} (UTC).")),
+        }
     }
     for key in ["map", "leads"] {
         if let Some(section) = payload[key].as_str().filter(|s| !s.is_empty()) {
@@ -584,6 +602,50 @@ mod tests {
         assert_eq!(
             question_text(&payload),
             "q\n\nSources enabled for this turn: a. Asked at 2026-11-13T05:40:19Z (UTC)."
+        );
+    }
+
+    #[test]
+    fn question_carries_the_asker_local_time() {
+        let payload = json!({
+            "text": "q",
+            "connectors": ["a"],
+            "asked_at": "2026-11-15T12:02:00Z",
+            "utc_offset": 60
+        });
+        assert_eq!(
+            question_text(&payload),
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC), 2026-11-15T13:02:00+01:00 in the asker's time zone: a time the question gives without a zone is in that zone, and the answer gives times in it."
+        );
+
+        let payload = json!({
+            "text": "q",
+            "connectors": ["a"],
+            "asked_at": "2026-11-15T12:02:00Z",
+            "utc_offset": -300
+        });
+        assert!(question_text(&payload).contains("2026-11-15T07:02:00-05:00"));
+
+        let payload = json!({
+            "text": "q",
+            "connectors": ["a"],
+            "asked_at": "2026-11-15T12:02:00Z",
+            "utc_offset": 900
+        });
+        assert_eq!(
+            question_text(&payload),
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC)."
+        );
+
+        let payload = json!({
+            "text": "q",
+            "connectors": ["a"],
+            "asked_at": "2026-11-15T12:02:00Z",
+            "utc_offset": "60"
+        });
+        assert_eq!(
+            question_text(&payload),
+            "q\n\nSources enabled for this turn: a. Asked at 2026-11-15T12:02:00Z (UTC)."
         );
     }
 

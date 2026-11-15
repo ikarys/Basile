@@ -67,7 +67,7 @@ const ALIAS_SELECT: &str = "SELECT a.id, e.name AS entity, e.kind, a.source, a.s
 const ALIAS_ORDER: &str = "ORDER BY e.name, a.source, a.selector";
 
 /// Escape LIKE wildcards so a query matches literally (with `ESCAPE '\'`).
-fn like_escape(q: &str) -> String {
+pub(crate) fn like_escape(q: &str) -> String {
     q.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")

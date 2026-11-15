@@ -2,6 +2,7 @@
 
 mod cooccur;
 mod digest;
+mod jq;
 mod reduce;
 mod shift;
 mod similar;
@@ -13,6 +14,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 pub use digest::{PATTERN_COUNT, PATTERN_LAST, digest};
+pub use jq::{JQ_PATH_MAX_CHARS, jq_path};
 pub use reduce::{BRIEF_MAX_CHARS, Fetched, Limits, brief};
 
 /// (pattern, replacement). Order matters: structured credentials go first so the

@@ -39,11 +39,14 @@ export interface AuditPage {
 export class HttpError extends Error {
   status: number;
   code?: string;
+  /** Free-text detail some codes carry, e.g. why `invalid_recipe` was refused. */
+  reason?: string;
 
-  constructor(status: number, code?: string) {
+  constructor(status: number, code?: string, reason?: string) {
     super(code ?? `HTTP ${status}`);
     this.status = status;
     this.code = code;
+    this.reason = reason;
     this.name = "HttpError";
   }
 }
@@ -58,18 +61,22 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new HttpError(response.status, await errorCode(response));
+    throw await httpError(response);
   }
 
   return response.json() as Promise<T>;
 }
 
-async function errorCode(response: Response): Promise<string | undefined> {
+async function httpError(response: Response): Promise<HttpError> {
   try {
-    const data = (await response.json()) as { error?: unknown };
-    return typeof data.error === "string" ? data.error : undefined;
+    const data = (await response.json()) as { error?: unknown; reason?: unknown };
+    return new HttpError(
+      response.status,
+      typeof data.error === "string" ? data.error : undefined,
+      typeof data.reason === "string" ? data.reason : undefined,
+    );
   } catch {
-    return undefined;
+    return new HttpError(response.status);
   }
 }
 
@@ -92,7 +99,7 @@ async function send<T = void>(
   });
 
   if (!response.ok) {
-    throw new HttpError(response.status, await errorCode(response));
+    throw await httpError(response);
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;
@@ -427,6 +434,31 @@ export const testMcpServer = (
   target: { id: string } | { url: string; api_key?: string },
 ) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
 
+export interface RecipeView {
+  id: string;
+  builtin: boolean;
+  /** A built-in whose stored YAML replaces the embedded one. */
+  edited: boolean;
+  enabled: boolean;
+  /** `null` when the stored YAML no longer passes the loader. */
+  kind: "metrics" | "logs" | null;
+  yaml: string;
+}
+
+export const fetchRecipes = (signal?: AbortSignal) => getJson<RecipeView[]>("/api/recipes", signal);
+
+/** Adds a custom recipe; its id is read from the YAML. */
+export const createRecipe = (csrf: string, yaml: string, enabled: boolean) =>
+  send("POST", "/api/recipes", csrf, { yaml, enabled });
+
+/** Saves a recipe; `yaml: null` puts a built-in back on its embedded text. */
+export const updateRecipe = (csrf: string, id: string, yaml: string | null, enabled: boolean) =>
+  send("PUT", `/api/recipes/${encodeURIComponent(id)}`, csrf, { yaml, enabled });
+
+/** Deletes a custom recipe; built-ins are rejected by the API. */
+export const deleteRecipe = (csrf: string, id: string) =>
+  send("DELETE", `/api/recipes/${encodeURIComponent(id)}`, csrf);
+
 export interface CaseSummary {
   id: string;
   team_id: string;
@@ -524,7 +556,7 @@ export interface CaseRights {
   close: boolean;
 }
 
-export type CaseStatus = "open" | "solved" | "unsolved" | "cold";
+export type CaseStatus = "open" | "solved" | "unsolved" | "cold" | "archived";
 
 export interface CaseDetail {
   case: {
@@ -545,6 +577,25 @@ export interface CaseDetail {
 }
 
 export const fetchCases = (signal?: AbortSignal) => getJson<CaseSummary[]>("/api/cases", signal);
+export interface ArchiveFilter {
+  q: string;
+  since: string;
+  until: string;
+}
+export interface ArchivedCase {
+  id: string;
+  team_id: string;
+  team_name: string;
+  question: string;
+  closed_at: string | null;
+  retained_lead: string | null;
+}
+export const fetchArchives = (filter: ArchiveFilter, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ q: filter.q });
+  if (filter.since) params.set("since", filter.since);
+  if (filter.until) params.set("until", filter.until);
+  return getJson<ArchivedCase[]>(`/api/archives?${params}`, signal);
+};
 export const fetchCase = (id: string, signal?: AbortSignal) =>
   getJson<CaseDetail>(`/api/cases/${id}`, signal);
 export const fetchEvidence = (id: number, signal?: AbortSignal) =>
@@ -555,10 +606,21 @@ export interface Connector {
 }
 export const fetchConnectors = (teamId: string, signal?: AbortSignal) =>
   getJson<Connector[]>(`/api/teams/${encodeURIComponent(teamId)}/connectors`, signal);
+// getTimezoneOffset is minutes west of UTC; the server wants minutes east.
+const utcOffset = () => -new Date().getTimezoneOffset();
 export const openCase = (csrf: string, teamId: string, question: string, connectors: string[]) =>
-  send<{ id: string }>("POST", "/api/cases", csrf, { team_id: teamId, question, connectors });
+  send<{ id: string }>("POST", "/api/cases", csrf, {
+    team_id: teamId,
+    question,
+    connectors,
+    utc_offset: utcOffset(),
+  });
 export const followUp = (csrf: string, caseId: string, question: string, connectors: string[]) =>
-  send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, { question, connectors });
+  send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, {
+    question,
+    connectors,
+    utc_offset: utcOffset(),
+  });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
 export const addLead = (csrf: string, caseId: string, title: string) =>
@@ -677,3 +739,99 @@ export const getSettings = (signal?: AbortSignal) =>
   getJson<Setting[]>("/api/platform/settings", signal);
 export const putSetting = (csrf: string, key: string, value: number | null) =>
   send("PUT", `/api/platform/settings/${encodeURIComponent(key)}`, csrf, { value });
+
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+export interface LabelSuggestion {
+  source: string;
+  target: string;
+  key: string;
+  value: string;
+  reason: string;
+}
+
+export type RuleChange = "threshold" | "duration" | "grouping" | "labels" | "remove" | "other";
+
+export interface RuleSuggestion {
+  alertname: string;
+  change: RuleChange;
+  suggestion: string;
+  reason: string;
+}
+
+export interface AliasReview {
+  action: "confirm" | "reject";
+  alias_id: number;
+  entity: string;
+  source: string;
+  selector: string;
+  hits: number;
+  misses_in_a_row: number;
+}
+
+export interface SettingChange {
+  key: string;
+  value: number;
+  current: number;
+  reason: string;
+}
+
+export type Proposal = ProposalBase &
+  (
+    | { kind: "label_suggestion"; payload: LabelSuggestion }
+    | { kind: "rule_suggestion"; payload: RuleSuggestion }
+    | { kind: "superintendent"; payload: AliasReview }
+    | { kind: "setting_change"; payload: SettingChange }
+  );
+
+interface ProposalBase {
+  id: string;
+  team_id: string | null;
+  team_name: string | null;
+  case_id: string | null;
+  run_id: string | null;
+  justification: number[];
+  status: ProposalStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+export const fetchProposals = (filter: { status?: ProposalStatus; caseId?: string }, signal?: AbortSignal) => {
+  const params = new URLSearchParams();
+  if (filter.status) params.set("status", filter.status);
+  if (filter.caseId) params.set("case_id", filter.caseId);
+  const query = params.toString();
+  return getJson<Proposal[]>(`/api/proposals${query ? `?${query}` : ""}`, signal);
+};
+
+export const decideProposal = (csrf: string, id: string, decision: "approve" | "reject") =>
+  send<void>("PUT", `/api/proposals/${encodeURIComponent(id)}`, csrf, { decision });
+
+export interface AlertWebhook {
+  created_at: string;
+  created_by_name: string;
+}
+
+export async function fetchAlertWebhook(teamId: string, signal?: AbortSignal) {
+  return getJson<{ webhook: AlertWebhook | null }>(
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    signal,
+  );
+}
+
+export async function rotateAlertWebhook(csrf: string, teamId: string) {
+  return send<{ token: string }>(
+    "POST",
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    csrf,
+  );
+}
+
+export async function deleteAlertWebhook(csrf: string, teamId: string) {
+  return send<void>(
+    "DELETE",
+    `/api/teams/${encodeURIComponent(teamId)}/alert-webhook`,
+    csrf,
+  );
+}

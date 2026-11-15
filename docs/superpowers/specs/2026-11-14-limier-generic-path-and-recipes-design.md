@@ -61,6 +61,12 @@ escape: promql_regex                  # closed list in core: promql_regex, logsq
 signals:
   errors:   ['sum by (__name__) ({__name__=~"{name}.*(error|fail|failed).*"})']
   restarts: ['kube_pod_container_status_restarts_total{pod=~"{name}.*"}']
+patterns:                             # optional, logs only: every message pattern of a proven selector, for `activity`
+  { tool: query, arguments: { query: "{query} | collapse_nums | stats by (_msg) count() basile_count, ...", start: "{start}", end: "{end}" } }
+sweep:                                # optional; used when the plan names no system
+  request: { tool: stats_query_range, arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" } }
+  signals:
+    restarts: ['sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[5m])) > 0']
 widening:                             # optional, logs only
   field_names:  { tool: stream_field_names,  arguments: { query: "*", start: "{start}", end: "{end}" } }
   field_values: { tool: stream_field_values, arguments: { query: "*", field: "{field}", start: "{start}", end: "{end}" } }
@@ -74,6 +80,9 @@ Rules:
 - Values from the plan (`{name}`, `{value}`, keywords) pass through the recipe's escaper, which
   is Rust code from a closed list, so a recipe cannot open an injection.
 - A recipe is validated when it loads and is never half-applied.
+- `sweep` queries cover every series or stream of the source, so each aggregates on the server
+  and keeps only what is off (`> 0`, `stats by`): a raw query over everything is cut at capture
+  and loses most of it. `sweep.request` defaults to `request`.
 - Built-in recipes ship embedded (`crates/precinct/recipes/*.yaml`, `include_str!`): the current
   VictoriaMetrics and VictoriaLogs templates, byte for byte (the existing `limier.rs` tests run
   against them unchanged).

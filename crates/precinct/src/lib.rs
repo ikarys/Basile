@@ -1,9 +1,11 @@
 //! The precinct: the agent engine that runs cases against the team's MCP tools.
 
 pub mod cache;
+pub mod handover;
 pub mod leads;
 pub mod limier;
 pub mod prompt;
+pub mod recipe;
 pub mod run;
 pub mod toolset;
 pub mod worker;
@@ -36,6 +38,8 @@ pub enum Write {
     Lead,
     /// Learned map entries and relations, and their misses.
     Learned,
+    /// Proposals that wait for a human decision.
+    Proposal,
 }
 
 /// The prompts of a kind that runs the plan, fetch, synthesis pipeline.

@@ -2,6 +2,7 @@
 
 mod admin;
 pub mod ai;
+mod alerts_api;
 mod audit_api;
 pub mod auth;
 pub mod config;
@@ -9,11 +10,14 @@ mod connections;
 pub mod detective;
 pub mod error;
 pub mod local_auth;
-mod map_api;
+pub mod map_api;
 pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod oidc;
+mod proposals_api;
+mod recipes_api;
 mod settings_api;
+pub mod superintendent;
 pub mod tool_toggles;
 pub mod tools;
 
@@ -56,6 +60,7 @@ pub struct AppState {
 pub const COMPONENTS: &[Declaration] = &[
     basile_investigator::DECLARATION,
     basile_discovery::DECLARATION,
+    basile_analyst::DECLARATION,
 ];
 
 impl AppState {
@@ -92,6 +97,9 @@ pub fn app(state: AppState) -> Router {
         .merge(map_api::routes())
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
+        .merge(recipes_api::routes())
+        .merge(proposals_api::routes())
+        .merge(alerts_api::routes())
         .merge(detective::api::routes());
 
     if let Some(dir) = web_dir {

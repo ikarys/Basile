@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 pub const EVICT_AFTER_MISSES: i64 = 3;
-pub const ENTITY_MAX_CHARS: usize = 128;
+pub const ENTITY_MAX_CHARS: usize = 64;
 pub const SELECTOR_MAX_CHARS: usize = 512;
 pub const SELECTOR_MIN_CHARS: usize = 3;
 pub const NOTE_MAX_CHARS: usize = 2000;
@@ -124,7 +124,7 @@ impl Signal {
 /// Why a memory write was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    EntityLength,
+    EntityName,
     SelectorLength,
     SelectorTooShort,
     BareSelector,
@@ -144,7 +144,9 @@ impl Refusal {
     /// A sentence the model can act on to correct its next call.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::EntityLength => "The entity name must be 1 to 128 characters.",
+            Self::EntityName => {
+                "An entity name is 1 to 64 characters of letters, digits, - _ . / and :, the system's own name as its source spells it, with no description."
+            }
             Self::SelectorLength => "The selector must be 1 to 512 characters.",
             Self::SelectorTooShort => "The selector must be at least 3 characters.",
             Self::BareSelector => {
@@ -179,15 +181,17 @@ fn chars_in(s: &str, max: usize) -> bool {
     (1..=max).contains(&n)
 }
 
-/// Refuses an entity name that is empty, longer than ENTITY_MAX_CHARS, or holds a control
-/// character.
+/// Refuses an entity name that is empty, longer than ENTITY_MAX_CHARS, or holds anything but
+/// ASCII letters, digits and `- _ . / :`. Surrounding whitespace is ignored.
 pub fn check_name(entity: &str) -> Result<(), Refusal> {
-    // A line break would let stored text forge lines of the map shown to every team.
-    if entity.chars().any(char::is_control) {
-        return Err(Refusal::ControlCharacter);
-    }
-    if !chars_in(entity, ENTITY_MAX_CHARS) {
-        return Err(Refusal::EntityLength);
+    // The planner copies map names as is, so a name the plan would refuse costs a retry on every
+    // question about it; the charset also keeps line breaks from forging lines of the map.
+    let entity = entity.trim();
+    let plain = entity
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
+    if !plain || !chars_in(entity, ENTITY_MAX_CHARS) {
+        return Err(Refusal::EntityName);
     }
     Ok(())
 }
@@ -459,8 +463,13 @@ fn entity_line(e: &MapEntity) -> String {
 
 /// Render the map for the prompt. Keeps at most `MAP_MAX_ENTITIES` entities,
 /// those with a confirmed alias first, and points to `memory_search` for the rest.
+/// Entities whose name `check_name` refuses are left out.
 pub fn render_map(entities: &[MapEntity], notes: &[MapNote]) -> String {
-    let mut sorted: Vec<&MapEntity> = entities.iter().collect();
+    // Names stored before the rule matched the plan's would be copied into the plan and refused.
+    let mut sorted: Vec<&MapEntity> = entities
+        .iter()
+        .filter(|e| check_name(&e.name).is_ok())
+        .collect();
     sorted.sort_by(|a, b| {
         let a_conf = a.aliases.iter().any(|x| x.confirmed);
         let b_conf = b.aliases.iter().any(|x| x.confirmed);
@@ -547,18 +556,23 @@ mod tests {
     #[test]
     fn name_check_accepts_short_names() {
         assert_eq!(check_name("db"), Ok(()));
-        assert_eq!(check_name(""), Err(Refusal::EntityLength));
-        assert_eq!(check_name("a\nb"), Err(Refusal::ControlCharacter));
-        assert_eq!(check_name(&"a".repeat(129)), Err(Refusal::EntityLength));
+        assert_eq!(check_name("pg-rw.postgres.svc:5432"), Ok(()));
+        assert_eq!(check_name(""), Err(Refusal::EntityName));
+        assert_eq!(check_name("a\nb"), Err(Refusal::EntityName));
+        assert_eq!(check_name(&"a".repeat(65)), Err(Refusal::EntityName));
+        assert_eq!(
+            check_name("postgres (CloudNativePG cluster)"),
+            Err(Refusal::EntityName)
+        );
     }
 
     #[test]
     fn entry_checks() {
         let ok = |e: &str, k: &str, s: &str, sel: &str| check_entry(e, k, s, sel, &srcs());
-        assert_eq!(ok("", "service", "loki", "xyz"), Err(Refusal::EntityLength));
+        assert_eq!(ok("", "service", "loki", "xyz"), Err(Refusal::EntityName));
         assert_eq!(
-            ok(&"a".repeat(129), "service", "loki", "xyz"),
-            Err(Refusal::EntityLength)
+            ok(&"a".repeat(65), "service", "loki", "xyz"),
+            Err(Refusal::EntityName)
         );
         assert_eq!(
             ok("a", "service", "loki", &"a".repeat(513)),
@@ -574,16 +588,20 @@ mod tests {
         );
         assert_eq!(ok("xyz", "service", "loki", "xyz"), Ok(EntityKind::Service));
         assert_eq!(
-            ok(&"é".repeat(128), "service", "loki", "{app=\"x\"}"),
+            ok(&"a".repeat(64), "service", "loki", "{app=\"x\"}"),
             Ok(EntityKind::Service)
+        );
+        assert_eq!(
+            ok("é", "service", "loki", "{app=\"x\"}"),
+            Err(Refusal::EntityName)
         );
     }
 
     #[test]
     fn control_characters_are_refused() {
         let ok = |e: &str, sel: &str| check_entry(e, "service", "loki", sel, &srcs());
-        assert_eq!(ok("a\nb", "abc"), Err(Refusal::ControlCharacter));
-        assert_eq!(ok("a\rb", "abc"), Err(Refusal::ControlCharacter));
+        assert_eq!(ok("a\nb", "abc"), Err(Refusal::EntityName));
+        assert_eq!(ok("a\rb", "abc"), Err(Refusal::EntityName));
         assert_eq!(ok("a", "ab\tc"), Err(Refusal::ControlCharacter));
         assert_eq!(ok("a", "abc\nd"), Err(Refusal::ControlCharacter));
         assert_eq!(ok("a", "abc"), Ok(EntityKind::Service));
@@ -747,6 +765,17 @@ Notes on sources:\n\
             body: "n".into(),
         }];
         assert_eq!(render_map(&[], &notes), "Notes on sources:\n- loki: n");
+    }
+
+    #[test]
+    fn render_leaves_out_names_the_plan_refuses() {
+        let entities = vec![
+            ent("pg-rw", vec![alias("loki", "a", true)]),
+            ent("postgres (CNPG cluster)", vec![alias("loki", "b", true)]),
+        ];
+        let out = render_map(&entities, &[]);
+        assert!(out.contains("pg-rw"));
+        assert!(!out.contains("CNPG"));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! run resumes from its step log.
 
 use std::time::Duration;
+use tracing::Instrument;
 
 use basile_domain::run::RunStatus;
 use basile_store::{cases, jobs, source_cache};
@@ -179,7 +180,9 @@ async fn run_with_lease(
     };
     let mut task = tokio::spawn({
         let p = p.clone();
+        // The span puts the run id on every line the run logs, the model calls included.
         async move { run::execute(&p, run_id).await }
+            .instrument(tracing::info_span!("run", run = %run_id))
     });
     tokio::select! {
         // The panic payload is dropped: it may hold tool output.

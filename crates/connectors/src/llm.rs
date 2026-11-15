@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use llm_providers_connector::{ChatRequest, Delta, Endpoint, list_models, stream};
 
-pub use llm_providers_connector::Completion;
+pub use llm_providers_connector::{Completion, ReasoningEffort};
 
 /// Settings of the `OpenAI`-compatible gateway.
 #[derive(Clone)]
@@ -15,6 +15,8 @@ pub struct LlmConfig {
     pub max_tokens: u32,
     /// How long one completion may take before it is abandoned.
     pub timeout: Duration,
+    /// Effort sent with the investigation plan call; none sends no `reasoning_effort` field.
+    pub plan_effort: Option<ReasoningEffort>,
 }
 
 impl std::fmt::Debug for LlmConfig {
@@ -28,6 +30,7 @@ impl std::fmt::Debug for LlmConfig {
             .field("model", &self.model)
             .field("max_tokens", &self.max_tokens)
             .field("timeout", &self.timeout)
+            .field("plan_effort", &self.plan_effort)
             .finish()
     }
 }
@@ -54,6 +57,11 @@ impl Llm {
         &self.config.model
     }
 
+    /// The effort configured for the investigation plan call.
+    pub fn plan_effort(&self) -> Option<ReasoningEffort> {
+        self.config.plan_effort
+    }
+
     /// Model ids served by the gateway.
     pub async fn models(&self) -> anyhow::Result<Vec<String>> {
         let config = self.config.clone();
@@ -69,18 +77,25 @@ impl Llm {
             .map(|models| models.into_iter().map(|m| m.id).collect())
     }
 
-    /// One chat completion. Fails after the configured timeout.
+    /// One chat completion. Fails after the configured timeout. `effort` none sends no
+    /// `reasoning_effort` field, so the model thinks at its own default.
     pub async fn chat(
         &self,
         system: &str,
         messages: Vec<serde_json::Value>,
         tools: serde_json::Value,
+        effort: Option<ReasoningEffort>,
     ) -> anyhow::Result<Completion> {
         let config = self.config.clone();
         let timeout = config.timeout;
         let system = system.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_task = stop.clone();
+        // A reasoning model can think for a minute before its first token: without these two
+        // lines a slow call and a hung server look the same. Never the prompt or the answer.
+        let model = config.model.clone();
+        let started = std::time::Instant::now();
+        tracing::info!(%model, "model call started");
 
         let handle = tokio::task::spawn_blocking(move || {
             let endpoint = Endpoint {
@@ -93,7 +108,7 @@ impl Llm {
                 messages: &messages,
                 tools: &tools,
                 max_tokens: config.max_tokens,
-                reasoning_effort: None,
+                reasoning_effort: effort,
             };
             stream(&endpoint, &req, &stop_task, &mut |_: Delta| {})
         });
@@ -106,6 +121,13 @@ impl Llm {
             })?
             .map_err(|e| anyhow::anyhow!("model task failed: {e}"))?
             .map_err(|e| anyhow::anyhow!("model: {e}"))?;
+        tracing::info!(
+            %model,
+            seconds = started.elapsed().as_secs(),
+            prompt_tokens = completion.prompt_tokens,
+            completion_tokens = completion.completion_tokens,
+            "model call finished"
+        );
 
         Ok(completion)
     }
@@ -167,6 +189,7 @@ mod tests {
             model: "model".into(),
             max_tokens: 10,
             timeout: Duration::from_secs(1),
+            plan_effort: None,
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret-key"));

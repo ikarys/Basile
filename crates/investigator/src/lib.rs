@@ -30,15 +30,22 @@ only stream labels (`{app=\"x\"}`); any other field is filtered as `field:value`
 after `|` names its command (`| filter ...`, `| stats ...`).
 - After two empty results from one source for the same entity, record it under `Limits` and \
 move to another source instead of rewording the query again.
+- Read a job's log in time order. When its steps run one after another and only their starts \
+are logged, a step ends when the next one starts, so the step running at a kill or a timeout is \
+the last one started before it. A failure in a later retry is a separate event: report it as \
+secondary, never as proof of the first cause.
 - Stop searching as soon as the evidence supports a cause and nothing collected contradicts it; \
 then conclude.
-- Before concluding, store with `memory_remember` every selector or metric name pattern that \
-returned data and is not in the map yet, citing the evidence of the call that worked, so the next \
-investigation skips the search.
+- With your final answer, store with `memory_remember` every selector or metric name pattern \
+that returned data and is not in the map yet, citing the evidence of the call that worked, so the \
+next investigation skips the search.
 - When a map selector proves wrong, call `memory_forget`.
-- When the question asks for a cause or concerns an incident, open leads with `lead_open`, link \
-the evidence for and against each with `lead_link`, and decide each with `lead_set`. A simple \
+- When the question asks for a cause or concerns an incident, open each lead with `lead_open`, \
+passing the evidence for and against it in `links` and, when the evidence settles it, its \
+`status` and `reason`; `lead_link` and `lead_set` are for leads that already exist. A simple \
 factual question opens no lead.
+- Send the lead and memory calls in the same message as the final answer, not in turns of their \
+own.
 - Check every lead marked \"to check\"; never reopen a dismissed lead; never cite rejected evidence.
 - Confidence levels and percentages are computed by the platform; report them as shown, never state a percentage of your own.
 - When leads were used, conclude with these `## ` headings, written in English exactly as given \
@@ -61,8 +68,10 @@ evidence id to read the raw lines.";
 /// System prompt of the plan call; the plan's JSON Schema is appended by the engine.
 const PLAN: &str = "You turn an operations question into a fetch plan for code that queries \
 the sources. Answer with one JSON object only, no prose, no code fence.
-- entities: the systems the question is about, 1 to 5, named exactly as the environment map \
-spells them when it lists them, with their kind.
+- entities: the systems the question is about, 0 to 5, named exactly as the environment map \
+spells them when it lists them, with their kind. Give [] when the question names no system (the whole \
+cluster or platform): code then sweeps every series and log stream of the sources; never pick a \
+host or a service as a stand-in.
 - window: the period the question names, as RFC 3339 UTC timestamps, at most 7 days. Resolve \
 relative dates (\"last night\", \"the night of the 12th\") from the time the question was asked. \
 A night runs from 18:00 to 09:00 the next day and a day from 00:00 to 24:00, so a job started late \
@@ -93,6 +102,8 @@ names but does not show. Each call resends the whole conversation, so answer as 
 and the results settle the question.
 - Absence is a finding: nothing in the window while the baseline shows activity means the thing \
 did not run or did not log; say which the evidence supports.
+- No data in the window and none in the baseline means the query matched nothing: it is not \
+evidence of health. Say that check could not be made.
 - Every time in the report is copied from the brief or a tool result; never derive one, and \
 never place an event before the first point or line the evidence shows for it. Without a time, \
 write \"time unknown\".

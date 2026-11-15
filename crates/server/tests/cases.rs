@@ -35,6 +35,7 @@ async fn state_llm(llm: bool) -> AppState {
         model: "fake-model".into(),
         max_tokens: 1000,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
     state_with_llm_mcp(config, vec![]).await
 }
@@ -80,6 +81,7 @@ async fn seed(state: &AppState, team: Uuid, owner: &Session) -> (Uuid, Uuid, i64
         team,
         "why is checkout slow?",
         &[],
+        None,
         user_id(state, &owner.subject).await,
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget"),
@@ -249,6 +251,44 @@ async fn open_case_rejects_empty_and_oversized_question() {
         open_case(&state, &operator, team, &"é".repeat(4000)).await,
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn open_case_keeps_the_asker_offset_and_refuses_an_impossible_one() {
+    let state = state_llm(true).await;
+    let team = team(&state).await;
+    let operator = member(&state, team, TeamRole::Operator).await;
+
+    for offset in [-841, 841] {
+        let body = json!({ "team_id": team, "question": "why?", "utc_offset": offset });
+        let response = request(
+            state.clone(),
+            post_json("/api/cases", &operator, true, &body),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{offset}");
+    }
+
+    let body = json!({ "team_id": team, "question": "why?", "utc_offset": 60 });
+    let response = request(
+        state.clone(),
+        post_json("/api/cases", &operator, true, &body),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id: Uuid = body_json(response).await["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .expect("case id");
+    let offset: Value = sqlx::query_scalar(
+        "SELECT payload->'utc_offset' FROM run_step WHERE kind = 'question' \
+         AND run_id IN (SELECT id FROM run WHERE case_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("question step");
+    assert_eq!(offset, json!(60));
 }
 
 #[tokio::test]
@@ -543,6 +583,7 @@ async fn connectors() -> Connectors {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )

@@ -1,0 +1,2 @@
+ALTER TABLE "run" ADD COLUMN "component" VARCHAR(24);
+
