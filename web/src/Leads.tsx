@@ -455,10 +455,10 @@ export function CaseBar({
       {retained && <span className="min-w-0 break-words text-drift">{l.retained(retained.title)}</span>}
       {pending > 0 && (
         <a
-          href="/proposals"
+          href="/admin/proposals"
           onClick={(event) => {
             event.preventDefault();
-            onOpen("/proposals");
+            onOpen("/admin/proposals");
           }}
           className="rounded-full border border-signal/60 px-2 py-0.5 text-xs text-signal hover:bg-deck-2"
         >
