@@ -327,9 +327,43 @@ pub fn earlier_turn(steps: &[(String, Value)], compact: &HashMap<i64, String>) -
     close_orphans(messages(&kept, compact))
 }
 
+/// An earlier turn as the planner sees it: the question and the conclusion as plain text.
+pub fn earlier_exchange(steps: &[(String, Value)]) -> Vec<Value> {
+    // The plan call offers no tools; replayed tool calls and results made the model imitate them
+    // as text instead of writing the plan.
+    steps
+        .iter()
+        .filter_map(|(kind, payload)| match kind.as_str() {
+            "question" => Some(json!({ "role": "user", "content": question_text(payload) })),
+            "conclusion" => Some(json!({ "role": "assistant", "content": text(payload, "text") })),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_exchange_keeps_only_the_question_and_the_conclusion() {
+        let steps = vec![
+            step("question", json!({ "text": "why?" })),
+            step(
+                "assistant",
+                json!({ "content": "", "tool_calls": [{ "id": "c1", "name": "q", "arguments": "{}" }] }),
+            ),
+            step("tool_result", json!({ "call_id": "c1", "evidence_id": 1 })),
+            step("conclusion", json!({ "text": "because" })),
+        ];
+        assert_eq!(
+            earlier_exchange(&steps),
+            vec![
+                json!({ "role": "user", "content": question_text(&steps[0].1) }),
+                json!({ "role": "assistant", "content": "because" }),
+            ]
+        );
+    }
 
     #[test]
     fn earlier_turn_drops_the_budget_notice_but_the_current_turn_keeps_it() {

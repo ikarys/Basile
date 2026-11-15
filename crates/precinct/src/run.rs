@@ -124,6 +124,8 @@ struct Ctx<'a> {
     unverified: Vec<String>,
     /// Messages of the case's earlier runs, replayed as the model saw them.
     history: Vec<Value>,
+    /// The earlier runs' questions and conclusions only, for the plan call.
+    plan_history: Vec<Value>,
     /// Read once when the run starts, so an edit in the settings page never changes a run in flight.
     settings: Settings,
     /// Active Limier recipes, read once when the run starts like `settings`.
@@ -158,6 +160,7 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         .await?
         .map_or_else(|| "unknown".to_string(), |user| user.subject.to_string());
     let mut history = Vec::new();
+    let mut plan_history = Vec::new();
     let compact = evidence_texts(&mut conn, case_id).await?;
     for earlier in cases::runs_for_case(&mut conn, case_id).await? {
         if earlier.id.0 == run_id {
@@ -169,6 +172,7 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
             .map(|s| ((*s.kind).to_string(), s.payload.0))
             .collect::<Vec<_>>();
         history.extend(prompt::earlier_turn(&steps, &compact));
+        plan_history.extend(prompt::earlier_exchange(&steps));
     }
     let settings = settings::load(&mut conn).await?;
     let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
@@ -207,6 +211,7 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         toolset,
         unverified,
         history,
+        plan_history,
         settings,
         recipes,
         budget: serde_json::from_value(run.budget.0.clone())?,

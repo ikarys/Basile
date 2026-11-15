@@ -392,7 +392,7 @@ impl Ctx<'_> {
         if !generic_specs.is_empty() {
             content.push_str(&format!("\n\n{}", generic_tools_section(&generic_specs)));
         }
-        let mut messages = self.history.clone();
+        let mut messages = self.plan_history.clone();
         messages.push(json!({
             "role": "user",
             "content": content,
