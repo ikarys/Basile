@@ -15,6 +15,7 @@ pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod oidc;
 mod proposals_api;
+mod recipes_api;
 mod settings_api;
 pub mod superintendent;
 pub mod tool_toggles;
@@ -96,6 +97,7 @@ pub fn app(state: AppState) -> Router {
         .merge(map_api::routes())
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
+        .merge(recipes_api::routes())
         .merge(proposals_api::routes())
         .merge(alerts_api::routes())
         .merge(detective::api::routes());

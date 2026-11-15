@@ -48,6 +48,9 @@ pub enum AuditAction {
     McpServerCreated,
     McpServerUpdated,
     McpServerDeleted,
+    RecipeCreated,
+    RecipeUpdated,
+    RecipeDeleted,
     ProposalDecided,
     AlertWebhookRotated,
     AlertWebhookDeleted,
@@ -87,6 +90,9 @@ impl AuditAction {
             Self::McpServerCreated => "mcp_server.created",
             Self::McpServerUpdated => "mcp_server.updated",
             Self::McpServerDeleted => "mcp_server.deleted",
+            Self::RecipeCreated => "recipe.created",
+            Self::RecipeUpdated => "recipe.updated",
+            Self::RecipeDeleted => "recipe.deleted",
             Self::ProposalDecided => "proposal.decided",
             Self::AlertWebhookRotated => "alert_webhook.rotated",
             Self::AlertWebhookDeleted => "alert_webhook.deleted",
@@ -219,6 +225,9 @@ mod tests {
         assert_eq!(AuditAction::McpServerCreated.as_str(), "mcp_server.created");
         assert_eq!(AuditAction::McpServerUpdated.as_str(), "mcp_server.updated");
         assert_eq!(AuditAction::McpServerDeleted.as_str(), "mcp_server.deleted");
+        assert_eq!(AuditAction::RecipeCreated.as_str(), "recipe.created");
+        assert_eq!(AuditAction::RecipeUpdated.as_str(), "recipe.updated");
+        assert_eq!(AuditAction::RecipeDeleted.as_str(), "recipe.deleted");
         assert_eq!(AuditAction::ProposalDecided.as_str(), "proposal.decided");
         assert_eq!(
             AuditAction::AlertWebhookRotated.as_str(),

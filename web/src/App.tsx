@@ -17,6 +17,7 @@ import MapPage from "./Map";
 import McpTools from "./McpTools";
 import Alerts from "./Alerts";
 import McpServers from "./McpServers";
+import Recipes from "./Recipes";
 import SetPassword from "./SetPassword";
 import Conversation from "./Conversation";
 import Archives from "./Archives";
@@ -375,6 +376,7 @@ function Shell({
           ? [
               { label: t.nav.mcpServers, href: "/platform/mcp-servers", icon: <PlugIcon /> },
               { label: t.nav.map, href: "/platform/map", icon: <GridIcon /> },
+              { label: t.nav.recipes, href: "/platform/recipes", icon: <ListIcon /> },
               { label: t.nav.advanced, href: "/platform/advanced", icon: <WrenchIcon /> },
               { label: t.nav.teams, href: "/teams", icon: <PeopleIcon /> },
             ]
@@ -476,6 +478,14 @@ function Shell({
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.advancedAdminOnly}
+        </div>
+      )
+    ) : path === "/platform/recipes" ? (
+      admin ? (
+        <Recipes me={me} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.recipesAdminOnly}
         </div>
       )
     ) : path === "/platform/mcp-servers" ? (
