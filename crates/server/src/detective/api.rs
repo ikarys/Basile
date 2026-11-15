@@ -49,7 +49,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/cases", get(list).post(open))
         .route("/api/archives", get(archives))
-        .route("/api/cases/{id}", get(detail))
+        .route("/api/cases/{id}", get(detail).delete(remove))
         .route("/api/cases/{id}/runs", post(follow_up))
         .route("/api/cases/{id}/events", get(events))
         .route("/api/cases/{id}/cancel", post(cancel))
@@ -734,6 +734,40 @@ async fn cancel(
             actor: &user.principal.subject,
             actor_name: &user.principal.name,
             action: AuditAction::RunCancel,
+            target: &id.to_string(),
+            outcome: Outcome::Ok,
+            details: json!({}),
+        },
+    )
+    .await?;
+    basile_store::commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete a case, platform admins only: a missing case is 404, a denial is 403 and audited, a
+/// case whose latest run is not terminal is 409 `run_in_progress`.
+async fn remove(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut tx = basile_store::begin(&state.pool).await?;
+    authorized_case(&state, &user, &mut tx, id, Action::DeleteCase).await?;
+    if cases::run_for_case(&mut tx, id)
+        .await?
+        .is_some_and(|run| RunStatus::parse(&run.status).is_none_or(|s| !s.is_terminal()))
+    {
+        return Err(ApiError::Conflict("run_in_progress"));
+    }
+    if !cases::delete(&mut tx, id).await? {
+        return Err(ApiError::NotFound);
+    }
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: AuditAction::CaseDeleted,
             target: &id.to_string(),
             outcome: Outcome::Ok,
             details: json!({}),

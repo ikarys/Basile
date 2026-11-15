@@ -623,6 +623,9 @@ export const followUp = (csrf: string, caseId: string, question: string, connect
   });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
+/** Deletes a case; the API allows it to platform admins only. */
+export const deleteCase = (csrf: string, id: string) =>
+  send("DELETE", `/api/cases/${id}`, csrf);
 export const addLead = (csrf: string, caseId: string, title: string) =>
   send<{ id: number }>("POST", `/api/cases/${caseId}/leads`, csrf, { title });
 export const dismissLead = (csrf: string, caseId: string, leadId: number, reason: string) =>

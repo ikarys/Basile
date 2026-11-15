@@ -354,6 +354,17 @@ pub async fn get(conn: &mut PgConnection, id: Uuid) -> Result<Option<Case>> {
     rango::get::<_, Case>(conn, &SqlValue::Uuid(id)).await
 }
 
+/// Delete a case; its runs, steps, evidence and leads cascade, proposals and alerts keep a
+/// `NULL` reference.
+pub async fn delete(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
+    let done = sqlx::query("DELETE FROM \"case\" WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    Ok(done.rows_affected() == 1)
+}
+
 type SummaryRow = (
     Uuid,
     Option<Uuid>,

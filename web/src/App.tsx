@@ -509,7 +509,7 @@ function Shell({
     ) : current === "/about" ? (
       <About me={me} />
     ) : current === "/history" ? (
-      <History onOpen={onNavigate} />
+      <History me={me} onOpen={onNavigate} />
     ) : current === "/archives" ? (
       <Archives onOpen={onNavigate} />
     ) : current === "/admin/proposals" ? (

@@ -612,6 +612,9 @@ export const fr: Messages = {
     status: "Statut",
     date: "Date",
     question: "Question",
+    delete: "Supprimer",
+    deleteConfirm: "Supprimer cette question et toutes ses données ? Cette action est irréversible.",
+    deleteError: "Impossible de supprimer la question.",
   },
   mcpServers: {
     title: "Serveurs MCP",
