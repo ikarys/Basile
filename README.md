@@ -45,6 +45,8 @@ Each Alertmanager group opens one case, investigated by the alert analyst when a
 
 Every hour the Superintendent reviews the learned map: an alias used at least 20 times without a failure is proposed for confirmation, one that failed 3 times in a row for rejection. A platform admin decides on the Proposals page, and Basile applies an approved review itself.
 
+Investigations query any enabled MCP server through a plan the model writes and code checks against each tool's schema. For servers Basile knows (VictoriaMetrics, VictoriaLogs), a Limier recipe supplies hand-written queries instead, which are cheaper and more reliable. Platform admins list, add, edit, disable and reset recipes on the **Limier recipes** page; a recipe is YAML, checked when saved, and applies from the next run.
+
 ## Platform principles
 
 - Runs as a container on Kubernetes, SSO login required, every action audited.
