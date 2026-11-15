@@ -27,6 +27,7 @@ async fn review_files_a_justified_setting_change_that_approval_applies() {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: std::time::Duration::from_secs(20),
+            plan_effort: None,
         }),
         vec![],
     )

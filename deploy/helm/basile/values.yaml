@@ -32,6 +32,8 @@ config:
   llmMaxTokens: ""
   # Seconds one completion may take, 1 to 600 (server default 120).
   llmTimeoutSecs: ""
+  # reasoning_effort for the investigation plan call (none, low, medium...); unset sends none.
+  llmPlanReasoningEffort: ""
   rustLog: info
 # File-backed config is mounted only when set, keeping the pod surface small.
 tools: ""

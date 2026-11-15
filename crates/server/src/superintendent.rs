@@ -107,6 +107,7 @@ pub async fn review_platform(state: &AppState) -> anyhow::Result<usize> {
             basile_superintendent::SYSTEM_PROMPT,
             vec![json!({ "role": "user", "content": brief })],
             json!([]),
+            None,
         )
         .await?;
     let changes = basile_superintendent::proposals(&completion.content, &current);

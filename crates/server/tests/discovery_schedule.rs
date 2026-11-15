@@ -30,6 +30,7 @@ async fn scheduled_discovery_runs_once_per_interval_for_the_admin_who_set_it() {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: std::time::Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )

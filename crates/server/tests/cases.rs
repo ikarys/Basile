@@ -35,6 +35,7 @@ async fn state_llm(llm: bool) -> AppState {
         model: "fake-model".into(),
         max_tokens: 1000,
         timeout: Duration::from_secs(5),
+        plan_effort: None,
     });
     state_with_llm_mcp(config, vec![]).await
 }
@@ -582,6 +583,7 @@ async fn connectors() -> Connectors {
             model: "fake-model".into(),
             max_tokens: 1000,
             timeout: Duration::from_secs(20),
+            plan_effort: None,
         }),
         servers,
     )
