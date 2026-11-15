@@ -37,6 +37,7 @@ use crate::Write;
 use crate::cache;
 use crate::leads;
 use crate::prompt::{self, BUDGET_NOTICE};
+use crate::recipe::{self, Recipe};
 use crate::toolset::{ToolKit, ToolSpec, memory_tools};
 
 mod pipeline;
@@ -125,6 +126,8 @@ struct Ctx<'a> {
     history: Vec<Value>,
     /// Read once when the run starts, so an edit in the settings page never changes a run in flight.
     settings: Settings,
+    /// Active Limier recipes, read once when the run starts like `settings`.
+    recipes: Vec<Recipe>,
     budget: Budget,
     used: Used,
     base_seconds: u64,
@@ -162,6 +165,7 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         history.extend(prompt::earlier_turn(&steps, &compact));
     }
     let settings = settings::load(&mut conn).await?;
+    let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
     let declaration = p
         .declaration(&case.kind)
         .ok_or_else(|| anyhow::anyhow!("no component for case kind"))?;
@@ -198,6 +202,7 @@ pub async fn execute(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         unverified,
         history,
         settings,
+        recipes,
         budget: serde_json::from_value(run.budget.0.clone())?,
         base_seconds: used.seconds,
         used,

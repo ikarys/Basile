@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{Call, Ctx, Outcome, sources_of};
 use crate::limier;
 use crate::prompt;
-use crate::recipe::{self, Kind, Recipe, Widening};
+use crate::recipe::{Kind, Recipe, Widening};
 use crate::toolset::ToolSpec;
 
 /// Source requests of one round, listing and baseline requests included.
@@ -41,7 +41,8 @@ fn searches(steps: &[(String, Value)]) -> usize {
 }
 
 /// The run's sources that have an adapter, in `sources_of` order, read from their snapshot tool names.
-fn adapted(toolset: &[ToolSpec]) -> Vec<(String, &'static Recipe)> {
+/// Cloned out of `recipes` so the pipeline can keep borrowing its context mutably.
+fn adapted(toolset: &[ToolSpec], recipes: &[Recipe]) -> Vec<(String, Recipe)> {
     sources_of(toolset)
         .into_iter()
         .filter_map(|source| {
@@ -50,7 +51,7 @@ fn adapted(toolset: &[ToolSpec]) -> Vec<(String, &'static Recipe)> {
                 .filter(|s| s.source == source)
                 .map(|s| s.tool.as_str())
                 .collect();
-            limier::recipe_for(recipe::builtins(), &names).map(|recipe| (source, recipe))
+            limier::recipe_for(recipes, &names).map(|recipe| (source, recipe.clone()))
         })
         .collect()
 }
@@ -87,8 +88,8 @@ fn metrics_order(signals: &[Signal]) -> Vec<Signal> {
 }
 
 /// Read tools of sources that have no adapter, in toolset order.
-fn generic(toolset: &[ToolSpec]) -> Vec<&ToolSpec> {
-    let adapted_sources: Vec<String> = adapted(toolset)
+fn generic<'a>(toolset: &'a [ToolSpec], recipes: &[Recipe]) -> Vec<&'a ToolSpec> {
+    let adapted_sources: Vec<String> = adapted(toolset, recipes)
         .into_iter()
         .map(|(source, _)| source)
         .collect();
@@ -111,12 +112,12 @@ fn schemas<'a>(specs: &[&'a ToolSpec]) -> Vec<ToolSchema<'a>> {
 }
 
 /// Sources the plan may name: adapted sources first, then generic sources, deduplicated.
-fn allowed_sources(toolset: &[ToolSpec]) -> Vec<String> {
-    let mut sources: Vec<String> = adapted(toolset)
+fn allowed_sources(toolset: &[ToolSpec], recipes: &[Recipe]) -> Vec<String> {
+    let mut sources: Vec<String> = adapted(toolset, recipes)
         .into_iter()
         .map(|(source, _)| source)
         .collect();
-    for spec in generic(toolset) {
+    for spec in generic(toolset, recipes) {
         if !sources.contains(&spec.source) {
             sources.push(spec.source.clone());
         }
@@ -302,7 +303,7 @@ impl Ctx<'_> {
         if steps.iter().any(|(kind, _)| kind == "assistant") {
             return Ok(None);
         }
-        let allowed = allowed_sources(&self.toolset);
+        let allowed = allowed_sources(&self.toolset, &self.recipes);
         if self.pipeline.is_none() || self.p.llm.is_none() || allowed.is_empty() {
             return Ok(None);
         }
@@ -331,7 +332,7 @@ impl Ctx<'_> {
             self.record(&completion, llm.model()).await?;
             let text = completion.content;
             let checked = {
-                let generic_specs = generic(&self.toolset);
+                let generic_specs = generic(&self.toolset, &self.recipes);
                 let tool_schemas = schemas(&generic_specs);
                 match basile_connectors::llm::extract_json(&text) {
                     Some(value) => {
@@ -374,7 +375,7 @@ impl Ctx<'_> {
             .find(|(kind, _)| kind == "question")
             .map(|(_, payload)| prompt::question_text(payload))
             .unwrap_or_default();
-        let adapted = adapted(&self.toolset);
+        let adapted = adapted(&self.toolset, &self.recipes);
         let sources = adapted
             .iter()
             .map(|(source, recipe)| match recipe.kind {
@@ -383,7 +384,7 @@ impl Ctx<'_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let generic_specs = generic(&self.toolset);
+        let generic_specs = generic(&self.toolset, &self.recipes);
         let mut content = question;
         if !sources.is_empty() {
             content.push_str(&format!("\n\nSources with an adapter: {sources}."));
@@ -512,9 +513,9 @@ impl Ctx<'_> {
             anyhow::bail!("pipeline mode without a plan");
         };
         let args = with_defaults(Value::Object(args), &plan);
-        let allowed = allowed_sources(&self.toolset);
+        let allowed = allowed_sources(&self.toolset, &self.recipes);
         let checked = {
-            let generic_specs = generic(&self.toolset);
+            let generic_specs = generic(&self.toolset, &self.recipes);
             let tool_schemas = schemas(&generic_specs);
             plan::check(&args.to_string(), Utc::now(), &allowed, &tool_schemas)
         };
@@ -554,7 +555,7 @@ impl Ctx<'_> {
         drop(conn);
 
         for entity in &plan.entities {
-            for (source, recipe) in adapted(&self.toolset) {
+            for (source, recipe) in adapted(&self.toolset, &self.recipes) {
                 if !plan.sources.iter().any(|s| s == &source) {
                     continue;
                 }
@@ -581,7 +582,7 @@ impl Ctx<'_> {
                                     1
                                 };
                                 for req in limier::metrics_requests(
-                                    recipe,
+                                    &recipe,
                                     &entity.name,
                                     alias,
                                     *signal,
@@ -606,7 +607,7 @@ impl Ctx<'_> {
                                 .find_selector(
                                     &mut round,
                                     &source,
-                                    recipe,
+                                    &recipe,
                                     entity,
                                     &aliases,
                                     &relations,
@@ -624,7 +625,7 @@ impl Ctx<'_> {
                                     continue;
                                 }
                                 for req in
-                                    limier::logs_requests(recipe, &selector, *signal, &plan.window)
+                                    limier::logs_requests(&recipe, &selector, *signal, &plan.window)
                                 {
                                     self.window_request(
                                         &mut round,
@@ -794,7 +795,7 @@ impl Ctx<'_> {
                 round.scope = None;
             }
         }
-        let adapted_sources = adapted(&self.toolset);
+        let adapted_sources = adapted(&self.toolset, &self.recipes);
         for source in &plan.sources {
             let has_adapter = adapted_sources.iter().any(|(s, _)| s == source);
             if !has_adapter && !plan.calls.iter().any(|c| &c.source == source) {
@@ -1272,7 +1273,7 @@ mod tests {
             spec("other", "search"),
         ];
         assert_eq!(
-            adapted(&toolset)
+            adapted(&toolset, crate::recipe::builtins())
                 .into_iter()
                 .map(|(source, recipe)| (source, recipe.kind))
                 .collect::<Vec<_>>(),
@@ -1322,7 +1323,7 @@ mod tests {
             spec("es", "index_doc"),
             spec("", "internal"),
         ];
-        let specs = generic(&toolset);
+        let specs = generic(&toolset, crate::recipe::builtins());
         assert_eq!(
             specs
                 .iter()
@@ -1340,7 +1341,7 @@ mod tests {
             spec_read("a", "search"),
         ];
         assert_eq!(
-            allowed_sources(&toolset),
+            allowed_sources(&toolset, crate::recipe::builtins()),
             vec!["b".to_string(), "a".to_string()]
         );
     }

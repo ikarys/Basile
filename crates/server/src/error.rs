@@ -13,7 +13,8 @@ use serde_json::json;
 /// `invalid_credentials`, `too_many_attempts`, `invalid_token`, `password_too_short`,
 /// `password_too_long`, `invalid_input`, `secrets_key_missing`, `already_exists`,
 /// `local_auth_disabled`, `not_found`, `exceeds_ceiling`,
-/// `cannot_delete_self`, `account_has_cases`, `connector_not_allowed`, `run_in_progress`.
+/// `cannot_delete_self`, `account_has_cases`, `connector_not_allowed`, `run_in_progress`,
+/// `builtin`, `invalid_recipe`. Only `invalid_recipe` adds a `reason`.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthenticated,
@@ -23,11 +24,14 @@ pub enum ApiError {
     TooManyAttempts,
     NotFound,
     /// The request clashes with current state; holds `already_exists`, `local_auth_disabled`,
-    /// `cannot_delete_self`, `account_has_cases`, `run_in_progress`, `declared_in_file` or `case_closed`.
+    /// `cannot_delete_self`, `account_has_cases`, `run_in_progress`, `declared_in_file`, `case_closed` or `builtin`.
     Conflict(&'static str),
     /// Holds one of the codes above, e.g. `invalid_input`, `secrets_key_missing` or
     /// `connector_not_allowed`.
     BadRequest(&'static str),
+    /// A recipe the loader refused. The reason describes the admin's own YAML back to them, so
+    /// it carries no server state.
+    InvalidRecipe(String),
     Internal(anyhow::Error),
 }
 
@@ -61,6 +65,11 @@ impl IntoResponse for ApiError {
             Self::BadRequest(code) => {
                 (StatusCode::BAD_REQUEST, Json(json!({ "error": code }))).into_response()
             }
+            Self::InvalidRecipe(reason) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_recipe", "reason": reason })),
+            )
+                .into_response(),
             Self::Internal(error) => {
                 tracing::error!(error = %error, "internal server error");
                 (
