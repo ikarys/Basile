@@ -54,7 +54,6 @@ const SEARCH_QUERY_MAX_CHARS: usize = 128;
 /// Archived cases a `memory_search` returns at most.
 const ARCHIVE_HITS: i64 = 5;
 const ARCHIVE_NOTE: &str = "Past cases of your team, closed and not checked against this incident; verify before relying on them.";
-const CITATION_NOTICE: &str = "Your answer cites evidence that does not exist in this case:";
 const EMPTY_NOTICE: &str = "Your answer was empty. Give a final answer, or call a tool.";
 const CUT_NOTICE: &str = "Your answer was cut by the output limit. Write the complete final answer again, shorter, without long reasoning.";
 /// Appended to an answer still cut after the retry, so the reader knows it is incomplete.
@@ -502,27 +501,8 @@ impl Ctx<'_> {
             return Ok(None);
         }
         let unsupported = self.unsupported(text).await?;
-        let corrected = steps.iter().any(|(kind, payload)| {
-            kind == "notice"
-                && payload["text"]
-                    .as_str()
-                    .is_some_and(|t| t.starts_with(CITATION_NOTICE))
-        });
-        if !unsupported.is_empty() && !corrected {
-            self.step("assistant", json!({ "content": text, "tool_calls": [] }))
-                .await?;
-            let ids = unsupported
-                .iter()
-                .map(|id| format!("E-{id}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.step(
-                "notice",
-                json!({ "text": format!("{CITATION_NOTICE} {ids}. Cite only evidence ids you were given, or drop the claim.") }),
-            )
-            .await?;
-            return Ok(None);
-        }
+        // No retry on a bad citation: the reply replaced the whole report with a partial fix.
+        // The ids are recorded and the UI flags them.
         let text = self.with_confidence(text).await?;
         self.step(
             "conclusion",

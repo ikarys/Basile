@@ -655,7 +655,7 @@ async fn secrets_in_tool_results_never_reach_the_model_or_the_store() {
 }
 
 #[tokio::test]
-async fn invalid_citation_is_corrected_once_then_flagged() {
+async fn invalid_citation_is_flagged_without_a_retry() {
     let fx = fx("unused", |_| vec![say("It is the cache [E-999999]")]).await;
     let run_id = open(&fx).await;
 
@@ -664,15 +664,15 @@ async fn invalid_citation_is_corrected_once_then_flagged() {
         .expect("execute");
 
     let all = steps(&fx, run_id).await;
-    assert_eq!(of_kind(&all, "notice").len(), 1);
+    assert!(of_kind(&all, "notice").is_empty());
     let conclusion = of_kind(&all, "conclusion");
     assert_eq!(conclusion.len(), 1);
     assert_eq!(conclusion[0]["unsupported"], json!([999_999]));
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
     assert_eq!(unsupported(&run), json!([999_999]));
-    assert_eq!(requests(&fx).len(), 2);
-    assert!(requests(&fx)[1].to_string().contains("E-999999"));
+    assert_eq!(conclusion[0]["text"], "It is the cache [E-999999]");
+    assert_eq!(requests(&fx).len(), 1);
 }
 
 /// Evidence that belongs to a case other than the one under test.
@@ -714,7 +714,7 @@ async fn citation_of_another_cases_evidence_is_invalid() {
 
     let run = get_run(&fx, run_id).await;
     assert_eq!(unsupported(&run), json!([foreign]));
-    assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
+    assert!(of_kind(&steps(&fx, run_id).await, "notice").is_empty());
 }
 
 #[tokio::test]
@@ -2822,12 +2822,9 @@ async fn closed_case_refuses_lead_tools() {
 }
 
 #[tokio::test]
-async fn rejected_evidence_cited_is_corrected() {
+async fn rejected_evidence_cited_is_flagged() {
     let e = fixed_id();
-    let fx = fx("unused", |_| {
-        vec![say(&format!("see [E-{e}]")), say("no citation")]
-    })
-    .await;
+    let fx = fx("unused", |_| vec![say(&format!("see [E-{e}]"))]).await;
     let run_id = open(&fx).await;
     evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
     let mut conn = fx.state.pool.acquire().await.expect("connection");
@@ -2838,8 +2835,8 @@ async fn rejected_evidence_cited_is_corrected() {
     run::execute(&tool_loop(&fx), run_id)
         .await
         .expect("execute");
-    assert_eq!(of_kind(&steps(&fx, run_id).await, "notice").len(), 1);
-    assert_eq!(requests(&fx).len(), 2);
+    assert_eq!(unsupported(&get_run(&fx, run_id).await), json!([e]));
+    assert_eq!(requests(&fx).len(), 1);
 }
 
 #[tokio::test]
