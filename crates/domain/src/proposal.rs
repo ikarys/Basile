@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-string_enum!(#[doc = "What a proposal asks for."] ProposalKind { LabelSuggestion => "label_suggestion", RuleSuggestion => "rule_suggestion", Superintendent => "superintendent" });
+string_enum!(#[doc = "What a proposal asks for."] ProposalKind { LabelSuggestion => "label_suggestion", RuleSuggestion => "rule_suggestion", Superintendent => "superintendent", SettingChange => "setting_change" });
 string_enum!(#[doc = "Lifecycle of a proposal."] ProposalStatus { Pending => "pending", Approved => "approved", Rejected => "rejected" });
 
 /// What a rule suggestion changes; the tool schema lists the same values.
@@ -47,6 +47,8 @@ pub enum ProposalRefusal {
     AlertnameLength,
     ChangeUnknown,
     SuggestionLength,
+    SettingInvalid,
+    SettingUnchanged,
 }
 
 impl ProposalRefusal {
@@ -64,6 +66,8 @@ impl ProposalRefusal {
                 "The change must be one of: threshold, duration, grouping, labels, remove, other."
             }
             Self::SuggestionLength => "The suggestion must be 1 to 500 characters.",
+            Self::SettingInvalid => "The setting is unknown or the value is outside its bounds.",
+            Self::SettingUnchanged => "The value is the setting's current value.",
         }
     }
 }
@@ -185,6 +189,40 @@ impl RuleSuggestion {
             self.alertname.trim().to_lowercase(),
             self.change.trim()
         )
+    }
+}
+
+/// Set the platform setting `key` to `value`; `current` is its value when the Superintendent filed
+/// the proposal. Basile applies it when an admin approves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingChange {
+    pub key: String,
+    pub value: i64,
+    pub current: i64,
+    pub reason: String,
+}
+
+impl SettingChange {
+    /// Validate against the setting's bounds; a change to the current value is refused.
+    pub fn check(&self) -> Result<(), ProposalRefusal> {
+        if self.reason.chars().any(char::is_control) {
+            return Err(ProposalRefusal::ControlCharacter);
+        }
+        if crate::settings::check(&self.key, self.value).is_none() {
+            return Err(ProposalRefusal::SettingInvalid);
+        }
+        if self.value == self.current {
+            return Err(ProposalRefusal::SettingUnchanged);
+        }
+        if !(1..=REASON_MAX).contains(&self.reason.trim().chars().count()) {
+            return Err(ProposalRefusal::ReasonLength);
+        }
+        Ok(())
+    }
+
+    /// One proposal per setting and target value, so a rejected value is not proposed again.
+    pub fn fingerprint(&self) -> String {
+        format!("{}={}", self.key, self.value)
     }
 }
 
@@ -494,5 +532,35 @@ mod tests {
         assert_eq!(confirm.fingerprint(), confirm_more_hits.fingerprint());
         assert_ne!(confirm.fingerprint(), reject.fingerprint());
         assert_ne!(confirm.fingerprint(), other_alias.fingerprint());
+    }
+
+    #[test]
+    fn setting_change_stays_within_bounds_and_moves() {
+        let change = |key: &str, value, current| SettingChange {
+            key: key.into(),
+            value,
+            current,
+            reason: "12 of 30 runs ran out of tool calls.".into(),
+        };
+        assert_eq!(change("run_max_tool_calls", 60, 40).check(), Ok(()));
+        assert_eq!(
+            change("run_max_tool_calls", 60, 40).fingerprint(),
+            "run_max_tool_calls=60"
+        );
+        assert_eq!(
+            change("run_max_tool_calls", 101, 40).check(),
+            Err(ProposalRefusal::SettingInvalid)
+        );
+        assert_eq!(
+            change("no_such_key", 1, 0).check(),
+            Err(ProposalRefusal::SettingInvalid)
+        );
+        assert_eq!(
+            change("run_max_tool_calls", 40, 40).check(),
+            Err(ProposalRefusal::SettingUnchanged)
+        );
+        let mut blank = change("run_max_tool_calls", 60, 40);
+        blank.reason = " ".into();
+        assert_eq!(blank.check(), Err(ProposalRefusal::ReasonLength));
     }
 }

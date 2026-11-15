@@ -35,6 +35,7 @@ pub mod policy;
 pub mod proposal;
 pub mod run;
 pub mod settings;
+pub mod stats;
 pub mod tools;
 
 /// Role within one team, ordered from least to most privileged.

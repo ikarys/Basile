@@ -45,7 +45,7 @@ Each Alertmanager group opens one case, investigated by the alert analyst when a
 
 A platform admin can schedule discovery in the platform settings (`discovery_interval_hours`, off by default): Basile then maps every source again once no discovery has started within that many hours, on behalf of the admin who set the interval.
 
-Every hour the Superintendent reviews the learned map: an alias used at least 20 times without a failure is proposed for confirmation, one that failed 3 times in a row for rejection. A platform admin decides on the Proposals page, and Basile applies an approved review itself.
+Every hour the Superintendent reviews the learned map: an alias used at least 20 times without a failure is proposed for confirmation, one that failed 3 times in a row for rejection. A platform admin decides on the Proposals page, and Basile applies an approved review itself. When `superintendent_interval_hours` is set (off by default), the Superintendent model also reads the last 7 days of run figures per component (outcomes, exhausted budgets, tool errors, cache hits) and may propose up to three setting changes, each with its figures; an approved change is applied and audited like a manual one.
 
 Investigations query any enabled MCP server through a plan the model writes and code checks against each tool's schema. For servers Basile knows (VictoriaMetrics, VictoriaLogs), a Limier recipe supplies hand-written queries instead, which are cheaper and more reliable. Platform admins list, add, edit, disable and reset recipes on the **Limier recipes** page; a recipe is YAML, checked when saved, and applies from the next run.
 

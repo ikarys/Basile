@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/analyst", "crates/connectors", "crates/discovery", "crates/domain", "crates/forensics", "crates/investigator", "crates/precinct", "crates/server", "crates/store"]
+members = ["crates/analyst", "crates/connectors", "crates/discovery", "crates/domain", "crates/forensics", "crates/investigator", "crates/precinct", "crates/server", "crates/store", "crates/superintendent"]
 
 [workspace.package]
 publish = false
