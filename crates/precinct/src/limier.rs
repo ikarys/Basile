@@ -673,5 +673,9 @@ mod tests {
                 "{query}"
             );
         }
+        let alerts = sweep_requests(vm(), Signal::Activity, &window());
+        assert_eq!(alerts.len(), 1);
+        let query = alerts[0].arguments["query"].as_str().unwrap();
+        assert!(query.contains(r#"ALERTS{alertstate="firing""#), "{query}");
     }
 }

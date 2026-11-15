@@ -77,6 +77,7 @@ fn scoped(subject: &str, scope: &Option<(String, String)>) -> String {
 
 /// Signals whose metric queries start from the entity's name go first: the others guess
 /// conventional names (kube_*, container_*) and must not use up the request cap before them.
+/// In a sweep, `Activity` is the firing alerts, the strongest lead, so it goes first there too.
 fn metrics_order(signals: &[Signal]) -> Vec<Signal> {
     let mut ordered = signals.to_vec();
     ordered.sort_by_key(|s| match s {
@@ -777,7 +778,7 @@ impl Ctx<'_> {
                 continue;
             }
             let always = recipe.kind == Kind::Metrics;
-            for signal in &plan.signals {
+            for signal in &metrics_order(&plan.signals) {
                 for req in limier::sweep_requests(&recipe, *signal, &plan.window) {
                     self.window_request(round, &source, "all", &req, 1, always, &plan.window)
                         .await?;
