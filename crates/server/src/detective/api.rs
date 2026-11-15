@@ -71,6 +71,9 @@ struct OpenBody {
     question: String,
     #[serde(default)]
     connectors: Vec<String>,
+    /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
+    #[serde(default)]
+    utc_offset: Option<i16>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +81,17 @@ struct FollowUpBody {
     question: String,
     #[serde(default)]
     connectors: Vec<String>,
+    /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
+    #[serde(default)]
+    utc_offset: Option<i16>,
+}
+
+/// The asker's UTC offset, if it is one a real clock can show (UTC-14:00 to UTC+14:00).
+fn checked_offset(offset: Option<i16>) -> ApiResult<Option<i16>> {
+    match offset {
+        Some(m) if !(-840..=840).contains(&m) => Err(ApiError::BadRequest("invalid_input")),
+        _ => Ok(offset),
+    }
 }
 
 /// The connectors a client may offer a turn: sorted and deduplicated.
@@ -135,6 +149,7 @@ async fn open(
     if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
         return Err(ApiError::BadRequest("invalid_input"));
     }
+    let utc_offset = checked_offset(body.utc_offset)?;
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
@@ -167,6 +182,7 @@ async fn open(
         body.team_id,
         question,
         &connectors,
+        utc_offset,
         user.user_id,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
@@ -217,6 +233,7 @@ async fn follow_up(
     if !(1..=QUESTION_MAX_CHARS).contains(&question.chars().count()) {
         return Err(ApiError::BadRequest("invalid_input"));
     }
+    let utc_offset = checked_offset(body.utc_offset)?;
     if state.llm.is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
@@ -246,6 +263,7 @@ async fn follow_up(
         id,
         question,
         &connectors,
+        utc_offset,
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,

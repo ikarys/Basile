@@ -70,6 +70,7 @@ pub async fn create(
     team_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     created_by: Uuid,
     toolset: Value,
     budget: Value,
@@ -92,7 +93,7 @@ pub async fn create(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, map, "",
+        &mut tx, case.id.0, question, connectors, utc_offset, toolset, budget, map, "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -124,7 +125,7 @@ pub async fn create_discovery(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, toolset, budget, "", "",
+        &mut tx, case.id.0, question, connectors, None, toolset, budget, "", "",
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -139,6 +140,7 @@ async fn insert_run(
     case_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     toolset: Value,
     budget: Value,
     map: &str,
@@ -164,6 +166,9 @@ async fn insert_run(
     let asked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut payload =
         serde_json::json!({ "text": question, "connectors": connectors, "asked_at": asked_at });
+    if let Some(offset) = utc_offset {
+        payload["utc_offset"] = Value::from(offset);
+    }
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
     } else if !connectors.is_empty() {
@@ -223,6 +228,7 @@ pub async fn add_run(
     case_id: Uuid,
     question: &str,
     connectors: &[String],
+    utc_offset: Option<i16>,
     toolset: Value,
     budget: Value,
     map: &str,
@@ -242,7 +248,7 @@ pub async fn add_run(
     }
     Ok(AddRun::Added(
         insert_run(
-            conn, case_id, question, connectors, toolset, budget, map, leads,
+            conn, case_id, question, connectors, utc_offset, toolset, budget, map, leads,
         )
         .await?,
     ))
@@ -839,6 +845,7 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
             case.id.0,
             &question,
             new.connectors,
+            None,
             new.toolset,
             new.budget,
             new.map,
@@ -868,6 +875,7 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
         case_id,
         &question,
         new.connectors,
+        None,
         new.toolset,
         new.budget,
         new.map,

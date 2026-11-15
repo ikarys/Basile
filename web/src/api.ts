@@ -606,10 +606,21 @@ export interface Connector {
 }
 export const fetchConnectors = (teamId: string, signal?: AbortSignal) =>
   getJson<Connector[]>(`/api/teams/${encodeURIComponent(teamId)}/connectors`, signal);
+// getTimezoneOffset is minutes west of UTC; the server wants minutes east.
+const utcOffset = () => -new Date().getTimezoneOffset();
 export const openCase = (csrf: string, teamId: string, question: string, connectors: string[]) =>
-  send<{ id: string }>("POST", "/api/cases", csrf, { team_id: teamId, question, connectors });
+  send<{ id: string }>("POST", "/api/cases", csrf, {
+    team_id: teamId,
+    question,
+    connectors,
+    utc_offset: utcOffset(),
+  });
 export const followUp = (csrf: string, caseId: string, question: string, connectors: string[]) =>
-  send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, { question, connectors });
+  send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, {
+    question,
+    connectors,
+    utc_offset: utcOffset(),
+  });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
 export const addLead = (csrf: string, caseId: string, title: string) =>
