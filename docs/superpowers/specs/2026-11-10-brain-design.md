@@ -214,8 +214,8 @@ Confidence is computed by a pure function in `domain`, never stated by the LLM. 
 
 The conclusion cites evidence by ID (`[E-12]`). The server checks that each cited ID exists, is
 admitted, and belongs to the case or to a report the case references. A claim without a valid
-citation is shown as unsupported. An invalid citation is sent back to the model once, then
-flagged.
+citation is shown as unsupported. An invalid citation is flagged, not sent back: the model's reply
+to a correction tends to replace the whole report with a partial fix.
 
 ### Timeline, conclusion, reports
 
