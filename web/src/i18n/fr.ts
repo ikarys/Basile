@@ -26,7 +26,6 @@ export const fr: Messages = {
     administrator: "Administrateur",
     operator: "Opérateur",
     viewer: "Lecteur",
-    tools: "Outils",
     auditLog: "Journal d'audit",
     connections: "Connexions",
     auditAdminOnly:
@@ -55,9 +54,10 @@ export const fr: Messages = {
     mapAdminOnly: "La carte de l'environnement est gérée par les administrateurs de la plateforme uniquement.",
     advanced: "Avancé",
     advancedAdminOnly: "Les réglages avancés sont gérés par les administrateurs de la plateforme uniquement.",
-    ask: "Enquêter",
-    history: "Historique",
-    archives: "Archives",
+    ask: "Nouvelle enquête",
+    cases: "Enquêtes",
+    toolStatus: "État des outils",
+    toolStatusAdminOnly: "L'état des outils n'est visible que par les administrateurs.",
     proposals: "Propositions",
   },
   home: {
@@ -65,18 +65,6 @@ export const fr: Messages = {
     up: "En ligne",
     notMonitored: "Non surveillé",
     noDescription: "Aucune description",
-    comingIncidentAnalysisTitle: "Analyse d'incidents",
-    comingIncidentAnalysisDescription:
-      "Réunit les preuves autour d'une alerte et rédige un rapport avec la cause probable et le correctif.",
-    comingAlertHygieneTitle: "Hygiène des alertes",
-    comingAlertHygieneDescription:
-      "Trouve les alertes qui réveillent pour rien, avec les chiffres pour le prouver.",
-    comingTicketTriageTitle: "Tri de tickets",
-    comingTicketTriageDescription:
-      "Repère les tickets d'exploitation qui méritent un examen plus attentif et suggère comment éviter le prochain.",
-    goodMorning: "Bonjour",
-    goodAfternoon: "Bonjour",
-    goodEvening: "Bonsoir",
     checkingTools: "Vérification de vos outils…",
     noToolsConnected: "Aucun outil n'est connecté",
     toolsNeedAttention: (downCount: number, total: number) => {
@@ -105,7 +93,6 @@ export const fr: Messages = {
     noToolsConnectedEmpty: "Aucun outil n'est connecté.",
     noToolsConnectedEmptyDetail:
       "Un administrateur ajoute les outils dans le fichier d'outils (TOOLS_FILE). Chacun apparaît ici avec son état en direct.",
-    comingNext: "À venir dans ce portail",
   },
   audit: {
     signedIn: "Connexion",
@@ -602,7 +589,7 @@ export const fr: Messages = {
       plural("fr", count, { one: "{n} proposition en attente", other: "{n} propositions en attente" }),
   },
   archives: {
-    title: "Archives",
+    title: "Archivées",
     description: "Enquêtes archivées de vos équipes. Elles sont en lecture seule ; les agents peuvent les consulter comme enquêtes passées.",
     loadError: "Impossible de charger les archives.",
     empty: "Aucune enquête archivée ne correspond.",
@@ -617,8 +604,8 @@ export const fr: Messages = {
     noRetained: "Aucune",
   },
   history: {
-    title: "Historique",
-    description: "Questions posées dans vos équipes, les plus récentes d'abord.",
+    title: "En cours",
+    description: "Enquêtes ouvertes et closes de vos équipes, les plus récentes d'abord. Les enquêtes closes passent aux archives après un délai.",
     loadError: "Impossible de charger l'historique.",
     empty: "Aucune question pour l'instant.",
     team: "Équipe",

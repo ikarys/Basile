@@ -10,6 +10,40 @@ function preview(question: string): string {
   return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join("")}…` : chars.join("");
 }
 
+/** Page title and the Ongoing / Archived tabs shared by the two case lists. */
+export function CaseTabs({ onOpen }: { onOpen: (path: string) => void }) {
+  const { t } = useI18n();
+  const current = window.location.pathname;
+  return (
+    <>
+      <h1 className="font-display text-2xl">{t.nav.cases}</h1>
+      <nav className="mt-4 flex gap-1 border-b border-rule" aria-label={t.nav.cases}>
+        {[
+          { href: "/history", label: t.history.title },
+          { href: "/archives", label: t.archives.title },
+        ].map((tab) => (
+          <a
+            key={tab.href}
+            href={tab.href}
+            aria-current={current === tab.href ? "page" : undefined}
+            onClick={(event) => {
+              event.preventDefault();
+              onOpen(tab.href);
+            }}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm transition-colors ${
+              current === tab.href
+                ? "border-signal text-fog"
+                : "border-transparent text-drift hover:text-fog"
+            }`}
+          >
+            {tab.label}
+          </a>
+        ))}
+      </nav>
+    </>
+  );
+}
+
 export default function History({ onOpen }: { onOpen: (path: string) => void }) {
   const { t, formatDate, errorMessage } = useI18n();
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
@@ -26,8 +60,8 @@ export default function History({ onOpen }: { onOpen: (path: string) => void }) 
 
   return (
     <div>
-      <h1 className="font-display text-2xl">{t.history.title}</h1>
-      <p className="mt-1 text-sm text-drift">{t.history.description}</p>
+      <CaseTabs onOpen={onOpen} />
+      <p className="mt-4 text-sm text-drift">{t.history.description}</p>
       {error && (
         <p role="alert" className="mt-4 rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
           {t.history.loadError} {error}

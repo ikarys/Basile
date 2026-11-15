@@ -24,7 +24,6 @@ export const en = {
     administrator: "Administrator",
     operator: "Operator",
     viewer: "Viewer",
-    tools: "Tools",
     auditLog: "Audit log",
     connections: "Connections",
     auditAdminOnly: "The audit log is visible to administrators only.",
@@ -50,9 +49,10 @@ export const en = {
     mapAdminOnly: "The environment map is managed by platform administrators only.",
     advanced: "Advanced",
     advancedAdminOnly: "Advanced settings are managed by platform administrators only.",
-    ask: "Investigate",
-    history: "History",
-    archives: "Archives",
+    ask: "New investigation",
+    cases: "Investigations",
+    toolStatus: "Tool status",
+    toolStatusAdminOnly: "Tool status is visible to administrators only.",
     proposals: "Proposals",
   },
   home: {
@@ -60,18 +60,6 @@ export const en = {
     up: "Up",
     notMonitored: "Not monitored",
     noDescription: "No description",
-    comingIncidentAnalysisTitle: "Incident analysis",
-    comingIncidentAnalysisDescription:
-      "Gathers the evidence around an alert and drafts a report with likely cause and fix.",
-    comingAlertHygieneTitle: "Alert hygiene",
-    comingAlertHygieneDescription:
-      "Finds the alerts that wake people up for nothing, with the numbers to prove it.",
-    comingTicketTriageTitle: "Ticket triage",
-    comingTicketTriageDescription:
-      "Spots the run tickets worth a closer look and suggests how to prevent the next one.",
-    goodMorning: "Good morning",
-    goodAfternoon: "Good afternoon",
-    goodEvening: "Good evening",
     checkingTools: "Checking your tools…",
     noToolsConnected: "No tools are connected yet",
     toolsNeedAttention: (downCount: number, total: number) => {
@@ -99,7 +87,6 @@ export const en = {
     noToolsConnectedEmpty: "No tools are connected yet.",
     noToolsConnectedEmptyDetail:
       "An administrator adds tools in the tools file (TOOLS_FILE). Each one appears here with its live status.",
-    comingNext: "Coming next to this portal",
   },
   audit: {
     signedIn: "Signed in",
@@ -594,7 +581,7 @@ export const en = {
       plural("en", count, { one: "{n} pending proposal", other: "{n} pending proposals" }),
   },
   archives: {
-    title: "Archives",
+    title: "Archived",
     description: "Archived cases of your teams. They are read-only; agents can search them as past cases.",
     loadError: "Could not load the archives.",
     empty: "No archived case matches.",
@@ -609,8 +596,8 @@ export const en = {
     noRetained: "None",
   },
   history: {
-    title: "History",
-    description: "Questions asked in your teams, newest first.",
+    title: "Ongoing",
+    description: "Open and closed cases of your teams, newest first. Closed cases move to the archive after a while.",
     loadError: "Could not load the history.",
     empty: "No questions yet.",
     team: "Team",
