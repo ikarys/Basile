@@ -214,6 +214,8 @@ pub struct Run {
     /// Evidence ids cited by the conclusion that are not admitted evidence of the case (JSON array).
     pub unsupported_citations: Option<FieldJson>,
     pub error: Option<FieldText>,
+    /// Kind of the component that drives the run; `None` means the case's own kind.
+    pub component: Option<FieldVarchar<1, 24>>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
 }
