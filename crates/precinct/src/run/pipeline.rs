@@ -646,6 +646,10 @@ impl Ctx<'_> {
             }
         }
 
+        if plan.entities.is_empty() {
+            self.sweep(&mut round, plan).await?;
+        }
+
         self.generic_requests(&mut round, plan).await?;
 
         let unverified: Vec<String> = self
@@ -731,6 +735,23 @@ impl Ctx<'_> {
         }
         self.used.rounds += 1;
         self.step("brief", payload).await
+    }
+
+    /// Sweep every series and log stream when the plan names no system.
+    async fn sweep(&mut self, round: &mut Round, plan: &Plan) -> anyhow::Result<()> {
+        for (source, recipe) in adapted(&self.toolset, &self.recipes) {
+            if !plan.sources.iter().any(|s| s == &source) {
+                continue;
+            }
+            let always = recipe.kind == Kind::Metrics;
+            for signal in &plan.signals {
+                for req in limier::sweep_requests(&recipe, *signal, &plan.window) {
+                    self.window_request(round, &source, "all", &req, 1, always, &plan.window)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `always`: take the baseline even when the window is empty, as for metrics, where an

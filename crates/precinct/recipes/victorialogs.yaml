@@ -18,6 +18,17 @@ signals:
     - '(i(restart) OR i("Back-off") OR i(OOMKilled))'
   jobs:
     - '(i(started) OR i(finished) OR i(completed) OR i(failed))'
+# A plan that names no system sweeps every stream: counts per stream, never raw lines.
+sweep:
+  request:
+    tool: stats_query_range
+    arguments: { query: "{query}", start: "{start}", end: "{end}", step: "{step}" }
+    points: 48
+  signals:
+    errors:
+      - '(i(error) OR i(fail*) OR i(exception) OR i(panic) OR i(fatal) OR i(timeout) OR i("timed out") OR i(terminat*) OR i(kill*)) | stats by (_stream) count() hits'
+    restarts:
+      - '(i(restart) OR i("Back-off") OR i(OOMKilled)) | stats by (_stream) count() hits'
 widening:
   field_names: { tool: stream_field_names, arguments: { query: "*", start: "{start}", end: "{end}" } }
   field_values: { tool: stream_field_values, arguments: { query: "*", field: "{field}", start: "{start}", end: "{end}" } }

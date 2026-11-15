@@ -169,7 +169,9 @@ impl PlanRefusal {
             Self::NotAnObject => {
                 "The plan must be one JSON object with entities, window, signals, sources and unknown."
             }
-            Self::Entities => "Give 1 to 5 entities, each an object with a name and a kind.",
+            Self::Entities => {
+                "Give 0 to 5 entities, each an object with a name and a kind; [] when the question names no system."
+            }
             Self::EntityName => {
                 "An entity name is 1 to 64 characters of letters, digits, - _ . / and :, as the map spells it."
             }
@@ -568,7 +570,7 @@ fn entities_of(v: Option<&Value>) -> Result<Vec<PlanEntity>, PlanRefusal> {
     let Some(Value::Array(items)) = v else {
         return Err(PlanRefusal::Entities);
     };
-    if items.is_empty() || items.len() > PLAN_MAX_ENTITIES {
+    if items.len() > PLAN_MAX_ENTITIES {
         return Err(PlanRefusal::Entities);
     }
 
@@ -844,7 +846,7 @@ mod tests {
 
         let mut v = valid();
         v["entities"] = json!([]);
-        assert_eq!(check_with(v), Err(PlanRefusal::Entities));
+        assert!(check_with(v).expect("ok").entities.is_empty());
 
         let mut v = valid();
         v["entities"] = json!([
