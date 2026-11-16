@@ -442,3 +442,82 @@ async fn test_reports_an_unreachable_server() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(value, json!({ "error": "invalid_input" }));
 }
+
+#[tokio::test]
+async fn admin_adds_a_rest_source() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("r-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let rest = json!({
+        "auth": "geniekey",
+        "tools": [{
+            "name": "list_alerts",
+            "path": "/v2/alerts",
+            "params": [{ "name": "query" }]
+        }]
+    });
+
+    let body = json!({ "id": id, "name": "Opsgenie", "url": "http://127.0.0.1:9", "rest": rest });
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, list) = send(&state, &admin, Method::GET, "/api/mcp-servers", None).await;
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .unwrap();
+    assert_eq!(row["kind"], "rest");
+    assert_eq!(row["rest"]["auth"], "geniekey");
+    assert_eq!(row["rest"]["tools"][0]["path"], "/v2/alerts");
+    let loaded = state.mcp.snapshot();
+    let server = loaded.iter().find(|s| s.id == id).expect("loaded");
+    assert!(server.is_rest());
+}
+
+#[tokio::test]
+async fn rest_source_with_a_bad_path_is_refused() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    for path in [
+        "/v2/../admin",
+        "//evil.example/x",
+        "/v2/alerts?all=1",
+        "v2/alerts",
+    ] {
+        let body = json!({
+            "id": format!("r-{}", &Uuid::new_v4().simple().to_string()[..10]),
+            "name": "Bad",
+            "url": "http://127.0.0.1:9",
+            "rest": { "tools": [{ "name": "list", "path": path }] }
+        });
+        let (status, _) = send(
+            &state,
+            &admin,
+            Method::POST,
+            "/api/mcp-servers",
+            Some(&body.to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+
+        let test = json!({ "url": "http://127.0.0.1:9", "rest": body["rest"] });
+        let (status, _) = send(
+            &state,
+            &admin,
+            Method::POST,
+            "/api/mcp-servers/test",
+            Some(&test.to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "test {path}");
+    }
+}

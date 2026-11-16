@@ -383,6 +383,16 @@ export const putMcpTool = (
 ) =>
   send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
 
+export interface RestApi {
+  auth: "bearer" | "geniekey";
+  tools: {
+    name: string;
+    description?: string;
+    path: string;
+    params?: { name: string; description?: string; required?: boolean }[];
+  }[];
+}
+
 /** Admin view of an MCP server; `source` determines whether the card is editable. */
 export interface McpServerView {
   id: string;
@@ -393,6 +403,7 @@ export interface McpServerView {
   fan_out: { argument: string; values: string[] } | null;
   api_key_configured: boolean;
   kind: "mcp" | "rest";
+  rest: RestApi | null;
   source: "file" | "database";
 }
 
@@ -404,6 +415,7 @@ export interface McpServerForm {
   allowed_tools: string[] | null;
   fan_out: { argument: string; values: string[] } | null;
   api_key?: string;
+  rest?: RestApi | null;
 }
 
 /** Connection test result; `tools` is only meaningful when `ok` is true. */
@@ -432,7 +444,9 @@ export const deleteMcpServer = (csrf: string, id: string) =>
 /** Tests a saved server by `id` or an unsaved form by `url`. */
 export const testMcpServer = (
   csrf: string,
-  target: { id: string } | { url: string; api_key?: string },
+  target:
+    | { id: string; rest?: RestApi | null }
+    | { url: string; api_key?: string; rest?: RestApi | null },
 ) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
 
 export interface RecipeView {

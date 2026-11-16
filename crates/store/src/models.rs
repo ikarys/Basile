@@ -155,6 +155,8 @@ pub struct McpServer {
     pub enabled: FieldBool,
     pub allowed_tools: Option<FieldJson>,
     pub fan_out: Option<FieldJson>,
+    /// A `basile_connectors::rest::RestApi` declaration; `None` for an MCP server.
+    pub rest: Option<FieldJson>,
     pub api_key: Option<FieldBytes>,
     pub created_by: Option<FieldUuid>,
     pub created_at: FieldDateTime,

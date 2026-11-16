@@ -15,6 +15,7 @@ pub struct NewServer<'a> {
     pub enabled: bool,
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
+    pub rest: Option<&'a serde_json::Value>,
     pub api_key: Option<Vec<u8>>,
 }
 
@@ -35,6 +36,7 @@ pub struct ServerUpdate<'a> {
     pub enabled: bool,
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
+    pub rest: Option<&'a serde_json::Value>,
     pub api_key: KeyChange,
 }
 
@@ -60,8 +62,9 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
     let rows = raw::<_, McpServer>(
         &mut *conn,
         "INSERT INTO mcp_server \
-         (id, name, url, enabled, allowed_tools, fan_out, api_key, created_by, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+         (id, name, url, enabled, allowed_tools, fan_out, rest, api_key, created_by, created_at, \
+          updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now()) \
          ON CONFLICT (id) DO NOTHING \
          RETURNING *",
         vec![
@@ -70,7 +73,8 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
             SqlValue::Text(server.url.to_string()),
             SqlValue::Bool(server.enabled),
             tools_value(server.allowed_tools),
-            fan_out_value(server.fan_out),
+            json_value(server.fan_out),
+            json_value(server.rest),
             key_value(server.api_key.as_deref()),
             SqlValue::Uuid(by),
         ],
@@ -90,8 +94,8 @@ pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>
     let rows = raw::<_, McpServer>(
         &mut *conn,
         "UPDATE mcp_server \
-         SET name = $2, url = $3, enabled = $4, allowed_tools = $5, fan_out = $6, \
-             api_key = CASE WHEN $7 THEN $8 ELSE api_key END, updated_at = now() \
+         SET name = $2, url = $3, enabled = $4, allowed_tools = $5, fan_out = $6, rest = $7, \
+             api_key = CASE WHEN $8 THEN $9 ELSE api_key END, updated_at = now() \
          WHERE id = $1 \
          RETURNING *",
         vec![
@@ -100,7 +104,8 @@ pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>
             SqlValue::Text(change.url.to_string()),
             SqlValue::Bool(change.enabled),
             tools_value(change.allowed_tools),
-            fan_out_value(change.fan_out),
+            json_value(change.fan_out),
+            json_value(change.rest),
             SqlValue::Bool(replace_key),
             key,
         ],
@@ -140,8 +145,8 @@ fn tools_value(tools: Option<&[String]>) -> SqlValue {
     }
 }
 
-fn fan_out_value(fan_out: Option<&serde_json::Value>) -> SqlValue {
-    match fan_out {
+fn json_value(value: Option<&serde_json::Value>) -> SqlValue {
+    match value {
         Some(value) => SqlValue::Json(value.clone()),
         None => SqlValue::NullJson,
     }

@@ -26,6 +26,7 @@ async fn insert_get_list_round_trip() {
         enabled: true,
         allowed_tools: Some(&tools),
         fan_out: Some(&fan_out),
+        rest: None,
         api_key: Some(vec![1, 2, 3]),
     };
 
@@ -69,6 +70,7 @@ async fn insert_refuses_a_taken_id() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: None,
     };
 
@@ -96,6 +98,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: Some(vec![1, 2, 3]),
     };
     assert!(
@@ -110,6 +113,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: mcp_servers::KeyChange::Keep,
     };
     assert!(mcp_servers::update(&mut conn, &id, &keep).await.unwrap());
@@ -126,6 +130,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: mcp_servers::KeyChange::Set(vec![9]),
     };
     assert!(mcp_servers::update(&mut conn, &id, &set).await.unwrap());
@@ -138,6 +143,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: mcp_servers::KeyChange::Remove,
     };
     assert!(mcp_servers::update(&mut conn, &id, &remove).await.unwrap());
@@ -150,6 +156,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: mcp_servers::KeyChange::Keep,
     };
     assert!(
@@ -171,6 +178,7 @@ async fn delete_removes_policies_and_tools() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
+        rest: None,
         api_key: None,
     };
     assert!(

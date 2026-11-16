@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import type { McpServerForm, McpServerTest, McpServerView, Me } from "./api";
+import type { McpServerForm, McpServerTest, McpServerView, Me, RestApi } from "./api";
 import {
   createMcpServer,
   deleteMcpServer,
@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { useI18n } from "./i18n";
 import { Pager, pageOf } from "./Pager";
+import RestOperations, { type RestTool } from "./RestOperations";
 import SourcePolicy, { Switch } from "./SourcePolicy";
 
 // Mirrors basile_connectors::mcp::valid_id: lowercase ASCII, digits and hyphens, 64 at most.
@@ -216,7 +217,7 @@ function ServerCard({
 export default function McpServers({ me }: { me: Me }) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
-  const [kind, setKind] = useState<"all" | McpServerView["kind"]>("all");
+  const [filterKind, setFilterKind] = useState<"all" | McpServerView["kind"]>("all");
   const [status, setStatus] = useState<"all" | "on" | "off">("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -234,6 +235,9 @@ export default function McpServers({ me }: { me: Me }) {
   const [fanOutValues, setFanOutValues] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [keyMode, setKeyMode] = useState<KeyMode>("keep");
+  const [kind, setKind] = useState<"mcp" | "rest">("mcp");
+  const [restAuth, setRestAuth] = useState<"bearer" | "geniekey">("bearer");
+  const [restTools, setRestTools] = useState<RestTool[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -283,6 +287,9 @@ export default function McpServers({ me }: { me: Me }) {
     setFanOutValues("");
     setApiKey("");
     setKeyMode("keep");
+    setKind("mcp");
+    setRestAuth("bearer");
+    setRestTools([]);
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "create" });
@@ -298,6 +305,9 @@ export default function McpServers({ me }: { me: Me }) {
     setFanOutValues(server.fan_out?.values.join("\n") ?? "");
     setApiKey("");
     setKeyMode("keep");
+    setKind(server.kind);
+    setRestAuth(server.rest?.auth ?? "bearer");
+    setRestTools(server.rest?.tools ?? []);
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "edit", server });
@@ -342,6 +352,7 @@ export default function McpServers({ me }: { me: Me }) {
         enabled: on,
         allowed_tools: server.allowed_tools,
         fan_out: server.fan_out,
+        rest: server.rest,
       });
       setServers(
         (current) =>
@@ -352,7 +363,17 @@ export default function McpServers({ me }: { me: Me }) {
     }
   };
 
-  const buildForm = (): McpServerForm => {
+  const buildForm = (): McpServerForm | null => {
+    let rest: RestApi | null = null;
+
+    if (kind === "rest") {
+      if (restTools.length === 0) {
+        setFormError(t.mcpServers.restToolsInvalid);
+        return null;
+      }
+      rest = { auth: restAuth, tools: restTools };
+    }
+
     const payload: McpServerForm = {
       name: name.trim(),
       url: url.trim(),
@@ -364,6 +385,7 @@ export default function McpServers({ me }: { me: Me }) {
             values: parseAllowedTools(fanOutValues) ?? [],
           }
         : null,
+      rest,
     };
 
     if (form && form.mode === "edit" && form.server.api_key_configured) {
@@ -395,6 +417,11 @@ export default function McpServers({ me }: { me: Me }) {
     setFormError(null);
     const payload = buildForm();
 
+    if (!payload) {
+      setSaving(false);
+      return;
+    }
+
     try {
       if (form.mode === "create") {
         await createMcpServer(me.csrf_token, { id: slugOf(name), ...payload });
@@ -421,16 +448,28 @@ export default function McpServers({ me }: { me: Me }) {
     setFormTestResult(null);
     setFormError(null);
 
+    const payload = buildForm();
+
+    if (!payload) {
+      setFormTestRunning(false);
+      return;
+    }
+
     const trimmedUrl = url.trim();
     const trimmedKey = apiKey.trim();
-    let target: { id: string } | { url: string; api_key?: string };
+    let target:
+      | { id: string; rest?: RestApi | null }
+      | { url: string; api_key?: string; rest?: RestApi | null };
 
     if (form.mode === "edit" && form.server.api_key_configured && trimmedKey.length === 0) {
-      target = trimmedUrl === form.server.url ? { id: form.server.id } : { url: trimmedUrl };
+      target =
+        trimmedUrl === form.server.url
+          ? { id: form.server.id, rest: payload.rest }
+          : { url: trimmedUrl, rest: payload.rest };
     } else if (trimmedKey.length > 0) {
-      target = { url: trimmedUrl, api_key: trimmedKey };
+      target = { url: trimmedUrl, api_key: trimmedKey, rest: payload.rest };
     } else {
-      target = { url: trimmedUrl };
+      target = { url: trimmedUrl, rest: payload.rest };
     }
 
     try {
@@ -448,7 +487,7 @@ export default function McpServers({ me }: { me: Me }) {
   const needle = search.trim().toLowerCase();
   const shown = (servers ?? []).filter(
     (server) =>
-      (kind === "all" || server.kind === kind) &&
+      (filterKind === "all" || server.kind === filterKind) &&
       (status === "all" || server.enabled === (status === "on")) &&
       (needle === "" ||
         server.name.toLowerCase().includes(needle) ||
@@ -503,9 +542,9 @@ export default function McpServers({ me }: { me: Me }) {
             </label>
             <select
               id="sources-kind"
-              value={kind}
+              value={filterKind}
               onChange={(event) => {
-                setKind(event.target.value as typeof kind);
+                setFilterKind(event.target.value as typeof filterKind);
                 setPage(0);
               }}
               className={FILTER_INPUT}
@@ -579,6 +618,23 @@ export default function McpServers({ me }: { me: Me }) {
             </div>
 
             <div className="sm:col-span-2">
+              <label htmlFor="mcp-server-kind" className="text-[13px] text-drift">
+                {t.mcpServers.kind}
+              </label>
+              <select
+                id="mcp-server-kind"
+                name="kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value as "mcp" | "rest")}
+                disabled={form.mode === "edit"}
+                className={`mt-1 ${FIELD}`}
+              >
+                <option value="mcp">{t.mcpServers.kindMcp}</option>
+                <option value="rest">{t.mcpServers.kindRest}</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
               <label htmlFor="mcp-server-url" className="text-[13px] text-drift">
                 {t.mcpServers.url}
               </label>
@@ -592,6 +648,34 @@ export default function McpServers({ me }: { me: Me }) {
                 className={`mt-1 ${FIELD}`}
               />
             </div>
+
+            {kind === "rest" && (
+              <>
+                <div className="sm:col-span-2">
+                  <label htmlFor="mcp-server-rest-auth" className="text-[13px] text-drift">
+                    {t.mcpServers.restAuth}
+                  </label>
+                  <select
+                    id="mcp-server-rest-auth"
+                    name="rest_auth"
+                    value={restAuth}
+                    onChange={(event) =>
+                      setRestAuth(event.target.value as "bearer" | "geniekey")
+                    }
+                    className={`mt-1 ${FIELD}`}
+                  >
+                    <option value="bearer">{t.mcpServers.restAuthBearer}</option>
+                    <option value="geniekey">{t.mcpServers.restAuthGenieKey}</option>
+                  </select>
+                </div>
+
+                <fieldset className="sm:col-span-2">
+                  <legend className="text-[13px] text-drift">{t.mcpServers.restTools}</legend>
+                  <p className="mb-2 text-[13px] text-drift">{t.mcpServers.restToolsHint}</p>
+                  <RestOperations value={restTools} onChange={setRestTools} />
+                </fieldset>
+              </>
+            )}
 
             <div className="flex items-center gap-3 sm:col-span-2">
               <Switch checked={enabled} label={t.mcpServers.enabled} onChange={setEnabled} />
@@ -692,7 +776,9 @@ export default function McpServers({ me }: { me: Me }) {
                           className={FIELD}
                         />
                         <p className="mt-1 text-[13px] text-drift">
-                          {t.mcpServers.apiKeyHint}
+                          {kind === "rest" && restAuth === "geniekey"
+                            ? t.mcpServers.apiKeyHintGenieKey
+                            : t.mcpServers.apiKeyHint}
                         </p>
                       </div>
                     )}
@@ -723,7 +809,11 @@ export default function McpServers({ me }: { me: Me }) {
                     onChange={(event) => setApiKey(event.target.value)}
                     className={`mt-1 ${FIELD}`}
                   />
-                  <p className="mt-1 text-[13px] text-drift">{t.mcpServers.apiKeyHint}</p>
+                  <p className="mt-1 text-[13px] text-drift">
+                    {kind === "rest" && restAuth === "geniekey"
+                      ? t.mcpServers.apiKeyHintGenieKey
+                      : t.mcpServers.apiKeyHint}
+                  </p>
                 </div>
               )}
             </div>
