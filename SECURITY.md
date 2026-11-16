@@ -123,6 +123,9 @@ Paths are relative to the repository root; `file::name` is a test function in th
 | MCP server input is checked: id shape, http(s) URL, no control characters in the URL or key (header injection), length caps; file server ids are reserved | `crates/server/tests/mcp_servers.rs::invalid_input_is_refused`, `crates/server/tests/mcp_servers.rs::file_server_ids_are_reserved` |
 | `SECRETS_KEY` is validated at startup and never echoed | `crates/server/src/config.rs::invalid_secrets_key_errors_without_echoing_it` |
 | An MCP tool outside the allowlist is never called | `crates/connectors/src/mcp.rs::call_tool_outside_allowlist_fails_without_connecting` |
+| A REST source only sends GET to its configured host: the path is fixed by the operator file and refused with `..`, `//`, `?`, `#`, `@`, `%` or whitespace (SSRF); the model fills only declared query parameters, as strings | `crates/connectors/src/rest.rs::check_refuses_bad_paths_and_duplicates`, `crates/connectors/src/rest.rs::query_pairs_validates_args_and_order`, `crates/connectors/src/rest.rs::tools_schema_is_closed_and_required` |
+| A REST source never follows a redirect, so its bearer token cannot reach another host | `crates/connectors/src/rest.rs::call_does_not_follow_redirects_and_sends_bearer` |
+| A REST answer larger than 8 MiB is dropped instead of read into memory | by review of `crates/connectors/src/rest.rs::RestApi::call` (**untested**) |
 | Without the `dev-auth` feature there is no login without OIDC | `crates/server/tests/http.rs::login_without_oidc_returns_404`; that the release image is built without the feature is checked by review of the `Dockerfile` (**untested**) |
 | Required configuration is validated at startup | `crates/server/src/config.rs` unit tests |
 | The session cookie is HttpOnly and SameSite=Lax, and Secure when PUBLIC_URL is https | `crates/server/tests/oidc.rs::session_cookie_flags` |
