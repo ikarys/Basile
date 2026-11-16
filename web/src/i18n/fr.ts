@@ -624,10 +624,11 @@ export const fr: Messages = {
     edit: "Modifier",
     delete: "Supprimer",
     confirmDelete: (name: string) => `Supprimer la source « ${name} » ?`,
-    formCreate: "Ajouter un serveur MCP",
-    formEdit: "Modifier le serveur MCP",
+    formCreate: "Ajouter une source",
+    formEdit: "Modifier la source",
     id: "Identifiant",
-    idHint: "Minuscules, chiffres et tirets. Utilisé dans les noms d'outils.",
+    idHint: "Généré à partir du nom. Utilisé dans les noms d'outils, il ne change plus ensuite.",
+    advancedOptions: "Options avancées",
     name: "Nom",
     url: "URL",
     enabled: "Activé",
@@ -636,7 +637,7 @@ export const fr: Messages = {
     fanOutArgument: "Argument de fan-out",
     fanOutValues: "Valeurs de fan-out",
     fanOutHint:
-      "Répète chaque appel d'un outil qui a cet argument, une fois par valeur, par ex. tenant avec 0:0 et 0:1 pour VictoriaLogs.",
+      "Pour une source à plusieurs locataires : chaque appel d'un outil qui prend cet argument est répété une fois par valeur, et chaque réponse est marquée de sa valeur. Par ex. tenant avec 0:0 et 0:1 pour VictoriaLogs. Laissez vide sinon.",
     fanOutSummary: (argument: string, n: number) =>
       plural("fr", n, {
         one: `Fan-out : ${argument}, 1 valeur`,

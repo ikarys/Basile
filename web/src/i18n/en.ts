@@ -616,10 +616,11 @@ export const en = {
     edit: "Edit",
     delete: "Delete",
     confirmDelete: (name: string) => `Delete the source "${name}"?`,
-    formCreate: "Add MCP server",
-    formEdit: "Edit MCP server",
+    formCreate: "Add source",
+    formEdit: "Edit source",
     id: "ID",
-    idHint: "Lowercase letters, numbers, and hyphens. Used in tool names.",
+    idHint: "Generated from the name. Used in tool names, it does not change afterwards.",
+    advancedOptions: "Advanced options",
     name: "Name",
     url: "URL",
     enabled: "Enabled",
@@ -628,7 +629,7 @@ export const en = {
     fanOutArgument: "Fan-out argument",
     fanOutValues: "Fan-out values",
     fanOutHint:
-      "Repeat each call of a tool that has this argument once per value, e.g. tenant with 0:0 and 0:1 for VictoriaLogs.",
+      "For a multi-tenant source: each call of a tool that takes this argument is repeated once per value, and each answer is tagged with its value. E.g. tenant with 0:0 and 0:1 for VictoriaLogs. Leave empty otherwise.",
     fanOutSummary: (argument: string, n: number) =>
       plural("en", n, {
         one: `Fan-out: ${argument}, 1 value`,

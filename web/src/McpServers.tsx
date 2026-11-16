@@ -12,6 +12,17 @@ import { useI18n } from "./i18n";
 import { Pager, pageOf } from "./Pager";
 import SourcePolicy, { Switch } from "./SourcePolicy";
 
+// Mirrors basile_connectors::mcp::valid_id: lowercase ASCII, digits and hyphens, 64 at most.
+function slugOf(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 64)
+    .replace(/^-+|-+$/g, "");
+}
+
 const FIELD =
   "w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal";
 const PRIMARY_BUTTON =
@@ -386,7 +397,7 @@ export default function McpServers({ me }: { me: Me }) {
 
     try {
       if (form.mode === "create") {
-        await createMcpServer(me.csrf_token, { id: id.trim(), ...payload });
+        await createMcpServer(me.csrf_token, { id: slugOf(name), ...payload });
       } else {
         await updateMcpServer(me.csrf_token, id, payload);
       }
@@ -538,36 +549,18 @@ export default function McpServers({ me }: { me: Me }) {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              {form.mode === "create" ? (
-                <>
-                  <label htmlFor="mcp-server-id" className="text-[13px] text-drift">
-                    {t.mcpServers.id}
-                  </label>
-                  <input
-                    id="mcp-server-id"
-                    name="id"
-                    value={id}
-                    onChange={(event) => setId(event.target.value)}
-                    pattern="[a-z0-9-]+"
-                    maxLength={64}
-                    required
-                    className={`mt-1 ${FIELD}`}
-                  />
-                  <p className="mt-1 text-[13px] text-drift">{t.mcpServers.idHint}</p>
-                </>
-              ) : (
-                <>
-                  <label htmlFor="mcp-server-id" className="text-[13px] text-drift">
-                    {t.mcpServers.id}
-                  </label>
-                  <input
-                    id="mcp-server-id"
-                    name="id"
-                    value={id}
-                    readOnly
-                    className={`mt-1 ${FIELD} opacity-70`}
-                  />
-                </>
+              <label htmlFor="mcp-server-id" className="text-[13px] text-drift">
+                {t.mcpServers.id}
+              </label>
+              <input
+                id="mcp-server-id"
+                name="id"
+                value={form.mode === "create" ? slugOf(name) : id}
+                readOnly
+                className={`mt-1 ${FIELD} opacity-70`}
+              />
+              {form.mode === "create" && (
+                <p className="mt-1 text-[13px] text-drift">{t.mcpServers.idHint}</p>
               )}
             </div>
 
@@ -600,66 +593,65 @@ export default function McpServers({ me }: { me: Me }) {
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label htmlFor="mcp-server-enabled" className="text-[13px] text-drift">
-                {t.mcpServers.enabled}
-              </label>
-              <input
-                id="mcp-server-enabled"
-                name="enabled"
-                type="checkbox"
-                checked={enabled}
-                onChange={(event) => setEnabled(event.target.checked)}
-                className="mt-1 h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
-              />
+            <div className="flex items-center gap-3 sm:col-span-2">
+              <Switch checked={enabled} label={t.mcpServers.enabled} onChange={setEnabled} />
+              <span className="text-[13px] text-drift">{t.mcpServers.enabled}</span>
             </div>
 
-            <div className="sm:col-span-2">
-              <label htmlFor="mcp-server-allowed-tools" className="text-[13px] text-drift">
-                {t.mcpServers.allowedTools}
-              </label>
-              <textarea
-                id="mcp-server-allowed-tools"
-                name="allowed_tools"
-                value={allowedTools}
-                onChange={(event) => setAllowedTools(event.target.value)}
-                rows={4}
-                className={`mt-1 ${FIELD}`}
-              />
-              <p className="mt-1 text-[13px] text-drift">
-                {t.mcpServers.allowedToolsHint}
-              </p>
-            </div>
+            <details className="sm:col-span-2">
+              <summary className="text-[13px] text-drift hover:text-fog">
+                {t.mcpServers.advancedOptions}
+              </summary>
+              <div className="mt-3 grid gap-4">
+              <div className="sm:col-span-2">
+                <label htmlFor="mcp-server-allowed-tools" className="text-[13px] text-drift">
+                  {t.mcpServers.allowedTools}
+                </label>
+                <textarea
+                  id="mcp-server-allowed-tools"
+                  name="allowed_tools"
+                  value={allowedTools}
+                  onChange={(event) => setAllowedTools(event.target.value)}
+                  rows={4}
+                  className={`mt-1 ${FIELD}`}
+                />
+                <p className="mt-1 text-[13px] text-drift">
+                  {t.mcpServers.allowedToolsHint}
+                </p>
+              </div>
 
-            <div className="sm:col-span-2">
-              <label htmlFor="mcp-server-fan-out-argument" className="text-[13px] text-drift">
-                {t.mcpServers.fanOutArgument}
-              </label>
-              <input
-                id="mcp-server-fan-out-argument"
-                name="fan_out_argument"
-                value={fanOutArgument}
-                onChange={(event) => setFanOutArgument(event.target.value)}
-                className={`mt-1 ${FIELD}`}
-              />
-            </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="mcp-server-fan-out-argument" className="text-[13px] text-drift">
+                  {t.mcpServers.fanOutArgument}
+                </label>
+                <input
+                  id="mcp-server-fan-out-argument"
+                  name="fan_out_argument"
+                  value={fanOutArgument}
+                  onChange={(event) => setFanOutArgument(event.target.value)}
+                  className={`mt-1 ${FIELD}`}
+                />
+              </div>
 
-            <div className="sm:col-span-2">
-              <label htmlFor="mcp-server-fan-out-values" className="text-[13px] text-drift">
-                {t.mcpServers.fanOutValues}
-              </label>
-              <textarea
-                id="mcp-server-fan-out-values"
-                name="fan_out_values"
-                value={fanOutValues}
-                onChange={(event) => setFanOutValues(event.target.value)}
-                rows={4}
-                className={`mt-1 ${FIELD}`}
-              />
-              <p className="mt-1 text-[13px] text-drift">
-                {t.mcpServers.fanOutHint}
-              </p>
-            </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="mcp-server-fan-out-values" className="text-[13px] text-drift">
+                  {t.mcpServers.fanOutValues}
+                </label>
+                <textarea
+                  id="mcp-server-fan-out-values"
+                  name="fan_out_values"
+                  value={fanOutValues}
+                  onChange={(event) => setFanOutValues(event.target.value)}
+                  rows={4}
+                  className={`mt-1 ${FIELD}`}
+                />
+                <p className="mt-1 text-[13px] text-drift">
+                  {t.mcpServers.fanOutHint}
+                </p>
+              </div>
+
+              </div>
+            </details>
 
             <div className="sm:col-span-2">
               {form.mode === "edit" && form.server.api_key_configured ? (
