@@ -5,6 +5,87 @@
     "sim-victoriametrics",
     "sim-victorialogs"
   ],
+  "opsgenie": [
+    {
+      "alias": "kopia-backup-failed",
+      "message": "KopiaBackupFailed: kopia backup run exited with code 143",
+      "priority": "P2",
+      "at": "+1d 05:39:40",
+      "tags": ["kopia", "backup", "nas"],
+      "source": "vmalert",
+      "entity": "nas",
+      "team": "nas-ops",
+      "description": "Nightly kopia backup run was killed by systemd after TimeoutStartSec=6h during the Proton mirror.",
+      "details": {
+        "alertname": "KopiaBackupFailed",
+        "job": "kopia-backup",
+        "instance": "nas",
+        "exit_code": "143"
+      },
+      "acked_at": "+1d 07:30:00",
+      "acked_by": "tony",
+      "closed_at": "+1d 09:15:00",
+      "closed_by": "tony",
+      "notes": [
+        {
+          "at": "+1d 07:31:00",
+          "owner": "tony",
+          "note": "looking, second run also failing"
+        }
+      ]
+    },
+    {
+      "alias": "kopia-backup-failed-2",
+      "message": "KopiaBackupFailed: kopia backup run exited with code 1",
+      "priority": "P2",
+      "at": "+1d 07:11:40",
+      "tags": ["kopia", "backup", "nas"],
+      "source": "vmalert",
+      "entity": "nas",
+      "team": "nas-ops",
+      "description": "Next kopia backup run failed during the gdrive mirror with context deadline exceeded.",
+      "details": {
+        "alertname": "KopiaBackupFailed",
+        "job": "kopia-backup",
+        "instance": "nas",
+        "exit_code": "1"
+      },
+      "acked_at": "+1d 07:30:00",
+      "acked_by": "tony"
+    },
+    {
+      "alias": "kopia-backup-stale",
+      "message": "KopiaBackupStale: no successful kopia backup for 26h",
+      "priority": "P3",
+      "at": "+1d 08:00:00",
+      "tags": ["kopia", "backup", "nas"],
+      "source": "vmalert",
+      "entity": "nas",
+      "team": "nas-ops",
+      "description": "No successful kopia backup has completed for 26 hours.",
+      "details": {
+        "alertname": "KopiaBackupStale",
+        "job": "kopia-backup",
+        "instance": "nas"
+      }
+    },
+    {
+      "alias": "uptime-nas-dsm",
+      "message": "NAS DSM web UI is down",
+      "priority": "P3",
+      "at": "+1d 03:12:00",
+      "tags": ["uptime", "nas"],
+      "source": "uptime-kuma",
+      "entity": "nas-dsm",
+      "team": "nas-ops",
+      "description": "Decoy: NAS DSM web UI was briefly unreachable.",
+      "details": {
+        "monitor": "nas-dsm"
+      },
+      "closed_at": "+1d 03:16:00",
+      "closed_by": "System"
+    }
+  ],
   "root_cause_all": [
     [
       "timeout",

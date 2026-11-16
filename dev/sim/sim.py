@@ -1038,7 +1038,7 @@ def seed(name: str, args) -> None:
     DIRT["level"] = args.dirt
     DIRT["rng"] = random.Random(args.seed)
     STATE.write_text(
-        json.dumps({"day": day.isoformat(), "dirt": args.dirt, "scale": args.scale, "seed": args.seed}, indent=2) + "\n",
+        json.dumps({"day": day.isoformat(), "scenario": name, "dirt": args.dirt, "scale": args.scale, "seed": args.seed}, indent=2) + "\n",
         encoding="utf-8",
     )
     vm_delete(args.vm)

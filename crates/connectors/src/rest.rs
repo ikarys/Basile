@@ -5,7 +5,19 @@ use std::time::Duration;
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestApi {
+    /// How the token is sent; Opsgenie wants `GenieKey`.
+    #[serde(default)]
+    pub auth: AuthScheme,
     pub tools: Vec<RestTool>,
+}
+
+/// The `Authorization` scheme a REST source expects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthScheme {
+    #[default]
+    Bearer,
+    GenieKey,
 }
 
 /// One declared GET operation.
@@ -258,7 +270,18 @@ impl RestApi {
 
         let mut request = client.get(url).query(&pairs);
         if let Some(token) = token {
-            request = request.bearer_auth(token);
+            match self.auth {
+                AuthScheme::Bearer => {
+                    request = request.bearer_auth(token);
+                }
+                AuthScheme::GenieKey => {
+                    let mut value =
+                        reqwest::header::HeaderValue::from_str(&format!("GenieKey {token}"))
+                            .map_err(|_| anyhow::anyhow!("token is not a valid header value"))?;
+                    value.set_sensitive(true);
+                    request = request.header(reqwest::header::AUTHORIZATION, value);
+                }
+            }
         }
 
         let mut response = request.send().await?;
@@ -305,7 +328,10 @@ mod tests {
     use serde_json::json;
 
     fn api(tools: Vec<RestTool>) -> RestApi {
-        RestApi { tools }
+        RestApi {
+            auth: AuthScheme::Bearer,
+            tools,
+        }
     }
 
     #[test]
@@ -337,6 +363,7 @@ mod tests {
     #[test]
     fn query_pairs_validates_args_and_order() {
         let api = RestApi {
+            auth: AuthScheme::Bearer,
             tools: vec![RestTool {
                 name: "q".into(),
                 description: String::new(),
@@ -386,6 +413,7 @@ mod tests {
     #[test]
     fn tools_schema_is_closed_and_required() {
         let api = RestApi {
+            auth: AuthScheme::Bearer,
             tools: vec![RestTool {
                 name: "q".into(),
                 description: "d".into(),
@@ -439,6 +467,7 @@ mod tests {
         });
 
         let api = RestApi {
+            auth: AuthScheme::Bearer,
             tools: vec![RestTool {
                 name: "query".into(),
                 description: String::new(),
@@ -480,6 +509,73 @@ mod tests {
         let request = String::from_utf8_lossy(&request).to_lowercase();
         assert!(request.contains("authorization: bearer t"));
         assert!(request.contains("get /api/v1/query?query=up"));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn call_sends_geniekey_when_declared() -> anyhow::Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut buf = vec![0; 4096];
+            let n = stream.read(&mut buf).await?;
+            buf.truncate(n);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .await?;
+            Ok::<Vec<u8>, std::io::Error>(buf)
+        });
+
+        let api = RestApi {
+            auth: AuthScheme::GenieKey,
+            tools: vec![RestTool {
+                name: "list_alerts".into(),
+                description: String::new(),
+                path: "/v2/alerts".into(),
+                params: vec![RestParam {
+                    name: "query".into(),
+                    description: String::new(),
+                    required: false,
+                }],
+            }],
+        };
+
+        let client = client()?;
+        let mut args = serde_json::Map::new();
+        args.insert("query".into(), json!("open"));
+
+        let result = api
+            .call(
+                &client,
+                &format!("http://{addr}"),
+                Some("k1"),
+                "list_alerts",
+                args,
+            )
+            .await?;
+
+        assert_eq!(result["isError"], json!(false));
+
+        let request = handle.await??;
+        let request = String::from_utf8_lossy(&request).to_lowercase();
+        assert!(request.contains("authorization: geniekey k1"));
+        assert!(!request.contains("bearer"));
+
+        let parsed = serde_json::from_value::<RestApi>(json!({
+            "auth": "geniekey",
+            "tools": [{ "name": "a", "path": "/a" }]
+        }))?;
+        assert_eq!(parsed.auth, AuthScheme::GenieKey);
+
+        let parsed_default = serde_json::from_value::<RestApi>(json!({
+            "tools": [{ "name": "a", "path": "/a" }]
+        }))?;
+        assert_eq!(parsed_default.auth, AuthScheme::Bearer);
 
         Ok(())
     }
