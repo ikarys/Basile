@@ -103,24 +103,40 @@ struct TeamView {
     name: String,
 }
 
+#[derive(Serialize)]
+struct TeamSummary {
+    id: Uuid,
+    name: String,
+    members: i64,
+    groups: i64,
+    sources: i64,
+}
+
 /// Platform admins see every team; everyone else only the teams in their session.
 async fn list_teams(
     State(state): State<AppState>,
     user: CurrentUser,
-) -> ApiResult<Json<Vec<TeamView>>> {
+) -> ApiResult<Json<Vec<TeamSummary>>> {
     user.require(&state, Action::ViewPortal, Scope::Platform)
         .await?;
     let access = &user.principal.access;
     let mut conn = basile_store::acquire(&state.pool).await?;
+    let counts = teams::counts(&mut conn).await?;
     let views = teams::list(&mut conn)
         .await?
         .into_iter()
         .filter(|team| {
             access.platform_admin || access.memberships.iter().any(|m| m.team_id == team.id.0)
         })
-        .map(|team| TeamView {
-            id: team.id.0,
-            name: team.name.to_string(),
+        .map(|team| {
+            let (members, groups, sources) = counts.get(&team.id.0).copied().unwrap_or_default();
+            TeamSummary {
+                id: team.id.0,
+                name: team.name.to_string(),
+                members,
+                groups,
+                sources,
+            }
         })
         .collect();
     Ok(Json(views))
