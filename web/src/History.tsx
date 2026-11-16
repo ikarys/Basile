@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { deleteCase, fetchCases, isAdmin, type CaseSummary, type Me } from "./api";
 import { useI18n } from "./i18n";
+import { Pager, pageOf } from "./Pager";
 import { StatusBadge } from "./Conversation";
 
 const PREVIEW_CHARS = 120;
+const PAGE_SIZE = 20;
 
 const DELETE_BUTTON =
   "rounded-md border border-rule px-2 py-1 text-[12px] text-drift hover:bg-deck hover:text-down disabled:opacity-50";
@@ -51,6 +53,7 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
   const { t, formatDate, errorMessage } = useI18n();
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -76,6 +79,9 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
     }
   };
 
+  // A deletion can shrink the list below the current page.
+  const current = pageOf(page, cases?.length ?? 0, PAGE_SIZE);
+
   return (
     <div>
       <CaseTabs onOpen={onOpen} />
@@ -99,7 +105,7 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
               </tr>
             </thead>
             <tbody>
-              {cases.map((c) => (
+              {cases.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((c) => (
                 <tr key={c.id} className="border-t border-rule hover:bg-deck-2">
                   <td className="px-4 py-2">
                     <a
@@ -136,6 +142,7 @@ export default function History({ me, onOpen }: { me: Me; onOpen: (path: string)
           </table>
         </div>
       )}
+      {cases && <Pager page={current} size={PAGE_SIZE} total={cases.length} onPage={setPage} />}
     </div>
   );
 }

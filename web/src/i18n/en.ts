@@ -25,7 +25,7 @@ export const en = {
     operator: "Operator",
     viewer: "Viewer",
     auditLog: "Audit log",
-    connections: "Connections",
+    connections: "Platform status",
     auditAdminOnly: "The audit log is visible to administrators only.",
     connectionsAdminOnly: "Connections are visible to administrators only.",
     homeAriaLabel: "home",
@@ -35,14 +35,12 @@ export const en = {
     adminTeam: "Team",
     adminConfiguration: "Configuration",
     backToDesk: "Back to workspace",
-    mcpTools: "MCP tools",
     teams: "Teams",
     teamsAdminOnly: "Teams are managed by platform administrators only.",
-    mcpToolsAdminOnly: "MCP tools are visible to platform and team administrators only.",
-    alerts: "Alerts",
-    alertsAdminOnly: "Alerts are managed by platform and team administrators only.",
-    mcpServers: "MCP servers",
-    mcpServersAdminOnly: "MCP servers are managed by platform administrators only.",
+    alerts: "Dispatch",
+    alertsAdminOnly: "Integrations are managed by platform and team administrators only.",
+    mcpServers: "Sources",
+    mcpServersAdminOnly: "Sources are managed by platform administrators only.",
     recipes: "Limier recipes",
     recipesAdminOnly: "Limier recipes are managed by platform administrators only.",
     map: "Map",
@@ -51,38 +49,14 @@ export const en = {
     advancedAdminOnly: "Advanced settings are managed by platform administrators only.",
     ask: "New investigation",
     cases: "Investigations",
-    toolStatus: "Tool status",
-    toolStatusAdminOnly: "Tool status is visible to administrators only.",
-    proposals: "Proposals",
+    proposals: "Approval queue",
   },
   home: {
     upWithLatency: (latency: string) => `Up, ${latency} ms`,
     up: "Up",
     notMonitored: "Not monitored",
     noDescription: "No description",
-    checkingTools: "Checking your tools…",
-    noToolsConnected: "No tools are connected yet",
-    toolsNeedAttention: (downCount: number, total: number) => {
-      const nf = new Intl.NumberFormat("en");
-      const rule = new Intl.PluralRules("en").select(downCount);
-      const down = nf.format(downCount);
-      const all = nf.format(total);
-
-      return rule === "one"
-        ? `${down} of ${all} tool needs attention`
-        : `${down} of ${all} tools need attention`;
-    },
-    yourToolAnswering: "Your tool is answering",
-    allToolsAnswering: (count: number) =>
-      plural("en", count, {
-        one: "All {n} tool is answering",
-        other: "All {n} tools are answering",
-      }),
-    noToolsAnswering: "No tools are answering",
-    toolStatusListLabel: "Tool status",
-    toolStatusLabel: (name: string, status: string) => `${name}: ${status}`,
-    checked: (time: string) => `Checked ${time}`,
-    yourTools: "Your tools",
+    yourTools: "External links",
     toolsLoadError: "Could not load your tools. Check again in a moment.",
     noToolsConnectedEmpty: "No tools are connected yet.",
     noToolsConnectedEmptyDetail:
@@ -115,11 +89,10 @@ export const en = {
     auditLoadError: "Could not load the audit log. Try again.",
     tryAgain: "Try again",
     noMatchingEntries: "No entries match these filters.",
-    showOlderEntries: "Show older entries",
   },
   connections: {
     modelTestFailed: "The model test failed. Check again in a moment.",
-    title: "Connections",
+    title: "Platform status",
     description:
       "The AI gateway and data sources this platform talks to, checked live.",
     connectionsLoadError:
@@ -245,15 +218,12 @@ export const en = {
     copy: "Copy link",
     copied: "Copied",
     dismiss: "Done",
+    sources: "Sources",
+    sourcesHint: "Sources this team can query, within each source's ceiling.",
+    sourceDetails: "Tool details",
+    noSources: "No sources are connected yet.",
   },
   mcp: {
-    title: "MCP tools",
-    description:
-      "Choose which tools of each data source agents may call. A team can only narrow the platform ceiling.",
-    source: "Source",
-    scope: "Applies to",
-    ceiling: "Platform ceiling",
-    noSources: "No data sources are connected yet.",
     loadError: "Could not load the tools. Is the source answering?",
     categories: "Categories",
     categoryNames: { read: "Read-only", write: "Write", destructive: "Destructive" },
@@ -520,8 +490,9 @@ export const en = {
     archivedNotice: "This case is archived and read-only. Open a new case to ask more questions.",
   },
   alerts: {
-    title: "Alerts",
-    description: "Connect Alertmanager to Basile for your team.",
+    title: "Dispatch: integrations",
+    description: "External tools that open investigations for a team.",
+    webhookKind: "Inbound webhook",
     noTeam: "No teams are available.",
     team: "Team",
     none: "No alert webhook is configured.",
@@ -542,7 +513,7 @@ export const en = {
     loadError: "Could not load the alert webhook:",
   },
   proposals: {
-    title: "Proposals",
+    title: "Approval queue",
     description: "Changes suggested by agents. A team admin decides for their team; platform proposals need a platform admin.",
     applyNote: "Basile applies an approved alias review itself; for other proposals approval only records the decision, apply the change yourself in the source or the alerting rules.",
     loadError: "Could not load proposals:",
@@ -609,15 +580,23 @@ export const en = {
     deleteError: "Could not delete the question.",
   },
   mcpServers: {
-    title: "MCP servers",
+    title: "Sources",
     description:
-      "External MCP servers the platform can call. File servers are read-only here; database servers can be edited.",
-    add: "Add server",
-    loadError: "Could not load MCP servers. Try again.",
+      "MCP servers and REST APIs the platform can query. Sources from the file are read-only here; database sources can be edited.",
+    add: "Add source",
+    loadError: "Could not load sources. Try again.",
     requestFailed: "The request failed. Try again.",
-    empty: "No MCP servers yet.",
-    sourceFile: "file",
-    sourceDatabase: "database",
+    empty: "No sources yet.",
+    kindMcp: "MCP",
+    kindRest: "REST API",
+    filter: "Type",
+    filterAll: "All",
+    filterStatus: "Status",
+    statusOn: "Enabled",
+    statusOff: "Disabled",
+    search: "Search",
+    searchPlaceholder: "Name or id",
+    noMatch: "No source matches the filters.",
     disabled: "disabled",
     keyConfigured: "API key",
     allowedCount: (n: number) =>
@@ -636,7 +615,7 @@ export const en = {
     testFailed: "Test failed",
     edit: "Edit",
     delete: "Delete",
-    confirmDelete: (name: string) => `Delete the MCP server "${name}"?`,
+    confirmDelete: (name: string) => `Delete the source "${name}"?`,
     formCreate: "Add MCP server",
     formEdit: "Edit MCP server",
     id: "ID",
@@ -665,6 +644,8 @@ export const en = {
     saving: "Saving…",
     testForm: "Test form",
     cancel: "Cancel",
+    policy: "Tools and ceiling",
+    policyHint: "Platform ceiling: no team can go beyond it.",
   },
   errors: {
     unauthenticated: "You are not signed in. Sign in to continue.",
@@ -718,6 +699,11 @@ export const en = {
     hoursAgo: (hours: number) =>
       `${new Intl.NumberFormat("en").format(hours)} h ago`,
     yesterday: "yesterday",
+    pages: "Pages",
+    page: (n: number) => `Page ${n}`,
+    previous: "Previous",
+    next: "Next",
+    range: (from: number, to: number, total: number) => `${from}–${to} of ${total}`,
   },
   rail: {
     close: "Close panel",

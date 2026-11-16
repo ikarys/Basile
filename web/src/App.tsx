@@ -8,13 +8,11 @@ import {
 import { fetchMe, logout, isAdmin, HttpError, type Me } from "./api";
 import { LocaleProvider, useI18n } from "./i18n";
 import SignIn from "./SignIn";
-import Home from "./Home";
 import Audit from "./Audit";
 import Connections from "./Connections";
 import Teams from "./Teams";
 import Advanced from "./Advanced";
 import MapPage from "./Map";
-import McpTools from "./McpTools";
 import Alerts from "./Alerts";
 import McpServers from "./McpServers";
 import Recipes from "./Recipes";
@@ -356,7 +354,6 @@ function Shell({
       label: t.nav.adminSupervision,
       items: admin
         ? [
-            { label: t.nav.toolStatus, href: "/admin/tools", icon: <GridIcon /> },
             { label: t.nav.auditLog, href: "/admin/audit", icon: <ListIcon /> },
             { label: t.nav.connections, href: "/admin/connections", icon: <PlugIcon /> },
           ]
@@ -366,9 +363,8 @@ function Shell({
       label: t.nav.adminTeam,
       items: admin || teamAdmin
         ? [
-            { label: t.nav.mcpTools, href: "/admin/mcp-tools", icon: <WrenchIcon /> },
             { label: t.nav.proposals, href: "/admin/proposals", icon: <ListIcon /> },
-            { label: t.nav.alerts, href: "/admin/alerts", icon: <ClockIcon /> },
+            { label: t.nav.alerts, href: "/admin/integrations", icon: <PlugIcon /> },
           ]
         : [],
     },
@@ -570,28 +566,12 @@ function Shell({
           {t.nav.mcpServersAdminOnly}
         </div>
       )
-    ) : current === "/admin/mcp-tools" ? (
-      admin || teamAdmin ? (
-        <McpTools me={me} />
-      ) : (
-        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
-          {t.nav.mcpToolsAdminOnly}
-        </div>
-      )
-    ) : current === "/admin/alerts" ? (
+    ) : current === "/admin/integrations" ? (
       admin || teamAdmin ? (
         <Alerts me={me} />
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.alertsAdminOnly}
-        </div>
-      )
-    ) : current === "/admin/tools" ? (
-      admin ? (
-        <Home />
-      ) : (
-        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
-          {t.nav.toolStatusAdminOnly}
         </div>
       )
     ) : (
@@ -632,12 +612,20 @@ function Shell({
       <aside
         className={`fixed inset-y-0 left-0 hidden w-56 flex-col border-r bg-deck/40 md:flex ${adminMode ? "border-signal/35" : "border-rule"}`}
       >
-        <div className="flex items-center gap-3 px-4 py-5">
+        <a
+          href="/"
+          onClick={(event) => {
+            event.preventDefault();
+            onNavigate("/");
+          }}
+          aria-label={`Basile ${t.nav.homeAriaLabel}`}
+          className="flex items-center gap-3 px-4 py-5 hover:text-signal"
+        >
           <BrandMark size={36} />
           <span className="font-display text-xl tracking-tight">
             Basile
           </span>
-        </div>
+        </a>
 
         <nav className="flex flex-1 flex-col overflow-y-auto px-2 py-2">{renderNav(false)}</nav>
 

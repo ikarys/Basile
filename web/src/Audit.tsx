@@ -150,10 +150,14 @@ function EventRow({
   );
 }
 
+const PAGE_BUTTON = "rounded-md px-2 py-1 text-[13px] text-drift hover:text-fog disabled:opacity-50";
+
 export default function Audit({ me }: { me: Me }) {
   const { t } = useI18n();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
+  // The server pages by cursor, so going back replays the cursor that opened each page.
+  const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -164,7 +168,7 @@ export default function Audit({ me }: { me: Me }) {
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
-    async (beforeId?: number, append = false) => {
+    async (beforeId?: number) => {
       controllerRef.current?.abort();
 
       const controller = new AbortController();
@@ -184,9 +188,7 @@ export default function Audit({ me }: { me: Me }) {
           controller.signal,
         );
 
-        setEvents((previous) =>
-          append ? [...previous, ...data.events] : data.events,
-        );
+        setEvents(data.events);
         setNextBeforeId(data.next_before_id);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
@@ -204,7 +206,8 @@ export default function Audit({ me }: { me: Me }) {
   );
 
   useEffect(() => {
-    load(undefined, false);
+    setCursors([undefined]);
+    load(undefined);
 
     return () => {
       controllerRef.current?.abort();
@@ -337,7 +340,7 @@ export default function Audit({ me }: { me: Me }) {
                   <div className="flex items-center justify-between gap-4">
                     <span>{t.audit.auditLoadError}</span>
                     <button
-                      onClick={() => load(undefined, false)}
+                      onClick={() => load(cursors[cursors.length - 1])}
                       className="rounded-md border border-rule px-3 py-1 text-[13px] text-fog hover:bg-deck"
                     >
                       {t.audit.tryAgain}
@@ -376,14 +379,39 @@ export default function Audit({ me }: { me: Me }) {
         </table>
       </div>
 
-      {!loading && !error && nextBeforeId !== null && (
-        <button
-          onClick={() => load(nextBeforeId, true)}
-          disabled={loading}
-          className="mt-4 w-full rounded-md border border-rule px-4 py-2 text-sm text-fog hover:bg-deck sm:w-auto"
+      {(cursors.length > 1 || nextBeforeId !== null) && (
+        <nav
+          aria-label={t.common.pages}
+          className="mt-4 flex items-center justify-end gap-3 text-[13px] text-drift"
         >
-          {t.audit.showOlderEntries}
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              const previous = cursors.slice(0, -1);
+              setCursors(previous);
+              setExpandedId(null);
+              load(previous[previous.length - 1]);
+            }}
+            disabled={loading || cursors.length === 1}
+            className={PAGE_BUTTON}
+          >
+            {t.common.previous}
+          </button>
+          <span>{t.common.page(cursors.length)}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (nextBeforeId === null) return;
+              setCursors((current) => [...current, nextBeforeId]);
+              setExpandedId(null);
+              load(nextBeforeId);
+            }}
+            disabled={loading || nextBeforeId === null}
+            className={PAGE_BUTTON}
+          >
+            {t.common.next}
+          </button>
+        </nav>
       )}
     </div>
   );

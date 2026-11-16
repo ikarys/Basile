@@ -1,8 +1,9 @@
 //! The MCP tool catalog and the platform / team toggles over it.
 //!
 //! Two layers decide what an agent may call: the platform ceiling and, below it, each team's
-//! layer. A team admin can only narrow the ceiling; `domain::tools::effective` also enforces
-//! this at read time, so a stored layer above the ceiling still grants nothing.
+//! layer. Only platform admins set either; a team layer can only narrow the ceiling, and
+//! `domain::tools::effective` also enforces this at read time, so a stored layer above the
+//! ceiling still grants nothing.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, put};
 use basile_connectors::mcp::McpServer;
-use basile_domain::policy::{self, Action, Scope};
+use basile_domain::policy::{Action, Scope};
 use basile_domain::tools::{self, Layer, Switches, ToolCategory};
 use basile_store::audit::{AuditAction, NewAuditEvent, Outcome};
 use basile_store::tool_policy::{self, ToolRow};
@@ -53,17 +54,10 @@ fn source(state: &AppState, id: &str) -> ApiResult<McpServer> {
         .ok_or(ApiError::NotFound)
 }
 
-async fn require_scope(state: &AppState, user: &CurrentUser, team: Option<Uuid>) -> ApiResult<()> {
-    match team {
-        None => {
-            user.require(state, Action::ManagePlatform, Scope::Platform)
-                .await
-        }
-        Some(id) => {
-            user.require(state, Action::ManageTeamTools, Scope::Team(id))
-                .await
-        }
-    }
+/// Which sources a team may use is a platform decision, team admins included.
+async fn require_platform(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
+    user.require(state, Action::ManagePlatform, Scope::Platform)
+        .await
 }
 
 async fn require_team(conn: &mut PgConnection, id: Uuid) -> ApiResult<()> {
@@ -82,24 +76,12 @@ struct SourceView {
     enabled: bool,
 }
 
-/// Platform admins and team admins; only enabled servers are loaded, so `enabled` is always true.
+/// Only enabled servers are loaded, so `enabled` is always true.
 async fn sources(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<Vec<SourceView>>> {
-    let access = &user.principal.access;
-    let allowed = policy::can(&user.principal, Action::ManagePlatform, Scope::Platform)
-        || access.memberships.iter().any(|m| {
-            policy::can(
-                &user.principal,
-                Action::ManageTeamTools,
-                Scope::Team(m.team_id),
-            )
-        });
-    if !allowed {
-        user.require(&state, Action::ManagePlatform, Scope::Platform)
-            .await?;
-    }
+    require_platform(&state, &user).await?;
     Ok(Json(
         state
             .mcp
@@ -144,7 +126,7 @@ async fn list_tools(
     Path(source_id): Path<String>,
     Query(query): Query<TeamQuery>,
 ) -> ApiResult<Json<Vec<ToolView>>> {
-    require_scope(&state, &user, query.team).await?;
+    require_platform(&state, &user).await?;
     let server = source(&state, &source_id)?;
     let listed = server.list_tools().await.map_err(ApiError::Internal)?;
 
@@ -222,15 +204,13 @@ struct SwitchesView {
 
 /// The stored layer, so a client edits what exists instead of guessing. The ceiling falls back to
 /// the all-off default; a team with no layer gets `null` (the source is not shared with it).
-/// Same authorization as `put_policy`: a team's layer is readable only by its admins and the
-/// platform, never by another team's admin.
 async fn get_policy(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(source_id): Path<String>,
     Query(query): Query<TeamQuery>,
 ) -> ApiResult<Json<Option<LayerView>>> {
-    require_scope(&state, &user, query.team).await?;
+    require_platform(&state, &user).await?;
     source(&state, &source_id)?;
     let mut conn = basile_store::acquire(&state.pool).await?;
     if let Some(team) = query.team {
@@ -291,7 +271,7 @@ async fn put_policy(
     Path(source_id): Path<String>,
     Json(body): Json<PolicyBody>,
 ) -> ApiResult<StatusCode> {
-    require_scope(&state, &user, body.team_id).await?;
+    require_platform(&state, &user).await?;
     source(&state, &source_id)?;
     if body.overrides.len() > MAX_OVERRIDES
         || body
@@ -369,7 +349,7 @@ async fn put_tool(
     Path((source_id, name)): Path<(String, String)>,
     Json(body): Json<ToolBody>,
 ) -> ApiResult<StatusCode> {
-    require_scope(&state, &user, None).await?;
+    require_platform(&state, &user).await?;
     source(&state, &source_id)?;
     let category = body
         .category_override

@@ -116,6 +116,7 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         .find(|v| v["id"] == "filed")
         .unwrap();
     assert_eq!(filed["source"], "file");
+    assert_eq!(filed["kind"], "mcp");
     let created = list
         .as_array()
         .unwrap()
@@ -123,6 +124,7 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         .find(|v| v["id"] == id)
         .unwrap();
     assert_eq!(created["source"], "database");
+    assert_eq!(created["kind"], "mcp");
 
     let edit = json!({
         "name": "Renamed",

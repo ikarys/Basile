@@ -8,17 +8,23 @@ import {
   fetchAccounts,
   fetchGroups,
   fetchMembers,
+  fetchMcpPolicy,
+  fetchMcpSources,
   fetchTeams,
   putGroups,
+  putMcpPolicy,
   putMembers,
   resetLink,
   type Account,
   type GroupEntry,
+  type Layer,
+  type McpSource,
   type Me,
   type MemberEntry,
   type Team,
   type TeamRole,
 } from "./api";
+import SourcePolicy, { Switch } from "./SourcePolicy";
 import { useI18n } from "./i18n";
 
 const FIELD =
@@ -144,14 +150,115 @@ function RosterEditor<T extends GroupEntry | MemberEntry>({
   );
 }
 
+function TeamSources({
+  me,
+  team,
+}: {
+  me: Me;
+  team: Team;
+}) {
+  const { t, errorMessage } = useI18n();
+  const [sources, setSources] = useState<McpSource[] | null>(null);
+  const [layers, setLayers] = useState<Record<string, Layer | null>>({});
+  const [openSource, setOpenSource] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const list = await fetchMcpSources();
+      const fetched = await Promise.all(
+        list.map((source) =>
+          fetchMcpPolicy(source.id, team.id).then((layer) => [source.id, layer] as const),
+        ),
+      );
+      // Set together: a source without its layer yet would render as shared.
+      setLayers(Object.fromEntries(fetched));
+      setSources(list);
+      setError(null);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }, [team.id, errorMessage]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const setShared = async (source: McpSource, on: boolean) => {
+    setError(null);
+    try {
+      await putMcpPolicy(me.csrf_token, source.id, {
+        team_id: team.id,
+        switches: on ? { read: true, write: false, destructive: false } : null,
+        overrides: {},
+      });
+      const layer = await fetchMcpPolicy(source.id, team.id);
+      setLayers((current) => ({ ...current, [source.id]: layer }));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
+
+  if (sources === null) {
+    return <ErrorLine message={error} />;
+  }
+
+  return (
+    <div className="mt-5">
+      <h3 className="text-sm font-medium text-fog">{t.teams.sources}</h3>
+      <p className="text-[13px] text-drift">{t.teams.sourcesHint}</p>
+      <ErrorLine message={error} />
+      {sources.length === 0 ? (
+        <p className="mt-2 text-[13px] text-drift">{t.teams.noSources}</p>
+      ) : (
+        <div className="mt-2 space-y-2">
+          {sources.map((source) => {
+            const shared = layers[source.id] !== null;
+            return (
+              <div key={source.id} className="rounded-md border border-rule p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm text-fog">{source.name}</span>
+                  {shared && (
+                    <button
+                      type="button"
+                      className="text-[13px] text-drift hover:text-fog"
+                      onClick={() => setOpenSource(openSource === source.id ? null : source.id)}
+                    >
+                      {t.teams.sourceDetails}
+                    </button>
+                  )}
+                  <span className="ml-auto">
+                    <Switch
+                      checked={shared}
+                      label={`${t.teams.sources}: ${source.name}`}
+                      onChange={(on) => void setShared(source, on)}
+                    />
+                  </span>
+                </div>
+                {shared && openSource === source.id && (
+                  <div className="mt-3">
+                    <SourcePolicy me={me} source={source.id} team={team.id} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TeamCard({
   team,
   csrf,
+  me,
   accounts,
   onDelete,
 }: {
   team: Team;
   csrf: string;
+  me: Me;
   accounts: Account[];
   onDelete: () => void;
 }) {
@@ -228,6 +335,8 @@ function TeamCard({
           </>
         )}
       />
+
+      <TeamSources me={me} team={team} />
     </section>
   );
 }
@@ -468,6 +577,7 @@ export default function Teams({ me }: { me: Me }) {
           <TeamCard
             key={team.id}
             team={team}
+            me={me}
             csrf={me.csrf_token}
             accounts={accounts}
             onDelete={() => void remove(team)}

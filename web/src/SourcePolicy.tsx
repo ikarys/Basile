@@ -3,23 +3,19 @@ import {
   HttpError,
   TOOL_CATEGORIES,
   fetchMcpPolicy,
-  fetchMcpSources,
   fetchMcpTools,
-  fetchTeams,
   putMcpPolicy,
   putMcpTool,
   type Layer,
-  type McpSource,
   type McpTool,
   type Me,
-  type Team,
   type ToolCategory,
 } from "./api";
 import { useI18n } from "./i18n";
 
 const SELECT = "h-9 rounded-md border border-rule bg-harbor px-2 text-sm focus:border-signal";
 
-function Switch({
+export function Switch({
   checked,
   onChange,
   label,
@@ -38,12 +34,12 @@ function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:opacity-40 ${
+      className={`relative h-5 w-9 shrink-0 rounded-[3px] border transition-colors disabled:opacity-40 ${
         checked ? "border-signal bg-signal" : "border-rule bg-harbor"
       }`}
     >
       <span
-        className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${
+        className={`absolute top-0.5 h-3.5 w-3.5 rounded-[2px] transition-all ${
           checked ? "left-[18px] bg-harbor" : "left-0.5 bg-drift"
         }`}
       />
@@ -59,50 +55,23 @@ const NONE: Layer = {
 const isOn = (layer: Layer, tool: McpTool) =>
   layer.overrides[tool.name] ?? layer.switches[tool.category];
 
-export default function McpTools({ me }: { me: Me }) {
+export default function SourcePolicy({ me, source, team }: { me: Me; source: string; team: string | null }) {
   const { t, errorMessage } = useI18n();
-  const [sources, setSources] = useState<McpSource[] | null>(null);
-  const [teams, setTeams] = useState<Team[]>([]);
-  const [source, setSource] = useState("");
-  const [scope, setScope] = useState(""); // "" is the platform ceiling
   const [tools, setTools] = useState<McpTool[] | null>(null);
   const [layer, setLayer] = useState<Layer | null>(null);
   const latest = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
-  const platform = me.platform_admin;
-  const team = scope !== "";
+  const teamView = team !== null;
 
-  useEffect(() => {
-    fetchMcpSources().then(
-      (list) => {
-        setSources(list);
-        setSource(list[0]?.id ?? "");
-      },
-      (failure) => setError(errorMessage(failure)),
-    );
-    fetchTeams().then(
-      (list) => {
-        const admin = new Set(
-          me.memberships.filter((m) => m.role === "team_admin").map((m) => m.team_id),
-        );
-        const mine = platform ? list : list.filter((tm) => admin.has(tm.id));
-        setTeams(mine);
-        if (!platform) setScope(mine[0]?.id ?? "");
-      },
-      (failure) => setError(errorMessage(failure)),
-    );
-    // Runs once: the lists do not change while the page is open.
-  }, []);
-
-  // A slow answer for a previous source or scope must not overwrite the current one.
+  // A slow answer for a previous source or team must not overwrite the current one.
   const load = useCallback(async () => {
     if (!source) return;
     const request = ++latest.current;
     try {
       const [list, stored] = await Promise.all([
-        fetchMcpTools(source, scope || null),
-        fetchMcpPolicy(source, scope || null),
+        fetchMcpTools(source, team),
+        fetchMcpPolicy(source, team),
       ]);
       if (request !== latest.current) return;
       setTools(list);
@@ -114,19 +83,18 @@ export default function McpTools({ me }: { me: Me }) {
       setLayer(null);
       setError(failure instanceof HttpError ? errorMessage(failure) : t.mcp.loadError);
     }
-  }, [source, scope, errorMessage, t.mcp.loadError]);
+  }, [source, team, errorMessage, t.mcp.loadError]);
 
   useEffect(() => {
     setTools(null);
     setLayer(null);
-    // A team admin with no team has no scope to edit.
-    if (platform || scope !== "") void load();
-    // Only a change of source or scope reloads; `load` also changes with the locale.
-  }, [source, scope]);
+    if (source) void load();
+    // Only a change of source or team reloads; `load` also changes with the locale.
+  }, [source, team]);
 
   const persist = async (next: Layer) => {
     try {
-      await putMcpPolicy(me.csrf_token, source, { team_id: scope || null, ...next });
+      await putMcpPolicy(me.csrf_token, source, { team_id: team, ...next });
       await load();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -158,45 +126,6 @@ export default function McpTools({ me }: { me: Me }) {
 
   return (
     <div>
-      <h1 className="font-display text-2xl tracking-tight">{t.mcp.title}</h1>
-      <p className="mt-1 text-sm text-drift">{t.mcp.description}</p>
-
-      {sources?.length === 0 && (
-        <p className="mt-6 rounded-xl border border-dashed border-rule p-6 text-sm text-fog">
-          {t.mcp.noSources}
-        </p>
-      )}
-
-      {sources && sources.length > 0 && (
-        <div className="mt-6 flex flex-wrap gap-4">
-          <div>
-            <label htmlFor="mcp-source" className="mb-1 block text-[13px] text-drift">
-              {t.mcp.source}
-            </label>
-            <select id="mcp-source" value={source} onChange={(e) => setSource(e.target.value)} className={SELECT}>
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="mcp-scope" className="mb-1 block text-[13px] text-drift">
-              {t.mcp.scope}
-            </label>
-            <select id="mcp-scope" value={scope} onChange={(e) => setScope(e.target.value)} className={SELECT}>
-              {platform && <option value="">{t.mcp.ceiling}</option>}
-              {teams.map((tm) => (
-                <option key={tm.id} value={tm.id}>
-                  {tm.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      )}
-
       {error && (
         <p role="alert" className="mt-4 rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
           {error}
@@ -213,7 +142,7 @@ export default function McpTools({ me }: { me: Me }) {
                   checked={layer.switches[category]}
                   onChange={(on) => void setCategory(category, on)}
                   label={t.mcp.categoryNames[category]}
-                  disabled={team && !tools.some((tool) => tool.category === category && tool.ceiling_on)}
+                  disabled={teamView && !tools.some((tool) => tool.category === category && tool.ceiling_on)}
                 />
                 {t.mcp.categoryNames[category]}
               </label>
@@ -227,13 +156,13 @@ export default function McpTools({ me }: { me: Me }) {
                   <th className="px-4 py-2 font-normal">{t.mcp.toolName}</th>
                   <th className="px-4 py-2 font-normal">{t.mcp.category}</th>
                   <th className="px-4 py-2 font-normal">{t.mcp.state}</th>
-                  {platform && <th className="px-4 py-2 font-normal">{t.mcp.reviewed}</th>}
+                  {team === null && <th className="px-4 py-2 font-normal">{t.mcp.reviewed}</th>}
                 </tr>
               </thead>
               <tbody>
                 {tools.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-4 py-6 text-center text-drift">
+                    <td colSpan={team === null ? 4 : 3} className="px-4 py-6 text-center text-drift">
                       {t.mcp.noTools}
                     </td>
                   </tr>
@@ -255,7 +184,7 @@ export default function McpTools({ me }: { me: Me }) {
                       <select
                         aria-label={`${t.mcp.category}: ${tool.name}`}
                         title={t.mcp.hintedAs(t.mcp.categoryNames[tool.hint_category])}
-                        disabled={!platform}
+                        disabled={teamView}
                         value={tool.category}
                         onChange={(e) => {
                           const next = e.target.value as ToolCategory;
@@ -275,10 +204,10 @@ export default function McpTools({ me }: { me: Me }) {
                         checked={isOn(layer, tool)}
                         onChange={(on) => void setTool(tool, on)}
                         label={`${t.mcp.state}: ${tool.name}`}
-                        disabled={team && !tool.ceiling_on}
+                        disabled={teamView && !tool.ceiling_on}
                       />
                     </td>
-                    {platform && (
+                    {team === null && (
                       <td className="px-4 py-2">
                         {tool.reviewed ? (
                           <span className="text-[13px] text-up">{t.mcp.reviewed}</span>

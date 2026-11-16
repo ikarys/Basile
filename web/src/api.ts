@@ -373,7 +373,7 @@ export const fetchMcpPolicy = (source: string, team: string | null, signal?: Abo
 export const putMcpPolicy = (
   csrf: string,
   source: string,
-  policy: Layer & { team_id: string | null },
+  policy: { team_id: string | null; switches: Layer["switches"] | null; overrides: Layer["overrides"] },
 ) => send("PUT", `/api/mcp/${encodeURIComponent(source)}/policy`, csrf, policy);
 export const putMcpTool = (
   csrf: string,
@@ -392,6 +392,7 @@ export interface McpServerView {
   allowed_tools: string[] | null;
   fan_out: { argument: string; values: string[] } | null;
   api_key_configured: boolean;
+  kind: "mcp" | "rest";
   source: "file" | "database";
 }
 

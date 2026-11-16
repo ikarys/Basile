@@ -42,3 +42,21 @@ html {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Tailwind v4 no longer gives buttons a pointer cursor; every clickable control gets one back. */
+@layer base {
+  button:not(:disabled),
+  [role="button"],
+  [role="switch"],
+  select:not(:disabled),
+  summary,
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled) {
+    cursor: pointer;
+  }
+  button:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
+}
