@@ -120,9 +120,14 @@ async fn check_llm(llm: &Llm) -> LlmStatus {
     }
 }
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
 async fn check_mcp(server: McpServer) -> McpStatus {
     let started = Instant::now();
-    let tools = server.list_tools().await;
+    // The page waits for its slowest source, and a healthy one answers well under a second.
+    let tools = tokio::time::timeout(PROBE_TIMEOUT, server.list_tools())
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within 4 s")));
     let latency_ms = elapsed_ms(started);
     let (tools, error) = match tools {
         Ok(tools) => (tools, None),
