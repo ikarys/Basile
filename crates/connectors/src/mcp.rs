@@ -24,8 +24,15 @@ pub struct McpServer {
     token: Option<String>,
     allowed_tools: Option<Vec<String>>,
     fan_out: Option<FanOut>,
+    /// A REST source: these declared GET operations stand in for the MCP session.
+    rest: Option<Arc<Rest>>,
     /// The open session, shared by every clone of this server; `None` until first use.
     session: Arc<tokio::sync::Mutex<Option<RunningService<RoleClient, ()>>>>,
+}
+
+struct Rest {
+    api: crate::rest::RestApi,
+    client: reqwest::Client,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -40,6 +47,7 @@ impl std::fmt::Debug for McpServer {
             )
             .field("allowed_tools", &self.allowed_tools)
             .field("fan_out", &self.fan_out)
+            .field("rest", &self.rest.is_some())
             .finish()
     }
 }
@@ -73,6 +81,8 @@ struct ServerEntry {
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     fan_out: Option<FanOut>,
+    #[serde(default)]
+    rest: Option<crate::rest::RestApi>,
 }
 
 fn default_true() -> bool {
@@ -151,6 +161,17 @@ pub fn from_yaml(
         if let Some(Err(msg)) = entry.fan_out.as_ref().map(check_fan_out) {
             anyhow::bail!("mcp server {id}: fan_out: {msg}");
         }
+        let rest = match entry.rest {
+            Some(api) => {
+                api.check()
+                    .map_err(|msg| anyhow::anyhow!("mcp server {id}: rest: {msg}"))?;
+                Some(Arc::new(Rest {
+                    api,
+                    client: crate::rest::client()?,
+                }))
+            }
+            None => None,
+        };
 
         let token_env = entry.token_env;
         let token = match &token_env {
@@ -174,6 +195,7 @@ pub fn from_yaml(
             token,
             allowed_tools: entry.allowed_tools,
             fan_out: entry.fan_out,
+            rest,
             session: Arc::default(),
         });
     }
@@ -257,6 +279,7 @@ impl McpServer {
             token,
             allowed_tools,
             fan_out,
+            rest: None,
             session: Arc::default(),
         }
     }
@@ -378,6 +401,17 @@ impl McpServer {
     }
 
     async fn list_tools_inner(&self) -> anyhow::Result<Vec<McpTool>> {
+        if let Some(rest) = &self.rest {
+            let mut out = rest
+                .api
+                .tools()
+                .into_iter()
+                .filter(|tool| self.allows(&tool.name))
+                .collect::<Vec<_>>();
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+            return Ok(out);
+        }
+
         let tools = self
             .with_session(|peer| async move { peer.list_all_tools().await })
             .await?;
@@ -407,6 +441,13 @@ impl McpServer {
         name: &str,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> anyhow::Result<serde_json::Value> {
+        if let Some(rest) = &self.rest {
+            return rest
+                .api
+                .call(&rest.client, &self.url, self.token.as_deref(), name, args)
+                .await;
+        }
+
         let params = {
             let mut params = CallToolRequestParams::new(name.to_string());
             params.arguments = Some(args);
