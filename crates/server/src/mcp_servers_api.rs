@@ -157,6 +157,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "allowed_tools": server.allowed_tools(),
             "fan_out": server.fan_out(),
             "api_key_configured": server.has_token(),
+            "kind": if server.is_rest() { "rest" } else { "mcp" },
             "source": "file",
         }));
     }
@@ -171,6 +172,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "allowed_tools": allowed_tools,
             "fan_out": fan_out,
             "api_key_configured": row.api_key.is_some(),
+            "kind": "mcp",
             "source": "database",
         }));
     }
@@ -254,6 +256,7 @@ async fn create(
         "allowed_tools": form.allowed_tools,
         "fan_out": fan_out,
         "api_key_configured": has_key,
+        "kind": "mcp",
         "source": "database",
     });
     Ok((StatusCode::CREATED, Json(view)))

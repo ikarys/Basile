@@ -289,6 +289,11 @@ impl McpServer {
         self.token.is_some()
     }
 
+    /// Whether this source is a declared REST API rather than an MCP server.
+    pub fn is_rest(&self) -> bool {
+        self.rest.is_some()
+    }
+
     /// The tool allowlist, `None` when every tool is allowed.
     pub fn allowed_tools(&self) -> Option<&[String]> {
         self.allowed_tools.as_deref()

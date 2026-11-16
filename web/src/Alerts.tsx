@@ -165,6 +165,12 @@ export default function Alerts({ me }: { me: Me }) {
           </select>
 
           <div className="rounded-xl border border-rule bg-deck/40 p-5 mt-4">
+            <div className="mb-3 flex items-center gap-2">
+              <p className="font-medium text-fog">Alertmanager</p>
+              <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
+                {t.alerts.webhookKind}
+              </span>
+            </div>
             {webhook ? (
               <p className="text-sm text-fog">
                 {t.alerts.active(formatDate(webhook.created_at), webhook.created_by_name)}

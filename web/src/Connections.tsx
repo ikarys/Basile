@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Connections, LlmTestResult, Me, Usage } from "./api";
 import { fetchConnections, fetchUsage, testLlm, HttpError } from "./api";
 import { useI18n } from "./i18n";
+import ExternalTools from "./ExternalTools";
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -18,6 +19,7 @@ export default function Connections({ me }: { me: Me }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const [toolsKey, setToolsKey] = useState(0);
 
   const connectionsControllerRef = useRef<AbortController | null>(null);
   const usageControllerRef = useRef<AbortController | null>(null);
@@ -83,6 +85,7 @@ export default function Connections({ me }: { me: Me }) {
   const handleCheckAgain = () => {
     loadConnections();
     loadUsage();
+    setToolsKey((key) => key + 1);
   };
 
   const handleTest = async () => {
@@ -455,6 +458,8 @@ export default function Connections({ me }: { me: Me }) {
           <p className="text-sm text-drift">{t.connections.noUsageData}</p>
         )}
       </section>
+
+      <ExternalTools reloadKey={toolsKey} />
     </div>
   );
 }

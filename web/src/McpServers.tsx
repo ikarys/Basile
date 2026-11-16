@@ -9,12 +9,17 @@ import {
   HttpError,
 } from "./api";
 import { useI18n } from "./i18n";
+import { Pager, pageOf } from "./Pager";
+import SourcePolicy, { Switch } from "./SourcePolicy";
 
 const FIELD =
   "w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal";
 const PRIMARY_BUTTON =
   "rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-harbor hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal disabled:opacity-50";
 const SECONDARY_BUTTON = "rounded-md px-2 py-1 text-[13px] text-drift hover:text-fog";
+const FILTER_INPUT =
+  "rounded-md border border-rule bg-harbor px-2 py-1 text-[13px] text-fog focus:border-signal";
+const PAGE_SIZE = 10;
 const ERROR_BOX = "rounded-md border border-down/40 bg-down/10 px-4 py-3 text-fog";
 const ICON_BUTTON = "rounded-md p-1.5 text-drift hover:bg-white/5 hover:text-fog";
 
@@ -46,21 +51,27 @@ function parseAllowedTools(value: string): string[] | null {
 
 function ServerCard({
   server,
+  me,
   testResult,
   onTest,
   onEdit,
   onDelete,
+  onToggle,
 }: {
   server: McpServerView;
+  me: Me;
   testResult: McpServerTest | "running" | undefined;
   onTest: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  onToggle: (enabled: boolean) => void;
 }) {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
 
   return (
-    <div className="rounded-xl border border-rule bg-deck/40 p-5">
+    // The tool table needs the full width.
+    <div className={`rounded-xl border border-rule bg-deck/40 p-5 ${open ? "sm:col-span-2" : ""}`}>
       <div className="flex items-start gap-3">
         <div className="flex h-9 w-9 items-center justify-center rounded-md border border-rule bg-harbor font-display text-signal">
           {server.name.charAt(0)}
@@ -69,7 +80,7 @@ function ServerCard({
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-medium text-fog">{server.name}</p>
             <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
-              {server.source === "file" ? t.mcpServers.sourceFile : t.mcpServers.sourceDatabase}
+              {server.kind === "rest" ? t.mcpServers.kindRest : t.mcpServers.kindMcp}
             </span>
             {!server.enabled && (
               <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
@@ -106,6 +117,16 @@ function ServerCard({
             >
               {testResult === "running" ? t.mcpServers.testing : t.mcpServers.test}
             </button>
+            {server.enabled && (
+              <button
+                type="button"
+                onClick={() => setOpen(!open)}
+                aria-expanded={open}
+                className={SECONDARY_BUTTON}
+              >
+                {t.mcpServers.policy}
+              </button>
+            )}
             {server.source === "database" && (
               <>
                 <button
@@ -162,7 +183,20 @@ function ServerCard({
             </div>
           )}
         </div>
+        {server.source === "database" && (
+          <Switch
+            checked={server.enabled}
+            label={`${t.mcpServers.enabled}: ${server.name}`}
+            onChange={onToggle}
+          />
+        )}
       </div>
+      {open && server.enabled && (
+        <div className="mt-4 border-t border-rule pt-4">
+          <p className="text-[13px] text-drift">{t.mcpServers.policyHint}</p>
+          <SourcePolicy me={me} source={server.id} team={null} />
+        </div>
+      )}
     </div>
   );
 }
@@ -171,6 +205,10 @@ function ServerCard({
 export default function McpServers({ me }: { me: Me }) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
+  const [kind, setKind] = useState<"all" | McpServerView["kind"]>("all");
+  const [status, setStatus] = useState<"all" | "on" | "off">("all");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [form, setForm] = useState<FormMode | null>(null);
@@ -285,6 +323,24 @@ export default function McpServers({ me }: { me: Me }) {
     }
   };
 
+  const handleToggle = async (server: McpServerView, on: boolean) => {
+    try {
+      await updateMcpServer(me.csrf_token, server.id, {
+        name: server.name,
+        url: server.url,
+        enabled: on,
+        allowed_tools: server.allowed_tools,
+        fan_out: server.fan_out,
+      });
+      setServers(
+        (current) =>
+          current?.map((item) => (item.id === server.id ? { ...item, enabled: on } : item)) ?? null,
+      );
+    } catch (error) {
+      setListError(error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed);
+    }
+  };
+
   const buildForm = (): McpServerForm => {
     const payload: McpServerForm = {
       name: name.trim(),
@@ -378,6 +434,18 @@ export default function McpServers({ me }: { me: Me }) {
     }
   };
 
+  const needle = search.trim().toLowerCase();
+  const shown = (servers ?? []).filter(
+    (server) =>
+      (kind === "all" || server.kind === kind) &&
+      (status === "all" || server.enabled === (status === "on")) &&
+      (needle === "" ||
+        server.name.toLowerCase().includes(needle) ||
+        server.id.toLowerCase().includes(needle)),
+  );
+  // A toggle under the "on" filter can shrink the list below the current page.
+  const current = pageOf(page, shown.length, PAGE_SIZE);
+
   return (
     <div>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -398,6 +466,64 @@ export default function McpServers({ me }: { me: Me }) {
           </button>
         )}
       </header>
+
+      {servers && servers.length > 0 && (
+        <div role="search" className="mt-4 flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="sources-q" className="text-[13px] text-drift">
+              {t.mcpServers.search}
+            </label>
+            <input
+              id="sources-q"
+              type="search"
+              maxLength={200}
+              value={search}
+              placeholder={t.mcpServers.searchPlaceholder}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(0);
+              }}
+              className={FILTER_INPUT}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="sources-kind" className="text-[13px] text-drift">
+              {t.mcpServers.filter}
+            </label>
+            <select
+              id="sources-kind"
+              value={kind}
+              onChange={(event) => {
+                setKind(event.target.value as typeof kind);
+                setPage(0);
+              }}
+              className={FILTER_INPUT}
+            >
+              <option value="all">{t.mcpServers.filterAll}</option>
+              <option value="mcp">{t.mcpServers.kindMcp}</option>
+              <option value="rest">{t.mcpServers.kindRest}</option>
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="sources-status" className="text-[13px] text-drift">
+              {t.mcpServers.filterStatus}
+            </label>
+            <select
+              id="sources-status"
+              value={status}
+              onChange={(event) => {
+                setStatus(event.target.value as typeof status);
+                setPage(0);
+              }}
+              className={FILTER_INPUT}
+            >
+              <option value="all">{t.mcpServers.filterAll}</option>
+              <option value="on">{t.mcpServers.statusOn}</option>
+              <option value="off">{t.mcpServers.statusOff}</option>
+            </select>
+          </div>
+        </div>
+      )}
 
       {listError && <div className={`mt-4 ${ERROR_BOX}`}>{listError}</div>}
 
@@ -661,19 +787,26 @@ export default function McpServers({ me }: { me: Me }) {
             <div className="rounded-xl border border-dashed border-rule p-6">
               <p className="text-sm text-fog">{t.mcpServers.empty}</p>
             </div>
+          ) : shown.length === 0 ? (
+            <p className="text-sm text-drift">{t.mcpServers.noMatch}</p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {servers.map((server) => (
-                <ServerCard
-                  key={server.id}
-                  server={server}
-                  testResult={testResults[server.id]}
-                  onTest={() => handleTestServer(server)}
-                  onEdit={() => openEdit(server)}
-                  onDelete={() => handleDelete(server)}
-                />
-              ))}
-            </div>
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {shown.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((server) => (
+                  <ServerCard
+                    key={server.id}
+                    server={server}
+                    me={me}
+                    testResult={testResults[server.id]}
+                    onTest={() => handleTestServer(server)}
+                    onEdit={() => openEdit(server)}
+                    onDelete={() => handleDelete(server)}
+                    onToggle={(on) => void handleToggle(server, on)}
+                  />
+                ))}
+              </div>
+              <Pager page={current} size={PAGE_SIZE} total={shown.length} onPage={setPage} />
+            </>
           )
         ) : (
           <p className="text-sm text-drift">{t.mcpServers.empty}</p>

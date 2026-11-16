@@ -2,8 +2,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import { fetchArchives, type ArchivedCase, type ArchiveFilter } from "./api";
 import { CaseTabs } from "./History";
 import { useI18n } from "./i18n";
+import { Pager, pageOf } from "./Pager";
 
 const PREVIEW_CHARS = 120;
+const PAGE_SIZE = 20;
 
 function preview(question: string): string {
   const chars = Array.from(question.replace(/\s+/g, " "));
@@ -14,6 +16,7 @@ export default function Archives({ onOpen }: { onOpen: (path: string) => void })
   const { t, formatDate, errorMessage } = useI18n();
   const [cases, setCases] = useState<ArchivedCase[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
   const [draft, setDraft] = useState<ArchiveFilter>({ q: "", since: "", until: "" });
   const [applied, setApplied] = useState<ArchiveFilter>({ q: "", since: "", until: "" });
 
@@ -30,8 +33,11 @@ export default function Archives({ onOpen }: { onOpen: (path: string) => void })
     event.preventDefault();
     setError(null);
     setCases(null);
+    setPage(0);
     setApplied({ ...draft });
   };
+
+  const current = pageOf(page, cases?.length ?? 0, PAGE_SIZE);
 
   return (
     <div>
@@ -101,7 +107,7 @@ export default function Archives({ onOpen }: { onOpen: (path: string) => void })
               </tr>
             </thead>
             <tbody>
-              {cases.map((c) => (
+              {cases.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map((c) => (
                 <tr key={c.id} className="border-t border-rule hover:bg-deck-2">
                   <td className="px-4 py-2">
                     <a
@@ -124,6 +130,7 @@ export default function Archives({ onOpen }: { onOpen: (path: string) => void })
           </table>
         </div>
       )}
+      {cases && <Pager page={current} size={PAGE_SIZE} total={cases.length} onPage={setPage} />}
     </div>
   );
 }

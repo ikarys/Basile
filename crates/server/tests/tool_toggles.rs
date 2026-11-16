@@ -253,7 +253,6 @@ async fn team_layer_cannot_exceed_ceiling() {
     let (state, src) = setup(false, vec![]).await;
     let admin = admin(&state).await;
     let team = new_team(&state, &admin).await;
-    let team_admin = session(&state, &member_of(team, TeamRole::TeamAdmin)).await;
     put_policy(
         &state,
         &admin,
@@ -263,7 +262,7 @@ async fn team_layer_cannot_exceed_ceiling() {
     )
     .await;
 
-    let (status, body) = put_policy(&state, &team_admin, &src, Some(team), all(true)).await;
+    let (status, body) = put_policy(&state, &admin, &src, Some(team), all(true)).await;
     assert_eq!(
         (status, body["error"].clone()),
         (StatusCode::BAD_REQUEST, json!("exceeds_ceiling"))
@@ -273,7 +272,7 @@ async fn team_layer_cannot_exceed_ceiling() {
         call(
             "PUT",
             &format!("/api/mcp/{src}/policy"),
-            &team_admin,
+            &admin,
             Some(json!({
                 "team_id": team,
                 "switches": all(false),
@@ -287,27 +286,24 @@ async fn team_layer_cannot_exceed_ceiling() {
         (StatusCode::BAD_REQUEST, json!("exceeds_ceiling"))
     );
     // Nothing was stored by the refused requests.
-    let tools = tools_of(&state, &team_admin, &src, team).await;
+    let tools = tools_of(&state, &admin, &src, team).await;
     assert_eq!(find(&tools, "edit_thing")["effective"], false);
 
     // Narrowing is allowed.
     let (status, _) = put_policy(
         &state,
-        &team_admin,
+        &admin,
         &src,
         Some(team),
         json!({ "read": true, "write": false, "destructive": false }),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    // The ceiling and the narrowing; the refused requests left no trace.
     assert_eq!(
-        audit_count(&state, &team_admin.subject, "tool.policy_set").await,
-        1
+        audit_count(&state, &admin.subject, "tool.policy_set").await,
+        2
     );
-
-    // A team admin cannot touch the ceiling itself.
-    let (status, _) = put_policy(&state, &team_admin, &src, None, all(true)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -380,7 +376,7 @@ fn effective_set_honours_read_only_and_unlisted() {
 }
 
 #[tokio::test]
-async fn team_admin_cannot_edit_other_team_policy() {
+async fn only_platform_admin_sets_team_policy() {
     let (state, src) = setup(false, vec![]).await;
     let admin = admin(&state).await;
     let team_a = new_team(&state, &admin).await;
@@ -397,6 +393,11 @@ async fn team_admin_cannot_edit_other_team_policy() {
         audit_count(&state, &a_admin.subject, "access.denied").await,
         1
     );
+    // Not even on their own team, nor the ceiling.
+    for team in [Some(team_a), None] {
+        let (status, _) = put_policy(&state, &a_admin, &src, team, all(true)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
     let (status, _) = send(
         &state,
         call(
@@ -428,17 +429,10 @@ async fn team_admin_cannot_edit_other_team_policy() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    // The source list is open to team admins only.
-    let (status, list) = send(&state, call("GET", "/api/mcp/sources", &a_admin, None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        list.as_array()
-            .expect("array")
-            .iter()
-            .any(|s| s["id"] == src.as_str())
-    );
-    let (status, _) = send(&state, call("GET", "/api/mcp/sources", &a_operator, None)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    for s in [&a_admin, &a_operator] {
+        let (status, _) = send(&state, call("GET", "/api/mcp/sources", s, None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
 }
 
 #[tokio::test]
@@ -611,9 +605,9 @@ async fn get_policy_is_closed_to_other_teams_and_roleless_users() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = get_policy(&state, &a_admin, &src, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    // Their own layer is readable.
+    // Nor their own: source access is a platform setting.
     let (status, _) = get_policy(&state, &a_admin, &src, Some(team_a)).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     for team in [None, Some(team_a)] {
         let (status, _) = get_policy(&state, &nobody, &src, team).await;

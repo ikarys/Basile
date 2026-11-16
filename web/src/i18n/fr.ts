@@ -27,7 +27,7 @@ export const fr: Messages = {
     operator: "Opérateur",
     viewer: "Lecteur",
     auditLog: "Journal d'audit",
-    connections: "Connexions",
+    connections: "État de la plateforme",
     auditAdminOnly:
       "Le journal d'audit est visible par les administrateurs uniquement.",
     connectionsAdminOnly:
@@ -39,15 +39,13 @@ export const fr: Messages = {
     adminTeam: "Équipe",
     adminConfiguration: "Configuration",
     backToDesk: "Retour au bureau",
-    mcpTools: "Outils MCP",
     teams: "Équipes",
     teamsAdminOnly: "Les équipes sont gérées par les administrateurs de la plateforme uniquement.",
-    mcpToolsAdminOnly: "Les outils MCP sont visibles par les administrateurs de la plateforme et d'équipe uniquement.",
-    alerts: "Alertes",
-    alertsAdminOnly: "Les alertes sont gérées par les administrateurs de la plateforme et d'équipe uniquement.",
-    mcpServers: "Serveurs MCP",
+    alerts: "Opérateur",
+    alertsAdminOnly: "Les intégrations sont gérées par les administrateurs de la plateforme et d'équipe uniquement.",
+    mcpServers: "Sources",
     mcpServersAdminOnly:
-      "Les serveurs MCP sont gérés par les administrateurs de la plateforme uniquement.",
+      "Les sources sont gérées par les administrateurs de la plateforme uniquement.",
     recipes: "Recettes Limier",
     recipesAdminOnly: "Les recettes Limier sont gérées par les administrateurs de la plateforme uniquement.",
     map: "Carte",
@@ -56,38 +54,14 @@ export const fr: Messages = {
     advancedAdminOnly: "Les réglages avancés sont gérés par les administrateurs de la plateforme uniquement.",
     ask: "Nouvelle enquête",
     cases: "Enquêtes",
-    toolStatus: "État des outils",
-    toolStatusAdminOnly: "L'état des outils n'est visible que par les administrateurs.",
-    proposals: "Propositions",
+    proposals: "File d'approbation",
   },
   home: {
     upWithLatency: (latency: string) => `En ligne, ${latency} ms`,
     up: "En ligne",
     notMonitored: "Non surveillé",
     noDescription: "Aucune description",
-    checkingTools: "Vérification de vos outils…",
-    noToolsConnected: "Aucun outil n'est connecté",
-    toolsNeedAttention: (downCount: number, total: number) => {
-      const nf = new Intl.NumberFormat("fr");
-      const rule = new Intl.PluralRules("fr").select(downCount);
-      const down = nf.format(downCount);
-      const all = nf.format(total);
-
-      return rule === "one"
-        ? `${down} outil sur ${all} nécessite une attention`
-        : `${down} outils sur ${all} nécessitent une attention`;
-    },
-    yourToolAnswering: "Votre outil répond",
-    allToolsAnswering: (count: number) =>
-      plural("fr", count, {
-        one: "L'outil répond",
-        other: "Tous les {n} outils répondent",
-      }),
-    noToolsAnswering: "Aucun outil ne répond",
-    toolStatusListLabel: "État des outils",
-    toolStatusLabel: (name: string, status: string) => `${name} : ${status}`,
-    checked: (time: string) => `Vérifié ${time}`,
-    yourTools: "Vos outils",
+    yourTools: "Liens externes",
     toolsLoadError:
       "Impossible de charger vos outils. Réessayez dans un instant.",
     noToolsConnectedEmpty: "Aucun outil n'est connecté.",
@@ -122,11 +96,10 @@ export const fr: Messages = {
       "Impossible de charger le journal d'audit. Réessayez.",
     tryAgain: "Réessayer",
     noMatchingEntries: "Aucune entrée ne correspond à ces filtres.",
-    showOlderEntries: "Afficher les entrées plus anciennes",
   },
   connections: {
     modelTestFailed: "Le test du modèle a échoué. Réessayez dans un instant.",
-    title: "Connexions",
+    title: "État de la plateforme",
     description:
       "La passerelle IA et les sources de données avec lesquelles cette plateforme communique, vérifiées en direct.",
     connectionsLoadError:
@@ -253,15 +226,12 @@ export const fr: Messages = {
     copy: "Copier le lien",
     copied: "Copié",
     dismiss: "Terminé",
+    sources: "Sources",
+    sourcesHint: "Sources que cette équipe peut interroger, dans la limite du plafond de chaque source.",
+    sourceDetails: "Détail des outils",
+    noSources: "Aucune source n'est connectée pour l'instant.",
   },
   mcp: {
-    title: "Outils MCP",
-    description:
-      "Choisissez les outils de chaque source de données que les agents peuvent appeler. Une équipe ne peut que restreindre le plafond de la plateforme.",
-    source: "Source",
-    scope: "S'applique à",
-    ceiling: "Plafond de la plateforme",
-    noSources: "Aucune source de données n'est connectée pour l'instant.",
     loadError: "Impossible de charger les outils. La source répond-elle ?",
     categories: "Catégories",
     categoryNames: { read: "Lecture seule", write: "Écriture", destructive: "Destructif" },
@@ -528,8 +498,9 @@ export const fr: Messages = {
     archivedNotice: "Cette enquête est archivée et en lecture seule. Ouvrez une nouvelle enquête pour poser d'autres questions.",
   },
   alerts: {
-    title: "Alertes",
-    description: "Connectez Alertmanager à Basile pour votre équipe.",
+    title: "Opérateur : intégrations",
+    description: "Les outils externes qui ouvrent des enquêtes pour une équipe.",
+    webhookKind: "Webhook entrant",
     noTeam: "Aucune équipe n'est disponible.",
     team: "Équipe",
     none: "Aucun webhook d'alerte n'est configuré.",
@@ -550,7 +521,7 @@ export const fr: Messages = {
     loadError: "Impossible de charger le webhook d'alerte :",
   },
   proposals: {
-    title: "Propositions",
+    title: "File d'approbation",
     description: "Modifications suggérées par les agents. Un administrateur d'équipe décide pour son équipe ; les propositions de plateforme nécessitent un administrateur de plateforme.",
     applyNote: "Basile applique lui-même une revue d'alias approuvée ; pour les autres propositions, l'approbation enregistre seulement la décision, appliquez la modification vous-même dans la source ou les règles d'alerte.",
     loadError: "Impossible de charger les propositions :",
@@ -617,15 +588,23 @@ export const fr: Messages = {
     deleteError: "Impossible de supprimer la question.",
   },
   mcpServers: {
-    title: "Serveurs MCP",
+    title: "Sources",
     description:
-      "Serveurs MCP externes que la plateforme peut appeler. Les serveurs de fichier sont en lecture seule ici ; les serveurs de base de données peuvent être modifiés.",
-    add: "Ajouter un serveur",
-    loadError: "Impossible de charger les serveurs MCP. Réessayez.",
+      "Serveurs MCP et API REST que la plateforme peut interroger. Les sources du fichier sont en lecture seule ici ; celles de la base de données peuvent être modifiées.",
+    add: "Ajouter une source",
+    loadError: "Impossible de charger les sources. Réessayez.",
     requestFailed: "La requête a échoué. Réessayez.",
-    empty: "Aucun serveur MCP pour l'instant.",
-    sourceFile: "fichier",
-    sourceDatabase: "base de données",
+    empty: "Aucune source pour l'instant.",
+    kindMcp: "MCP",
+    kindRest: "API REST",
+    filter: "Type",
+    filterAll: "Toutes",
+    filterStatus: "État",
+    statusOn: "Actives",
+    statusOff: "Coupées",
+    search: "Rechercher",
+    searchPlaceholder: "Nom ou identifiant",
+    noMatch: "Aucune source ne correspond aux filtres.",
     disabled: "désactivé",
     keyConfigured: "clé API",
     allowedCount: (n: number) =>
@@ -644,7 +623,7 @@ export const fr: Messages = {
     testFailed: "Échec du test",
     edit: "Modifier",
     delete: "Supprimer",
-    confirmDelete: (name: string) => `Supprimer le serveur MCP « ${name} » ?`,
+    confirmDelete: (name: string) => `Supprimer la source « ${name} » ?`,
     formCreate: "Ajouter un serveur MCP",
     formEdit: "Modifier le serveur MCP",
     id: "Identifiant",
@@ -674,6 +653,8 @@ export const fr: Messages = {
     saving: "Enregistrement…",
     testForm: "Tester le formulaire",
     cancel: "Annuler",
+    policy: "Outils et plafond",
+    policyHint: "Plafond de la plateforme : aucune équipe ne peut aller au-delà.",
   },
   errors: {
     unauthenticated: "Vous n'êtes pas connecté. Connectez-vous pour continuer.",
@@ -728,6 +709,11 @@ export const fr: Messages = {
     hoursAgo: (hours: number) =>
       `il y a ${new Intl.NumberFormat("fr").format(hours)} h`,
     yesterday: "hier",
+    pages: "Pages",
+    page: (n: number) => `Page ${n}`,
+    previous: "Précédent",
+    next: "Suivant",
+    range: (from: number, to: number, total: number) => `${from}–${to} sur ${total}`,
   },
   rail: {
     close: "Fermer le panneau",
