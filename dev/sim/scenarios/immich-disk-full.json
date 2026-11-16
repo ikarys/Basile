@@ -5,6 +5,82 @@
     "sim-victoriametrics",
     "sim-victorialogs"
   ],
+  "opsgenie": [
+    {
+      "alias": "pvc-immich-postgres-85",
+      "message": "KubePersistentVolumeFillingUp: data-immich-postgres-0 is 85% full",
+      "priority": "P3",
+      "at": "+1d 04:30:00",
+      "tags": ["kubernetes", "storage", "immich"],
+      "source": "vmalert",
+      "entity": "immich/data-immich-postgres-0",
+      "team": "apps",
+      "description": "Postgres PVC data-immich-postgres-0 in namespace immich is filling up during a library scan.",
+      "details": {
+        "alertname": "KubePersistentVolumeFillingUp",
+        "namespace": "immich",
+        "persistentvolumeclaim": "data-immich-postgres-0",
+        "severity": "warning"
+      },
+      "count": 3,
+      "last_at": "+1d 05:45:00"
+    },
+    {
+      "alias": "immich-postgres-crashloop",
+      "message": "KubePodCrashLooping: immich/immich-postgres-0 (postgres)",
+      "priority": "P2",
+      "at": "+1d 06:18:00",
+      "tags": ["kubernetes", "immich"],
+      "source": "vmalert",
+      "entity": "immich/immich-postgres-0",
+      "team": "apps",
+      "description": "immich-postgres-0 is crash-looping after No space left on device.",
+      "details": {
+        "alertname": "KubePodCrashLooping",
+        "namespace": "immich",
+        "pod": "immich-postgres-0",
+        "container": "postgres"
+      }
+    },
+    {
+      "alias": "immich-http-5xx",
+      "message": "ImmichHighErrorRate: immich-server 5xx ratio above 20%",
+      "priority": "P1",
+      "at": "+1d 06:15:00",
+      "tags": ["immich", "http", "slo"],
+      "source": "vmalert",
+      "entity": "immich/immich-server",
+      "team": "apps",
+      "description": "immich-server is returning too many HTTP 500 responses.",
+      "details": {
+        "alertname": "ImmichHighErrorRate",
+        "namespace": "immich",
+        "service": "immich-server"
+      },
+      "count": 12,
+      "last_at": "+1d 08:40:00",
+      "acked_at": "+1d 07:05:00",
+      "acked_by": "tony"
+    },
+    {
+      "alias": "text-embeddings-oom",
+      "message": "KubeContainerOOMKilled: ai/text-embeddings",
+      "priority": "P3",
+      "at": "+1d 06:20:30",
+      "tags": ["kubernetes", "ai"],
+      "source": "vmalert",
+      "entity": "ai/text-embeddings",
+      "team": "apps",
+      "description": "Unrelated text-embeddings container was OOMKilled.",
+      "details": {
+        "namespace": "ai",
+        "container": "text-embeddings",
+        "reason": "OOMKilled"
+      },
+      "closed_at": "+1d 06:35:00",
+      "closed_by": "System"
+    }
+  ],
   "root_cause_all": [
     ["no space left", "disk full", "disque plein", "volume plein", "plein", "full", "saturé", "espace"],
     ["postgres", "database", "base de données", "pvc"]

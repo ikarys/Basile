@@ -62,6 +62,10 @@ sim-seed *args:
 sim-scenario *args:
   python3 -I dev/sim/sim.py {{args}}
 
+# a fake Opsgenie Alert API on 127.0.0.1:18794 with the seeded scenario's alerts (after sim-scenario seed); key: OPSGENIE_SIM_KEY, default sim-key
+sim-opsgenie *args:
+  OPSGENIE_SIM_KEY="${OPSGENIE_SIM_KEY:-sim-key}" python3 -I dev/sim/opsgenie.py {{args}}
+
 # a second server on 127.0.0.1:8097 with its own database and only the sim MCP servers
 sim-basile: db-check
   #!/usr/bin/env bash
@@ -70,7 +74,8 @@ sim-basile: db-check
     || docker exec devpg createdb -U dev basile_sim
   rango migrate -d postgres://dev:dev@127.0.0.1:5432/basile_sim -m crates/store/migrations
   export DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_sim BIND_ADDR=127.0.0.1:8097 \
-    PUBLIC_URL=http://127.0.0.1:8097 TOOLS_FILE=config/tools.example.yaml MCP_FILE=dev/sim/mcp.yaml
+    PUBLIC_URL=http://127.0.0.1:8097 TOOLS_FILE=config/tools.example.yaml MCP_FILE=dev/sim/mcp.yaml \
+    OPSGENIE_SIM_KEY="${OPSGENIE_SIM_KEY:-sim-key}"
   unset OIDC_ISSUER_URL OIDC_CLIENT_ID OIDC_CLIENT_SECRET
   cargo run -p basile-server --features dev-auth
 

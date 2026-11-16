@@ -9,3 +9,27 @@ servers:
     fan_out:
       argument: tenant
       values: ["0:0", "0:1"]
+  # dev/sim/opsgenie.py: a fake Opsgenie Alert API, authenticated like the real one.
+  - id: sim-opsgenie
+    name: Opsgenie (sim)
+    url: http://127.0.0.1:18794
+    token_env: OPSGENIE_SIM_KEY
+    rest:
+      auth: geniekey
+      tools:
+        - name: list_alerts
+          description: >-
+            List Opsgenie alerts, newest first. `query` uses Opsgenie search syntax, terms ANDed,
+            e.g. `status:open priority:P1 tag:kopia createdAt>1731500000000` (epoch ms).
+          path: /v2/alerts
+          params:
+            - { name: query, description: "Opsgenie search query" }
+            - { name: limit, description: "1 to 100, default 20" }
+            - { name: offset, description: "paging offset" }
+            - { name: sort, description: "createdAt (default), updatedAt, priority..." }
+            - { name: order, description: "desc (default) or asc" }
+        - name: count_alerts
+          description: Count the Opsgenie alerts matching a search query.
+          path: /v2/alerts/count
+          params:
+            - { name: query, description: "Opsgenie search query" }
