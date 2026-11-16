@@ -1,6 +1,6 @@
 //! MCP server routes. Every route is `ManagePlatform` on the platform scope. File servers are
-//! listed but read only; database servers are created, edited and deleted here. No response, log
-//! line or audit event carries an API key.
+//! listed but read only; database servers are created, edited and deleted here. A server with a
+//! `rest` declaration is a REST source. No response, log line or audit event carries an API key.
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
 use basile_connectors::mcp::{self, FanOut, McpServer};
+use basile_connectors::rest::RestApi;
 use basile_domain::policy::{Action, Scope};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::mcp_servers::{self, KeyChange, NewServer, ServerUpdate};
@@ -39,6 +40,8 @@ struct ServerForm {
     #[serde(default)]
     fan_out: Option<FanOut>,
     #[serde(default)]
+    rest: Option<RestApi>,
+    #[serde(default)]
     api_key: Option<String>,
 }
 
@@ -54,6 +57,8 @@ struct ServerEdit {
     #[serde(default)]
     fan_out: Option<FanOut>,
     #[serde(default)]
+    rest: Option<RestApi>,
+    #[serde(default)]
     api_key: Option<String>,
 }
 
@@ -64,6 +69,8 @@ struct TestForm {
     id: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    rest: Option<RestApi>,
     #[serde(default)]
     api_key: Option<String>,
 }
@@ -78,6 +85,7 @@ fn check(
     url: &str,
     allowed_tools: Option<&[String]>,
     fan_out: Option<&FanOut>,
+    rest: Option<&RestApi>,
 ) -> ApiResult<()> {
     let invalid = || ApiError::BadRequest("invalid_input");
     if !mcp::valid_id(id) {
@@ -99,6 +107,10 @@ fn check(
         }
     }
     if fan_out.is_some_and(|f| mcp::check_fan_out(f).is_err()) {
+        return Err(invalid());
+    }
+    // SSRF: the operator's paths are the only ones a REST source requests under its URL.
+    if rest.is_some_and(|r| r.check().is_err()) {
         return Err(invalid());
     }
     Ok(())
@@ -158,6 +170,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "fan_out": server.fan_out(),
             "api_key_configured": server.has_token(),
             "kind": if server.is_rest() { "rest" } else { "mcp" },
+            "rest": null,
             "source": "file",
         }));
     }
@@ -172,7 +185,8 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "allowed_tools": allowed_tools,
             "fan_out": fan_out,
             "api_key_configured": row.api_key.is_some(),
-            "kind": "mcp",
+            "kind": if row.rest.is_some() { "rest" } else { "mcp" },
+            "rest": row.rest.as_ref().map(|j| j.0.clone()),
             "source": "database",
         }));
     }
@@ -193,6 +207,7 @@ async fn create(
         &form.url,
         form.allowed_tools.as_deref(),
         form.fan_out.as_ref(),
+        form.rest.as_ref(),
     )?;
     if state.mcp.is_file(&form.id) {
         return Err(ApiError::Conflict("already_exists"));
@@ -205,6 +220,10 @@ async fn create(
         _ => None,
     };
     let has_key = key.is_some();
+    let rest = form
+        .rest
+        .as_ref()
+        .map(|rest| serde_json::to_value(rest).expect("RestApi always serializes"));
     let fan_out = form
         .fan_out
         .as_ref()
@@ -219,6 +238,7 @@ async fn create(
             enabled: form.enabled,
             allowed_tools: form.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
+            rest: rest.as_ref(),
             api_key: key,
         },
         user.user_id,
@@ -241,6 +261,7 @@ async fn create(
                 "url": form.url,
                 "enabled": form.enabled,
                 "fan_out": fan_out,
+                "kind": if rest.is_some() { "rest" } else { "mcp" },
                 "api_key": if has_key { "set" } else { "none" },
             }),
         },
@@ -256,7 +277,8 @@ async fn create(
         "allowed_tools": form.allowed_tools,
         "fan_out": fan_out,
         "api_key_configured": has_key,
-        "kind": "mcp",
+        "kind": if rest.is_some() { "rest" } else { "mcp" },
+        "rest": rest,
         "source": "database",
     });
     Ok((StatusCode::CREATED, Json(view)))
@@ -280,6 +302,7 @@ async fn update(
         &body.url,
         body.allowed_tools.as_deref(),
         body.fan_out.as_ref(),
+        body.rest.as_ref(),
     )?;
     let key_change = match body.api_key {
         None => KeyChange::Keep,
@@ -294,6 +317,10 @@ async fn update(
         KeyChange::Remove => "removed",
         KeyChange::Set(_) => "replaced",
     };
+    let rest = body
+        .rest
+        .as_ref()
+        .map(|rest| serde_json::to_value(rest).expect("RestApi always serializes"));
     let fan_out = body
         .fan_out
         .as_ref()
@@ -308,6 +335,7 @@ async fn update(
             enabled: body.enabled,
             allowed_tools: body.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
+            rest: rest.as_ref(),
             api_key: key_change,
         },
     )
@@ -329,6 +357,7 @@ async fn update(
                 "url": body.url,
                 "enabled": body.enabled,
                 "fan_out": fan_out,
+                "kind": if rest.is_some() { "rest" } else { "mcp" },
                 "api_key": key_status,
             }),
         },
@@ -387,7 +416,13 @@ async fn test(
             if let Some(ref key) = key {
                 check_key(key)?;
             }
-            McpServer::new("test".into(), "test".into(), url, key, None, None)
+            let server = McpServer::new("test".into(), "test".into(), url, key, None, None);
+            match form.rest {
+                Some(rest) => server
+                    .with_rest(rest)
+                    .map_err(|_| ApiError::BadRequest("invalid_input"))?,
+                None => server,
+            }
         }
         // A stored key is bound to its stored URL, so a form URL never reuses it.
         (None, Some(id)) => state

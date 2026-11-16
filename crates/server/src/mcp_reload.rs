@@ -60,5 +60,19 @@ fn to_server(row: &DbMcpServer, secrets: Option<&SecretBox>) -> Option<McpServer
             return None;
         }
     };
-    Some(McpServer::new(id, name, url, token, allowed_tools, fan_out))
+    let server = McpServer::new(id.clone(), name, url, token, allowed_tools, fan_out);
+    let Some(rest) = &row.rest else {
+        return Some(server);
+    };
+    // Called as an MCP server, a REST source would only fail; leave it out instead.
+    let added = serde_json::from_value(rest.0.clone())
+        .map_err(anyhow::Error::from)
+        .and_then(|api| server.with_rest(api));
+    match added {
+        Ok(server) => Some(server),
+        Err(error) => {
+            tracing::warn!(id = %id, %error, "mcp server left out: invalid rest declaration");
+            None
+        }
+    }
 }

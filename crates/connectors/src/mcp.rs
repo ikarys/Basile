@@ -284,6 +284,17 @@ impl McpServer {
         }
     }
 
+    /// Make this a REST source answering with `api`'s declared GET operations; fails when the
+    /// declaration does not pass `RestApi::check`.
+    pub fn with_rest(mut self, api: crate::rest::RestApi) -> anyhow::Result<Self> {
+        api.check().map_err(|msg| anyhow::anyhow!("rest: {msg}"))?;
+        self.rest = Some(Arc::new(Rest {
+            api,
+            client: crate::rest::client()?,
+        }));
+        Ok(self)
+    }
+
     /// Whether a token is sent; the token itself never leaves this type.
     pub fn has_token(&self) -> bool {
         self.token.is_some()

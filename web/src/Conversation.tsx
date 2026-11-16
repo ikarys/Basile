@@ -751,10 +751,8 @@ export default function Conversation({
     setTab("sources");
     setFocusSource(evidenceId);
   };
-  const manageHref =
-    me.platform_admin || me.memberships.some((m) => m.team_id === teamId && m.role === "team_admin")
-      ? "/admin/mcp-tools"
-      : null;
+  // Only a platform admin grants a team its sources.
+  const manageHref = me.platform_admin ? "/admin/teams" : null;
 
   if (id === null && teams.length === 0) {
     return (

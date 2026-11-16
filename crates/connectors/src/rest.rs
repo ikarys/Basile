@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 /// A configured REST source: a set of declared GET operations.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestApi {
     /// How the token is sent; Opsgenie wants `GenieKey`.
@@ -12,7 +12,7 @@ pub struct RestApi {
 }
 
 /// The `Authorization` scheme a REST source expects.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthScheme {
     #[default]
@@ -21,7 +21,7 @@ pub enum AuthScheme {
 }
 
 /// One declared GET operation.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestTool {
     pub name: String,
@@ -33,7 +33,7 @@ pub struct RestTool {
 }
 
 /// One query parameter of a declared GET operation.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestParam {
     pub name: String,
@@ -73,6 +73,12 @@ impl RestApi {
             }
             if !seen.insert(tool.name.clone()) {
                 return Err(format!("tool {}: duplicate tool name", tool.name));
+            }
+            if tool.description.chars().count() > 2048 {
+                return Err(format!(
+                    "tool {}: description must be at most 2048 characters",
+                    tool.name
+                ));
             }
 
             if !tool.path.starts_with('/') {
@@ -122,6 +128,12 @@ impl RestApi {
                 }) {
                     return Err(format!(
                         "tool {}: param {}: name must match [A-Za-z0-9_.\\[\\]]+",
+                        tool.name, param.name
+                    ));
+                }
+                if param.description.chars().count() > 1024 {
+                    return Err(format!(
+                        "tool {}: param {}: description must be at most 1024 characters",
                         tool.name, param.name
                     ));
                 }

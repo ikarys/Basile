@@ -69,7 +69,7 @@ just sim-down
 `just` reads a local `.env` (copy `.env.example`). Configuration:
 
 - `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI). AI features are off when unset.
-- `MCP_FILE`: the sources the AI may query (`config/mcp.example.yaml`), each an MCP server or a REST API declared with a `rest` block. Each entry can be turned on or off, restricted to an allowlist of tools, and given a token through an environment variable. Platform admins can also add, edit, test and delete MCP servers from the **Sources** page; those are stored in the database and picked up within 30 seconds by every replica.
+- `MCP_FILE`: the sources the AI may query (`config/mcp.example.yaml`), each an MCP server or a REST API declared with a `rest` block. Each entry can be turned on or off, restricted to an allowlist of tools, and given a token through an environment variable. Platform admins can also add, edit, test and delete sources, MCP servers or REST APIs, from the **Sources** page; those are stored in the database and picked up within 30 seconds by every replica.
 - `SECRETS_KEY`: 32 random bytes in base64 (`openssl rand -base64 32`), from a Secret. It encrypts the API keys of servers added in the app; without it, saving a key is refused. `just dev` generates one into `.env` on first run.
 - `TOOLS_FILE`: external tools shown in the portal (`config/tools.example.yaml`), each one can be turned on or off.
 
