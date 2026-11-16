@@ -279,6 +279,13 @@ export interface Team {
   name: string;
 }
 
+/** A team as `/api/teams` lists it, with the size of its roster and the sources it is granted. */
+export interface TeamSummary extends Team {
+  members: number;
+  groups: number;
+  sources: number;
+}
+
 export interface GroupEntry {
   group: string;
   role: TeamRole;
@@ -336,7 +343,7 @@ export function setPassword(token: string, password: string): Promise<void> {
   return send("POST", "/auth/local/set-password", null, { token, password });
 }
 
-export const fetchTeams = () => getJson<Team[]>("/api/teams");
+export const fetchTeams = () => getJson<TeamSummary[]>("/api/teams");
 export const createTeam = (csrf: string, name: string) =>
   send<Team>("POST", "/api/teams", csrf, { name });
 export const deleteTeam = (csrf: string, id: string) =>

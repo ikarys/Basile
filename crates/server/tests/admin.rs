@@ -204,6 +204,17 @@ async fn teams_crud_as_platform_admin() {
     .await;
     assert_eq!(got, members);
 
+    let (_, list) = send(&state, get_with_cookie("/api/teams", &admin.cookie)).await;
+    let summary = list
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|t| t["id"] == team.to_string())
+        .expect("team listed");
+    assert_eq!(summary["members"], 1);
+    assert_eq!(summary["groups"], 1);
+    assert_eq!(summary["sources"], 0);
+
     let (status, _) = send(&state, call("DELETE", &path, &admin, None)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = send(

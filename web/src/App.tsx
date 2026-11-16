@@ -11,6 +11,7 @@ import SignIn from "./SignIn";
 import Audit from "./Audit";
 import Connections from "./Connections";
 import Teams from "./Teams";
+import Users from "./Users";
 import Advanced from "./Advanced";
 import MapPage from "./Map";
 import Alerts from "./Alerts";
@@ -377,6 +378,7 @@ function Shell({
             { label: t.nav.recipes, href: "/admin/recipes", icon: <ListIcon /> },
             { label: t.nav.advanced, href: "/admin/advanced", icon: <WrenchIcon /> },
             { label: t.nav.teams, href: "/admin/teams", icon: <PeopleIcon /> },
+            { label: t.nav.users, href: "/admin/users", icon: <PeopleIcon /> },
           ]
         : [],
     },
@@ -386,6 +388,7 @@ function Shell({
   // platform admin without a team (the only other user who gets this far) on the admin home.
   const current = path === "/" ? (me.memberships.length > 0 ? "/ask" : (adminHome ?? path)) : path;
   const adminMode = current.startsWith("/admin/");
+  const teamId = /^\/admin\/teams\/([0-9a-f-]{36})$/i.exec(current)?.[1];
 
   const renderNav = (mobile: boolean) => {
     if (adminMode) {
@@ -471,7 +474,9 @@ function Shell({
     mobile: boolean,
   ) => {
       const active =
-        current === item.href || (item.href === "/history" && current === "/archives");
+        current === item.href ||
+        (item.href === "/history" && current === "/archives") ||
+        (item.href === "/admin/teams" && teamId !== undefined);
 
       const baseClasses = mobile
         ? "flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 before:bg-signal before:opacity-0 before:content-['']"
@@ -526,9 +531,17 @@ function Shell({
           {t.nav.connectionsAdminOnly}
         </div>
       )
-    ) : current === "/admin/teams" ? (
+    ) : current === "/admin/teams" || teamId ? (
       admin ? (
-        <Teams me={me} />
+        <Teams me={me} teamId={teamId ?? null} onOpen={onNavigate} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.teamsAdminOnly}
+        </div>
+      )
+    ) : current === "/admin/users" ? (
+      admin ? (
+        <Users me={me} />
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.teamsAdminOnly}

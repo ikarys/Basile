@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   TEAM_ROLES,
-  createAccount,
-  deleteAccount,
   createTeam,
   deleteTeam,
   fetchAccounts,
@@ -14,7 +12,6 @@ import {
   putGroups,
   putMcpPolicy,
   putMembers,
-  resetLink,
   type Account,
   type GroupEntry,
   type Layer,
@@ -23,19 +20,20 @@ import {
   type MemberEntry,
   type Team,
   type TeamRole,
+  type TeamSummary,
 } from "./api";
 import SourcePolicy, { Switch } from "./SourcePolicy";
 import { useI18n } from "./i18n";
 
-const FIELD =
+export const FIELD =
   "h-9 w-full rounded-md border border-rule bg-harbor px-3 text-sm focus:border-signal";
-const PRIMARY =
+export const PRIMARY =
   "rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50";
-const SECONDARY =
+export const SECONDARY =
   "rounded-md border border-rule px-3 py-1.5 text-[13px] text-fog hover:bg-deck disabled:opacity-50";
-const CARD = "rounded-xl border border-rule bg-deck/40 p-5";
+export const CARD = "rounded-xl border border-rule bg-deck/40 p-5";
 
-function ErrorLine({ message }: { message: string | null }) {
+export function ErrorLine({ message }: { message: string | null }) {
   return message ? (
     <p role="alert" className="mt-3 rounded-md border border-down/40 bg-down/10 px-3 py-2 text-[13px] text-fog">
       {message}
@@ -43,14 +41,16 @@ function ErrorLine({ message }: { message: string | null }) {
   ) : null;
 }
 
-function RoleSelect({
+export function RoleSelect({
   value,
   onChange,
   label,
+  disabled,
 }: {
   value: TeamRole;
   onChange: (role: TeamRole) => void;
   label: string;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   return (
@@ -58,6 +58,7 @@ function RoleSelect({
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value as TeamRole)}
+      disabled={disabled}
       className="h-9 rounded-md border border-rule bg-harbor px-2 text-sm focus:border-signal"
     >
       {TEAM_ROLES.map((role) => (
@@ -69,85 +70,49 @@ function RoleSelect({
   );
 }
 
-/** Edits one team's roster; `load` and `save` are the group or member endpoints. */
-function RosterEditor<T extends GroupEntry | MemberEntry>({
-  title,
-  hint,
-  addLabel,
-  load,
-  save,
-  blank,
-  renderKey,
-}: {
-  title: string;
-  hint?: string;
-  addLabel: string;
-  load: () => Promise<T[]>;
-  save: (rows: T[]) => Promise<void>;
-  blank: T | null;
-  renderKey: (row: T, update: (row: T) => void) => React.ReactNode;
-}) {
-  const { t, errorMessage } = useI18n();
+function useRoster<T>(load: () => Promise<T[]>, save: (rows: T[]) => Promise<void>) {
+  const { errorMessage } = useI18n();
   const [rows, setRows] = useState<T[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const timer = useRef<number | null>(null);
 
   useEffect(() => {
-    load().then(setRows, (failure) => setError(errorMessage(failure)));
-    // errorMessage changes with the locale only; reloading then would drop unsaved edits.
-  }, [load]);
+    let active = true;
+    load().then(
+      (list) => {
+        if (active) setRows(list);
+      },
+      (failure) => {
+        if (active) setError(errorMessage(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [load, errorMessage]);
 
-  const edit = (index: number, row: T) =>
-    setRows((current) => current?.map((r, i) => (i === index ? row : r)) ?? null);
+  useEffect(() => {
+    return () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    };
+  }, []);
 
-  const submit = async () => {
-    if (!rows) return;
-    setBusy(true);
-    setMessage(null);
+  const apply = async (next: T[]) => {
     setError(null);
+    setSaved(false);
+    if (timer.current !== null) window.clearTimeout(timer.current);
     try {
-      await save(rows);
-      setMessage(t.teams.saved);
+      await save(next);
+      setRows(next);
+      setSaved(true);
+      timer.current = window.setTimeout(() => setSaved(false), 2000);
     } catch (failure) {
       setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
     }
   };
 
-  return (
-    <div className="mt-5">
-      <h3 className="text-sm font-medium text-fog">{title}</h3>
-      {hint && <p className="text-[13px] text-drift">{hint}</p>}
-      <div className="mt-2 space-y-2">
-        {rows?.map((row, index) => (
-          <div key={index} className="flex flex-wrap items-center gap-2">
-            {renderKey(row, (next) => edit(index, next))}
-            <button
-              type="button"
-              className={SECONDARY}
-              onClick={() => setRows(rows.filter((_, i) => i !== index))}
-            >
-              {t.teams.remove}
-            </button>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {blank && (
-          <button type="button" className={SECONDARY} onClick={() => setRows([...(rows ?? []), blank])}>
-            {addLabel}
-          </button>
-        )}
-        <button type="button" className={PRIMARY} disabled={busy || !rows} onClick={submit}>
-          {busy ? t.teams.saving : t.teams.save}
-        </button>
-        {message && <span className="text-[13px] text-up">{message}</span>}
-      </div>
-      <ErrorLine message={error} />
-    </div>
-  );
+  return { rows, error, saved, apply };
 }
 
 function TeamSources({
@@ -204,7 +169,7 @@ function TeamSources({
   }
 
   return (
-    <div className="mt-5">
+    <div>
       <h3 className="text-sm font-medium text-fog">{t.teams.sources}</h3>
       <p className="text-[13px] text-drift">{t.teams.sourcesHint}</p>
       <ErrorLine message={error} />
@@ -249,285 +214,32 @@ function TeamSources({
   );
 }
 
-function TeamCard({
-  team,
-  csrf,
+function TeamList({
   me,
-  accounts,
-  onDelete,
+  onOpen,
 }: {
-  team: Team;
-  csrf: string;
   me: Me;
-  accounts: Account[];
-  onDelete: () => void;
-}) {
-  const { t } = useI18n();
-  const loadGroups = useCallback(() => fetchGroups(team.id), [team.id]);
-  const loadMembers = useCallback(() => fetchMembers(team.id), [team.id]);
-  const saveGroups = useCallback(
-    (rows: GroupEntry[]) =>
-      putGroups(csrf, team.id, rows.filter((r) => r.group.trim() !== "")),
-    [csrf, team.id],
-  );
-  const saveMembers = useCallback(
-    (rows: MemberEntry[]) => putMembers(csrf, team.id, rows),
-    [csrf, team.id],
-  );
-  const firstAccount = accounts[0];
-
-  return (
-    <section className={CARD}>
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="font-display text-lg">{team.name}</h2>
-        <button
-          type="button"
-          className={SECONDARY}
-          onClick={() => {
-            if (window.confirm(t.teams.confirmDelete(team.name))) onDelete();
-          }}
-        >
-          {t.teams.deleteTeam}
-        </button>
-      </div>
-
-      <RosterEditor<GroupEntry>
-        title={t.teams.groups}
-        hint={t.teams.groupsHint}
-        addLabel={t.teams.addGroup}
-        load={loadGroups}
-        save={saveGroups}
-        blank={{ group: "", role: "viewer" }}
-        renderKey={(row, update) => (
-          <>
-            <input
-              aria-label={t.teams.group}
-              value={row.group}
-              onChange={(e) => update({ ...row, group: e.target.value })}
-              className={`${FIELD} sm:w-64`}
-            />
-            <RoleSelect label={t.teams.role} value={row.role} onChange={(role) => update({ ...row, role })} />
-          </>
-        )}
-      />
-
-      <RosterEditor<MemberEntry>
-        title={t.teams.members}
-        addLabel={t.teams.addMember}
-        load={loadMembers}
-        save={saveMembers}
-        blank={firstAccount ? { user_id: firstAccount.id, role: "viewer" } : null}
-        renderKey={(row, update) => (
-          <>
-            <select
-              aria-label={t.teams.account}
-              value={row.user_id}
-              onChange={(e) => update({ ...row, user_id: e.target.value })}
-              className="h-9 rounded-md border border-rule bg-harbor px-2 text-sm focus:border-signal"
-            >
-              {accounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.username}
-                </option>
-              ))}
-            </select>
-            <RoleSelect label={t.teams.role} value={row.role} onChange={(role) => update({ ...row, role })} />
-          </>
-        )}
-      />
-
-      <TeamSources me={me} team={team} />
-    </section>
-  );
-}
-
-function LinkNotice({ username, url, onDismiss }: { username: string; url: string; onDismiss: () => void }) {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-
-  return (
-    <div className="mt-4 rounded-md border border-signal/40 bg-signal/10 p-4">
-      <p className="text-sm font-medium text-fog">{t.teams.linkTitle(username)}</p>
-      <p className="mt-1 text-[13px] text-drift">{t.teams.linkShownOnce}</p>
-      <code className="mt-2 block break-all rounded-md bg-harbor/60 p-2 text-[13px]">{url}</code>
-      <div className="mt-3 flex gap-2">
-        <button
-          type="button"
-          className={PRIMARY}
-          onClick={() => {
-            void navigator.clipboard.writeText(url).then(() => setCopied(true));
-          }}
-        >
-          {copied ? t.teams.copied : t.teams.copy}
-        </button>
-        <button type="button" className={SECONDARY} onClick={onDismiss}>
-          {t.teams.dismiss}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Accounts({
-  csrf,
-  self,
-  accounts,
-  onChanged,
-}: {
-  csrf: string;
-  self: string;
-  accounts: Account[];
-  onChanged: () => void;
+  onOpen: (path: string) => void;
 }) {
   const { t, errorMessage } = useI18n();
-  const [username, setUsername] = useState("");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [link, setLink] = useState<{ username: string; url: string } | null>(null);
-
-  const create = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await createAccount(csrf, {
-        username: username.trim(),
-        name: name.trim(),
-        email: email.trim() === "" ? null : email.trim(),
-      });
-      setLink({ username: username.trim(), url: created.set_password_url });
-      setUsername("");
-      setName("");
-      setEmail("");
-      onChanged();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const reset = async (account: Account) => {
-    setError(null);
-    try {
-      const issued = await resetLink(csrf, account.id);
-      setLink({ username: account.username, url: issued.set_password_url });
-      onChanged();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
-  };
-
-  const remove = async (account: Account) => {
-    if (!window.confirm(t.teams.confirmDeleteAccount(account.username))) return;
-    setError(null);
-    try {
-      await deleteAccount(csrf, account.id);
-      onChanged();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
-  };
-
-  return (
-    <section className="mt-10">
-      <h2 className="mb-1 font-display text-lg">{t.teams.accounts}</h2>
-      <p className="text-[13px] text-drift">{t.teams.accountsDescription}</p>
-
-      <form onSubmit={create} className={`${CARD} mt-4`}>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div>
-            <label htmlFor="acct-username" className="mb-1 block text-[13px] text-drift">
-              {t.teams.username}
-            </label>
-            <input id="acct-username" required value={username} onChange={(e) => setUsername(e.target.value)} className={FIELD} />
-          </div>
-          <div>
-            <label htmlFor="acct-name" className="mb-1 block text-[13px] text-drift">
-              {t.teams.displayName}
-            </label>
-            <input id="acct-name" required value={name} onChange={(e) => setName(e.target.value)} className={FIELD} />
-          </div>
-          <div>
-            <label htmlFor="acct-email" className="mb-1 block text-[13px] text-drift">
-              {t.teams.email}
-            </label>
-            <input id="acct-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={FIELD} />
-          </div>
-        </div>
-        <p className="mt-2 text-[13px] text-drift">{t.teams.usernameHint}</p>
-        <button type="submit" disabled={busy} className={`${PRIMARY} mt-3`}>
-          {t.teams.createAccount}
-        </button>
-        <ErrorLine message={error} />
-        {link && <LinkNotice username={link.username} url={link.url} onDismiss={() => setLink(null)} />}
-      </form>
-
-      <div className="mt-4 overflow-x-auto rounded-xl border border-rule">
-        <table className="w-full text-left text-sm">
-          <tbody>
-            {accounts.length === 0 && (
-              <tr>
-                <td className="px-4 py-6 text-center text-drift">{t.teams.noAccounts}</td>
-              </tr>
-            )}
-            {accounts.map((account) => (
-              <tr key={account.id} className="border-t border-rule first:border-t-0">
-                <td className="px-4 py-2">
-                  <span className="text-fog">{account.username}</span>
-                  <span className="ml-2 text-[13px] text-drift">{account.name}</span>
-                </td>
-                <td className="px-4 py-2 text-[13px]">
-                  {account.platform_admin && <span className="mr-2 text-signal">{t.teams.platformAdmin}</span>}
-                  <span className={account.has_password ? "text-up" : "text-drift"}>
-                    {account.has_password ? t.teams.passwordSet : t.teams.awaitingPassword}
-                  </span>
-                </td>
-                <td className="px-4 py-2 text-right">
-                  <button type="button" className={SECONDARY} onClick={() => void reset(account)}>
-                    {t.teams.resetLink}
-                  </button>
-                  {self !== `local:${account.username}` && (
-                    <button
-                      type="button"
-                      className={`${SECONDARY} ml-2 border-down/50 text-down`}
-                      onClick={() => void remove(account)}
-                    >
-                      {t.teams.deleteAccount}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
-export default function Teams({ me }: { me: Me }) {
-  const { t, errorMessage } = useI18n();
-  const [teams, setTeams] = useState<Team[] | null>(null);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [name, setName] = useState("");
+  const [teams, setTeams] = useState<TeamSummary[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const loadAccounts = useCallback(() => {
-    fetchAccounts().then(setAccounts, () => setLoadFailed(true));
-  }, []);
-
-  const loadTeams = useCallback(() => {
-    fetchTeams().then(setTeams, () => setLoadFailed(true));
+  const load = useCallback(() => {
+    fetchTeams().then(
+      (list) => {
+        setTeams(list);
+        setLoadFailed(false);
+      },
+      () => setLoadFailed(true),
+    );
   }, []);
 
   useEffect(() => {
-    loadTeams();
-    loadAccounts();
-  }, [loadTeams, loadAccounts]);
+    load();
+  }, [load]);
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
@@ -535,17 +247,7 @@ export default function Teams({ me }: { me: Me }) {
     try {
       await createTeam(me.csrf_token, name.trim());
       setName("");
-      loadTeams();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
-  };
-
-  const remove = async (team: Team) => {
-    setError(null);
-    try {
-      await deleteTeam(me.csrf_token, team.id);
-      loadTeams();
+      load();
     } catch (failure) {
       setError(errorMessage(failure));
     }
@@ -571,21 +273,332 @@ export default function Teams({ me }: { me: Me }) {
       </form>
       <ErrorLine message={error} />
 
-      <div className="mt-6 space-y-4">
-        {teams?.length === 0 && <p className="text-sm text-drift">{t.teams.noTeams}</p>}
-        {teams?.map((team) => (
-          <TeamCard
-            key={team.id}
-            team={team}
-            me={me}
-            csrf={me.csrf_token}
-            accounts={accounts}
-            onDelete={() => void remove(team)}
-          />
-        ))}
+      <div className="mt-6 overflow-x-auto rounded-xl border border-rule">
+        <table className="w-full text-left text-sm">
+          <thead>
+            <tr>
+              <th className="px-4 py-2 text-[13px] font-normal text-drift">{t.teams.columnTeam}</th>
+              <th className="px-4 py-2 text-right text-[13px] font-normal text-drift">{t.teams.columnMembers}</th>
+              <th className="px-4 py-2 text-right text-[13px] font-normal text-drift">{t.teams.columnGroups}</th>
+              <th className="px-4 py-2 text-right text-[13px] font-normal text-drift">{t.teams.columnSources}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {teams?.length === 0 && (
+              <tr>
+                <td colSpan={4} className="px-4 py-6 text-center text-drift">
+                  {t.teams.noTeams}
+                </td>
+              </tr>
+            )}
+            {teams?.map((team) => (
+              <tr key={team.id} className="border-t border-rule">
+                <td className="px-4 py-2">
+                  <a
+                    href={`/admin/teams/${team.id}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onOpen(`/admin/teams/${team.id}`);
+                    }}
+                    className="text-fog hover:text-signal"
+                  >
+                    {team.name}
+                  </a>
+                </td>
+                <td className="px-4 py-2 text-right">{team.members}</td>
+                <td className="px-4 py-2 text-right">{team.groups}</td>
+                <td className="px-4 py-2 text-right">{team.sources}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-
-      <Accounts csrf={me.csrf_token} self={me.subject} accounts={accounts} onChanged={loadAccounts} />
     </div>
   );
+}
+
+function TeamDetail({
+  me,
+  teamId,
+  onOpen,
+}: {
+  me: Me;
+  teamId: string;
+  onOpen: (path: string) => void;
+}) {
+  const { t, errorMessage } = useI18n();
+  const [teams, setTeams] = useState<TeamSummary[] | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const loadMembers = useCallback(() => fetchMembers(teamId), [teamId]);
+  const saveMembers = useCallback(
+    (rows: MemberEntry[]) => putMembers(me.csrf_token, teamId, rows),
+    [me.csrf_token, teamId],
+  );
+  const loadGroups = useCallback(() => fetchGroups(teamId), [teamId]);
+  const saveGroups = useCallback(
+    (rows: GroupEntry[]) => putGroups(me.csrf_token, teamId, rows),
+    [me.csrf_token, teamId],
+  );
+
+  const members = useRoster<MemberEntry>(loadMembers, saveMembers);
+  const groups = useRoster<GroupEntry>(loadGroups, saveGroups);
+
+  const [addMemberId, setAddMemberId] = useState("");
+  const [addMemberRole, setAddMemberRole] = useState<TeamRole>("viewer");
+  const [addGroup, setAddGroup] = useState("");
+  const [addGroupRole, setAddGroupRole] = useState<TeamRole>("viewer");
+
+  useEffect(() => {
+    let active = true;
+    fetchTeams().then(
+      (list) => {
+        if (active) setTeams(list);
+      },
+      () => {
+        if (active) setLoadFailed(true);
+      },
+    );
+    fetchAccounts().then(
+      (list) => {
+        if (active) setAccounts(list);
+      },
+      () => {
+        if (active) setLoadFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const backLink = (
+    <a
+      href="/admin/teams"
+      onClick={(event) => {
+        event.preventDefault();
+        onOpen("/admin/teams");
+      }}
+      className="text-[13px] text-drift hover:text-fog"
+    >
+      {t.teams.backToTeams}
+    </a>
+  );
+
+  if (loadFailed) {
+    return (
+      <div>
+        {backLink}
+        <ErrorLine message={t.teams.loadError} />
+      </div>
+    );
+  }
+
+  if (teams === null) {
+    return <div>{backLink}</div>;
+  }
+
+  const team = teams.find((candidate) => candidate.id === teamId);
+  if (!team) {
+    return (
+      <div>
+        {backLink}
+        <p className="mt-3 text-sm text-drift">{t.teams.notFound}</p>
+      </div>
+    );
+  }
+
+  const deleteTeamAction = async () => {
+    if (!window.confirm(t.teams.confirmDelete(team.name))) return;
+    setDeleteError(null);
+    try {
+      await deleteTeam(me.csrf_token, team.id);
+      onOpen("/admin/teams");
+    } catch (failure) {
+      setDeleteError(errorMessage(failure));
+    }
+  };
+
+  const memberCandidates = accounts.filter(
+    (account) => !members.rows?.some((member) => member.user_id === account.id),
+  );
+  const trimmedGroup = addGroup.trim();
+  const groupAlreadyPresent = groups.rows?.some((row) => row.group.trim() === trimmedGroup) ?? false;
+
+  return (
+    <div>
+      {backLink}
+      <div className="mt-3 flex items-center justify-between gap-3">
+        <h1 className="font-display text-2xl tracking-tight">{team.name}</h1>
+        <button type="button" className={SECONDARY} onClick={() => void deleteTeamAction()}>
+          {t.teams.deleteTeam}
+        </button>
+      </div>
+      <ErrorLine message={deleteError} />
+
+      <section className={`${CARD} mt-6`}>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-medium text-fog">{t.teams.members}</h2>
+          {members.saved && <span className="text-[13px] text-up">{t.teams.saved}</span>}
+        </div>
+
+        <div className="mt-2 space-y-2">
+          {members.rows?.length === 0 && (
+            <p className="text-[13px] text-drift">{t.teams.noMembers}</p>
+          )}
+          {members.rows?.map((row) => {
+            const account = accounts.find((candidate) => candidate.id === row.user_id);
+            const username = account?.username ?? row.user_id;
+            return (
+              <div key={row.user_id} className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-fog">{username}</span>
+                {account?.name && <span className="text-[13px] text-drift">{account.name}</span>}
+                <RoleSelect
+                  label={t.teams.role}
+                  value={row.role}
+                  onChange={(role) =>
+                    void members.apply(
+                      members.rows?.map((candidate) =>
+                        candidate.user_id === row.user_id ? { ...candidate, role } : candidate,
+                      ) ?? [],
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className={SECONDARY}
+                  onClick={() => {
+                    if (window.confirm(t.teams.confirmRemoveMember(username))) {
+                      void members.apply(members.rows?.filter((candidate) => candidate.user_id !== row.user_id) ?? []);
+                    }
+                  }}
+                >
+                  {t.teams.remove}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <select
+            aria-label={t.teams.account}
+            value={addMemberId}
+            onChange={(e) => setAddMemberId(e.target.value)}
+            className="h-9 rounded-md border border-rule bg-harbor px-2 text-sm focus:border-signal"
+          >
+            <option value="" disabled>
+              {t.teams.pickAccount}
+            </option>
+            {memberCandidates.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.username}
+              </option>
+            ))}
+          </select>
+          <RoleSelect label={t.teams.role} value={addMemberRole} onChange={setAddMemberRole} />
+          <button
+            type="button"
+            className={PRIMARY}
+            disabled={addMemberId === "" || members.rows === null}
+            onClick={() => {
+              if (addMemberId === "" || members.rows === null) return;
+              void members.apply([...members.rows, { user_id: addMemberId, role: addMemberRole }]);
+              setAddMemberId("");
+              setAddMemberRole("viewer");
+            }}
+          >
+            {t.teams.add}
+          </button>
+        </div>
+        <ErrorLine message={members.error} />
+      </section>
+
+      <section className={`${CARD} mt-6`}>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-medium text-fog">{t.teams.groups}</h2>
+          {groups.saved && <span className="text-[13px] text-up">{t.teams.saved}</span>}
+        </div>
+        <p className="mt-1 text-[13px] text-drift">{t.teams.groupsHint}</p>
+
+        <div className="mt-2 space-y-2">
+          {groups.rows?.length === 0 && (
+            <p className="text-[13px] text-drift">{t.teams.noGroups}</p>
+          )}
+          {groups.rows?.map((row, index) => (
+            <div key={index} className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-sm text-fog">{row.group}</span>
+              <RoleSelect
+                label={t.teams.role}
+                value={row.role}
+                onChange={(role) =>
+                  void groups.apply(
+                    groups.rows?.map((candidate, candidateIndex) =>
+                      candidateIndex === index ? { ...candidate, role } : candidate,
+                    ) ?? [],
+                  )
+                }
+              />
+              <button
+                type="button"
+                className={SECONDARY}
+                onClick={() => {
+                  if (window.confirm(t.teams.confirmRemoveGroup(row.group))) {
+                    void groups.apply(groups.rows?.filter((_, candidateIndex) => candidateIndex !== index) ?? []);
+                  }
+                }}
+              >
+                {t.teams.remove}
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            aria-label={t.teams.group}
+            value={addGroup}
+            onChange={(e) => setAddGroup(e.target.value)}
+            className={`${FIELD} sm:w-64`}
+          />
+          <RoleSelect label={t.teams.role} value={addGroupRole} onChange={setAddGroupRole} />
+          <button
+            type="button"
+            className={PRIMARY}
+            disabled={trimmedGroup === "" || groupAlreadyPresent || groups.rows === null}
+            onClick={() => {
+              if (trimmedGroup === "" || groupAlreadyPresent || groups.rows === null) return;
+              void groups.apply([...groups.rows, { group: trimmedGroup, role: addGroupRole }]);
+              setAddGroup("");
+              setAddGroupRole("viewer");
+            }}
+          >
+            {t.teams.add}
+          </button>
+        </div>
+        <ErrorLine message={groups.error} />
+      </section>
+
+      <section className={`${CARD} mt-6`}>
+        <TeamSources me={me} team={team} />
+      </section>
+    </div>
+  );
+}
+
+export default function Teams({
+  me,
+  teamId,
+  onOpen,
+}: {
+  me: Me;
+  teamId: string | null;
+  onOpen: (path: string) => void;
+}) {
+  if (teamId === null) {
+    return <TeamList me={me} onOpen={onOpen} />;
+  }
+  return <TeamDetail me={me} teamId={teamId} onOpen={onOpen} />;
 }

@@ -34,6 +34,24 @@ pub async fn list(conn: &mut PgConnection) -> Result<Vec<Team>> {
     raw::<_, Team>(conn, "SELECT * FROM team ORDER BY name", vec![]).await
 }
 
+/// Per team: direct members, IdP groups, and sources granted (a team-scoped tool policy).
+pub async fn counts(conn: &mut PgConnection) -> Result<BTreeMap<Uuid, (i64, i64, i64)>> {
+    let rows = sqlx::query_as::<_, (Uuid, i64, i64, i64)>(
+        "SELECT t.id, \
+           (SELECT count(*) FROM team_member m WHERE m.team_id = t.id), \
+           (SELECT count(*) FROM team_group g WHERE g.team_id = t.id), \
+           (SELECT count(*) FROM tool_policy p WHERE p.team_id = t.id) \
+         FROM team t",
+    )
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, members, groups, sources)| (id, (members, groups, sources)))
+        .collect())
+}
+
 /// Whether a team with this id exists.
 pub async fn exists(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
     sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM team WHERE id = $1)")
