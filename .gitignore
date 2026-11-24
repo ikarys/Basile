@@ -6,3 +6,8 @@ web/dist/
 dev/sim/.state.json
 dev/sim/results.jsonl
 __pycache__/
+web/tsconfig.tsbuildinfo
+*.orig
+*:Zone.Identifier
+.agents/
+to_delete.md
