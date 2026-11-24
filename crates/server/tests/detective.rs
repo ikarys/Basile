@@ -235,6 +235,12 @@ async fn set_budget(fx: &Fx, run_id: Uuid, budget: &Budget) {
         .expect("set budget");
 }
 
+/// The report without the data cutoff line the engine appends to every conclusion.
+fn without_cutoff(text: &str) -> &str {
+    text.split_once("\n\nData read up to")
+        .map_or(text, |(report, _)| report)
+}
+
 async fn get_run(fx: &Fx, run_id: Uuid) -> basile_store::cases::Run {
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     cases::get_run(&mut conn, run_id)
@@ -332,8 +338,8 @@ async fn answers_with_cited_evidence() {
     assert_eq!(&*ev[0].source, fx.source);
     assert_eq!(&*ev[0].tool, "search");
     assert_eq!(
-        run.conclusion.as_ref().map(|c| c.0.clone()),
-        Some(format!("Checkout latency is high [E-{id}]"))
+        run.conclusion.as_ref().map(|c| without_cutoff(&c.0)),
+        Some(format!("Checkout latency is high [E-{id}]").as_str())
     );
     assert_eq!(unsupported(&run), json!([]));
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
@@ -671,7 +677,10 @@ async fn invalid_citation_is_flagged_without_a_retry() {
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
     assert_eq!(unsupported(&run), json!([999_999]));
-    assert_eq!(conclusion[0]["text"], "It is the cache [E-999999]");
+    assert_eq!(
+        without_cutoff(conclusion[0]["text"].as_str().unwrap()),
+        "It is the cache [E-999999]"
+    );
     assert_eq!(requests(&fx).len(), 1);
 }
 
@@ -833,7 +842,7 @@ async fn tool_calls_in_the_final_budget_call_are_not_run() {
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
     assert_eq!(
-        run.conclusion.as_ref().map(|c| c.0.as_str()),
+        run.conclusion.as_ref().map(|c| without_cutoff(&c.0)),
         Some("Partial")
     );
     assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
@@ -926,8 +935,8 @@ async fn blank_conclusion_is_corrected_once_then_wrapped_up() {
     let run = get_run(&fx, run_id).await;
     assert_eq!(&*run.status, "succeeded");
     assert_eq!(
-        run.conclusion.as_ref().map(|c| c.0.clone()),
-        Some("partial answer".to_string())
+        run.conclusion.as_ref().map(|c| without_cutoff(&c.0)),
+        Some("partial answer")
     );
     assert_eq!(requests(&fx).len(), 3);
 }
