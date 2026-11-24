@@ -515,6 +515,8 @@ export const fr: Messages = {
     noRetained: "Aucune",
     pickLead: "Choisir une piste",
     retained: (title: string) => `Piste retenue : ${title}`,
+    closeSuggestion: (title: string) => `Est-ce la cause ? ${title}. Clore l'enquête la garde comme précédent pour les prochaines enquêtes.`,
+    closeWithLead: "Clore avec cette piste",
     closedNotice: "Cette enquête est close. Rouvrez-la pour poser d'autres questions.",
     archivedNotice: "Cette enquête est archivée et en lecture seule. Ouvrez une nouvelle enquête pour poser d'autres questions.",
   },

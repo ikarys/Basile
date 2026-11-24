@@ -435,7 +435,7 @@ export function CaseBar({
   const { t } = useI18n();
   const l = t.leads;
   const { busy, error, run } = useAction(onChanged);
-  const [closing, setClosing] = useState(false);
+  const [closing, setClosing] = useState<{ lead?: number } | null>(null);
   const [pending, setPending] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -449,6 +449,17 @@ export function CaseBar({
   const isOpen = detail.case.status === "open";
   const archived = detail.case.status === "archived";
   const retained = detail.leads.find((lead) => lead.id === detail.case.retained_lead_id);
+  // Only a closed case is archived and offered as a precedent to later investigations.
+  const best = detail.leads
+    .filter((lead) => lead.status !== "refuted" && lead.status !== "dismissed")
+    .reduce<LeadView | undefined>(
+      (top, lead) => (top === undefined || (lead.confidence.value ?? -1) > (top.confidence.value ?? -1) ? lead : top),
+      undefined,
+    );
+  const suggest =
+    detail.rights.close && isOpen && detail.runs.at(-1)?.status === "succeeded" && detail.ambiguous === null
+      ? best
+      : undefined;
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-rule px-6 py-2 text-[13px]">
       <CaseStatusBadge status={detail.case.status} />
@@ -469,7 +480,7 @@ export function CaseBar({
         <button
           type="button"
           disabled={busy}
-          onClick={() => (isOpen ? setClosing(true) : void run(() => setCaseStatus(csrf, detail.case.id, "open")))}
+          onClick={() => (isOpen ? setClosing({}) : void run(() => setCaseStatus(csrf, detail.case.id, "open")))}
           className={`ml-auto ${BUTTON}`}
         >
           {isOpen ? l.close : l.reopen}
@@ -487,13 +498,27 @@ export function CaseBar({
           {l.archive}
         </button>
       )}
+      {suggest && (
+        <p className="flex w-full flex-wrap items-center gap-2 text-drift">
+          <span className="min-w-0 break-words">{l.closeSuggestion(suggest.title)}</span>
+          <button type="button" onClick={() => setClosing({ lead: suggest.id })} className={BUTTON}>
+            {l.closeWithLead}
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className={`w-full ${ALERT}`}>
           {error}
         </p>
       )}
       {closing && (
-        <CloseDialog detail={detail} csrf={csrf} onChanged={onChanged} onDismiss={() => setClosing(false)} />
+        <CloseDialog
+          detail={detail}
+          csrf={csrf}
+          onChanged={onChanged}
+          onDismiss={() => setClosing(null)}
+          lead={closing.lead}
+        />
       )}
     </div>
   );
