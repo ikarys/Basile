@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rango-orm = "0.2"
+rango-orm = "0.3"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 basile-domain = { path = "../domain" }
 uuid = { version = "1", features = ["v4"] }
