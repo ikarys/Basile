@@ -333,10 +333,21 @@ impl Ctx<'_> {
             }
             return Ok(None);
         }
+        let allowed = allowed_sources(&self.toolset, &self.recipes);
+        // A follow-up answers from the earlier briefs in the conversation; `limier_fetch` reads
+        // the plan for its defaults, so the plan is kept, cut to the sources of this turn.
+        if self.pipeline.is_some()
+            && let Some(mut plan) = self.earlier_plan.clone()
+        {
+            plan.sources.retain(|source| allowed.contains(source));
+            if !plan.sources.is_empty() {
+                self.enter(plan);
+                return Ok(None);
+            }
+        }
         if steps.iter().any(|(kind, _)| kind == "assistant") {
             return Ok(None);
         }
-        let allowed = allowed_sources(&self.toolset, &self.recipes);
         if self.pipeline.is_none() || self.p.llm.is_none() || allowed.is_empty() {
             return Ok(None);
         }

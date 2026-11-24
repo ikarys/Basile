@@ -107,7 +107,12 @@ evidence of health. Say that check could not be made.
 - Every time in the report is copied from the brief or a tool result; never derive one, and \
 never place an event before the first point or line the evidence shows for it. Without a time, \
 write \"time unknown\".
-- Then answer with the report headings above.";
+- A follow-up question comes without a new brief: the earlier briefs and results in the \
+conversation are its evidence. Answer it from them and call `limier_fetch` only for a fact they \
+lack. Answer the new question only, without repeating the earlier report.
+- A follow-up about another incident or a system unrelated to this case is a new investigation: \
+fetch nothing, say so in one sentence and suggest opening a new investigation for it.
+- Then answer the first question with the report headings above.";
 
 /// What the engine needs to run `ask` cases.
 pub const DECLARATION: Declaration = Declaration {
@@ -168,6 +173,12 @@ mod tests {
     fn synthesis_points_to_the_follow_up_tool() {
         assert!(SYNTHESIS.contains("`limier_fetch`"));
         assert!(SYNTHESIS.contains("[E-<id>]"));
+    }
+
+    #[test]
+    fn synthesis_sends_an_unrelated_follow_up_to_a_new_investigation() {
+        assert!(SYNTHESIS.contains("A follow-up question comes without a new brief"));
+        assert!(SYNTHESIS.contains("suggest opening a new investigation"));
     }
 
     #[test]
