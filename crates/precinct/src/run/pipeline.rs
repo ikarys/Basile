@@ -31,6 +31,10 @@ const GENERIC_TOOLS_MAX_CHARS: usize = 12_000;
 const RELATED_MAX: usize = 3;
 pub(super) const LIMIER_FETCH: &str = "limier_fetch";
 const EVIDENCE_SEARCH: &str = "evidence_search";
+/// System prompt of the refine call: queries from what the explore calls listed.
+const REFINE: &str = "You write the queries of a fetch plan from what listing calls returned. Answer with one JSON object {\"calls\": [...]} only, no prose, no code fence. Each call uses only field, label, stream and metric names that appear in the listings below or in the environment map; never invent one. Same call fields as the plan (source, tool, arguments matching the input schema, subject, signal, time), at most 8 calls, no explore. Give selector: the exact part of the arguments that designates the subject, for example kubernetes.pod_name:immich* or {app=\"immich\"}. Prefer a query that counts or aggregates over one that lists raw lines. Give {\"calls\": []} when no listing shows the subject.";
+/// Characters of one explore result shown to the refine call.
+const REFINE_RAW_CHARS: usize = 1500;
 
 /// `evidence_search` calls answered so far in this run.
 fn searches(steps: &[(String, Value)]) -> usize {
@@ -835,40 +839,87 @@ impl Ctx<'_> {
 
     /// Run the plan's calls for sources without an adapter.
     async fn generic_requests(&mut self, round: &mut Round, plan: &Plan) -> anyhow::Result<()> {
-        for call in &plan.calls {
+        let mut explored = Vec::new();
+        for call in plan.calls.iter().filter(|call| call.explore) {
             if plan.sources.iter().any(|s| s == &call.source) {
-                let fan_out = self
-                    .p
-                    .mcp
-                    .snapshot()
-                    .iter()
-                    .find(|s| s.id == call.source)
-                    .and_then(|s| s.fan_out().cloned());
-                let has_argument = fan_out
-                    .as_ref()
-                    .map(|fan_out| call.arguments.get(fan_out.argument.as_str()).is_some())
-                    .unwrap_or(true);
-                if has_argument {
-                    self.call_request(round, call, &plan.window).await?;
-                } else {
-                    for scope in scopes(fan_out.as_ref()) {
-                        round.scope = scope;
-                        let mut scoped_call = call.clone();
-                        scoped_call.subject = scoped(&call.subject, &round.scope);
-                        self.call_request(round, &scoped_call, &plan.window).await?;
-                    }
-                }
-                round.scope = None;
+                explored.extend(
+                    self.planned_call(round, call, &plan.window, &plan.entities)
+                        .await?,
+                );
             }
         }
+
+        let mut refined = Vec::new();
+        if !explored.is_empty() {
+            refined = self.refine(round, plan, &explored).await?;
+            for call in &refined {
+                if plan.sources.iter().any(|s| s == &call.source) {
+                    self.planned_call(round, call, &plan.window, &plan.entities)
+                        .await?;
+                }
+            }
+        }
+
+        for call in plan.calls.iter().filter(|call| !call.explore) {
+            if plan.sources.iter().any(|s| s == &call.source) {
+                self.planned_call(round, call, &plan.window, &plan.entities)
+                    .await?;
+            }
+        }
+
+        let mut call_sources: Vec<String> =
+            plan.calls.iter().map(|call| call.source.clone()).collect();
+        call_sources.extend(refined.iter().map(|call| call.source.clone()));
         let adapted_sources = adapted(&self.toolset, &self.recipes);
         for source in &plan.sources {
             let has_adapter = adapted_sources.iter().any(|(s, _)| s == source);
-            if !has_adapter && !plan.calls.iter().any(|c| &c.source == source) {
+            if !has_adapter && !call_sources.iter().any(|s| s == source) {
                 round.unknown.push(format!("{source}: no calls planned"));
             }
         }
         Ok(())
+    }
+
+    /// One planned call, once per fan-out scope when its arguments name none; returns the calls
+    /// that answered with their raw, for the refine call.
+    async fn planned_call(
+        &mut self,
+        round: &mut Round,
+        call: &ToolCall,
+        window: &basile_domain::plan::Window,
+        entities: &[PlanEntity],
+    ) -> anyhow::Result<Vec<(ToolCall, String)>> {
+        let fan_out = self
+            .p
+            .mcp
+            .snapshot()
+            .iter()
+            .find(|s| s.id == call.source)
+            .and_then(|s| s.fan_out().cloned());
+        let has_argument = fan_out
+            .as_ref()
+            .map(|fan_out| call.arguments.get(fan_out.argument.as_str()).is_some())
+            .unwrap_or(true);
+        let mut raws = Vec::new();
+        if has_argument {
+            if let Some((_, raw)) = self.call_request(round, call, window, entities).await? {
+                raws.push((call.clone(), raw));
+            }
+        } else {
+            for scope in scopes(fan_out.as_ref()) {
+                round.scope = scope;
+                let mut scoped_call = call.clone();
+                scoped_call.subject = scoped(&call.subject, &round.scope);
+                if let Some((_, raw)) = self
+                    .call_request(round, &scoped_call, window, entities)
+                    .await?
+                {
+                    raws.push((scoped_call, raw));
+                }
+            }
+        }
+        round.scope = None;
+        Ok(raws)
     }
 
     async fn call_request(
@@ -876,7 +927,8 @@ impl Ctx<'_> {
         round: &mut Round,
         call: &ToolCall,
         window: &basile_domain::plan::Window,
-    ) -> anyhow::Result<()> {
+        entities: &[PlanEntity],
+    ) -> anyhow::Result<Option<(i64, String)>> {
         let req = limier::Request {
             tool: call.tool.clone(),
             arguments: call.arguments.clone(),
@@ -884,10 +936,11 @@ impl Ctx<'_> {
             time: call.time.clone(),
         };
         let Some(stored) = self.request(round, &call.source, &req, 1).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let (evidence, raw) = stored;
-        let baseline = if req.time.is_some() && has_data(&raw) {
+        let with_data = has_data(&raw);
+        let baseline = if !call.explore && req.time.is_some() && with_data {
             let baseline_req = limier::baseline(&req, window);
             self.request(round, &call.source, &baseline_req, 1).await?
         } else {
@@ -898,10 +951,122 @@ impl Ctx<'_> {
             subject: call.subject.clone(),
             signal: call.signal,
             evidence,
-            raw,
+            raw: raw.clone(),
             baseline,
         });
-        Ok(())
+        if !call.explore
+            && with_data
+            && let Some(selector) = &call.selector
+            && let Some(entity) = entities.iter().find(|entity| entity.name == call.subject)
+        {
+            self.learn(entity, &call.source, selector, evidence).await;
+        }
+        Ok(Some((evidence, raw)))
+    }
+
+    /// Ask the plan model for queries written from the explore results. A refused or failed
+    /// refine leaves a `refine:` line under `Limits` and returns no call.
+    async fn refine(
+        &mut self,
+        round: &mut Round,
+        plan: &Plan,
+        explored: &[(ToolCall, String)],
+    ) -> anyhow::Result<Vec<ToolCall>> {
+        let Some(llm) = self.p.llm.clone() else {
+            return Ok(Vec::new());
+        };
+        let system = format!(
+            "{REFINE}\n\nJSON Schema of one call:\n{}",
+            plan::schema()["properties"]["calls"]["items"]
+        );
+        let steps = self.steps().await?;
+        let question = steps
+            .iter()
+            .find(|(kind, _)| kind == "question")
+            .map(|(_, payload)| prompt::question_text(payload))
+            .unwrap_or_default();
+        let generic_specs = generic(&self.toolset, &self.recipes);
+        let mut content = question;
+        content.push_str(&format!(
+            "\n\nPlan: entities {}, signals {}, window {} to {}.",
+            plan.entities
+                .iter()
+                .map(|entity| entity.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            plan.signals
+                .iter()
+                .map(|signal| signal.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            plan.window.start.to_rfc3339(),
+            plan.window.end.to_rfc3339()
+        ));
+        content.push_str(&format!("\n\n{}", generic_tools_section(&generic_specs)));
+        content.push_str("\n\nListings:");
+        for (call, raw) in explored {
+            let raw = if raw.chars().count() > REFINE_RAW_CHARS {
+                format!(
+                    "{} [cut]",
+                    raw.chars().take(REFINE_RAW_CHARS).collect::<String>()
+                )
+            } else {
+                raw.clone()
+            };
+            content.push_str(&format!(
+                "\n- {}/{} {}: {}",
+                call.source, call.tool, call.arguments, raw
+            ));
+        }
+        let completion = match llm
+            .chat(
+                &system,
+                vec![json!({ "role": "user", "content": content })],
+                json!([]),
+                llm.plan_effort(),
+            )
+            .await
+        {
+            Ok(completion) => completion,
+            Err(error) => {
+                self.log_model_error(&error);
+                round.failed.push("refine: model error".into());
+                return Ok(Vec::new());
+            }
+        };
+        let checked = match basile_connectors::llm::extract_json(&completion.content) {
+            Some(value) => plan::check_refined(&value.to_string(), plan, &schemas(&generic_specs)),
+            None => Err(PlanRefusal::NotAnObject),
+        };
+        self.record(&completion, llm.model()).await?;
+        let refusal = match checked {
+            Ok(calls) => {
+                let mut refined_plan = plan.clone();
+                refined_plan.calls = plan
+                    .calls
+                    .iter()
+                    .filter(|call| !call.explore)
+                    .cloned()
+                    .chain(calls.iter().cloned())
+                    .collect();
+                self.step(
+                    "plan",
+                    json!({
+                        "plan": refined_plan.clone(),
+                        "refused": null,
+                        "refined": true
+                    }),
+                )
+                .await?;
+                if self.plan.is_some() {
+                    self.plan = Some(refined_plan);
+                }
+                return Ok(calls);
+            }
+            Err(refusal) => refusal,
+        };
+        round.failed.push(format!("refine: {}", refusal.message()));
+        Ok(Vec::new())
     }
 
     #[allow(clippy::too_many_arguments)] // one lookup's worth of independent inputs

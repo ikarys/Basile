@@ -86,6 +86,14 @@ pub struct ToolCall {
     /// `None` for a tool without a time range (a pod list, active alerts): no baseline then.
     #[serde(default)]
     pub time: Option<TimeFields>,
+    /// A listing call (labels, streams, field or metric names) run before the queries; its
+    /// results feed the refine call.
+    #[serde(default)]
+    pub explore: bool,
+    /// The part of `arguments` that designates `subject`, which code may store as a learned
+    /// alias once the call returned data. Model output: checked again before storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
 }
 
 /// JSON pointers (RFC 6901) into `arguments` of the values that hold the window start and end.
@@ -240,6 +248,26 @@ pub fn check(
     })
 }
 
+/// Parse a refine answer: the queries to run after the explore calls listed.
+pub fn check_refined(
+    text: &str,
+    plan: &Plan,
+    tools: &[ToolSchema<'_>],
+) -> Result<Vec<ToolCall>, PlanRefusal> {
+    let value = serde_json::from_str::<Value>(text).map_err(|_| PlanRefusal::NotAnObject)?;
+    let Value::Object(_) = value else {
+        return Err(PlanRefusal::NotAnObject);
+    };
+
+    let mut calls = calls_of(value.get("calls"), tools, &plan.window)?;
+    calls.retain(|call| plan.sources.iter().any(|source| source == &call.source));
+    for call in &mut calls {
+        call.explore = false;
+    }
+
+    Ok(calls)
+}
+
 /// JSON Schema of a plan, for the planner prompt and the `limier_fetch` tool. `window` and
 /// `sources` are optional there (the run's are used); the planner is told to always give them.
 #[must_use]
@@ -299,7 +327,7 @@ pub fn schema() -> Value {
             "calls": {
                 "type": "array",
                 "maxItems": MAX_CALLS,
-                "description": "Only for sources without an adapter: concrete calls of their listed read tools. time holds JSON pointers to the arguments carrying the window start and end, and code fills them; omit it when the tool takes no time range.",
+                "description": "Only for sources without an adapter: concrete calls of their listed read tools. time holds JSON pointers to the arguments carrying the window start and end, and code fills them; omit it when the tool takes no time range. Mark explore: true on a listing call (labels, label values, streams, field or metric names) for a source where the map gives no selector for the entity; code runs those first and asks you for the queries. Give selector: the part of a query's arguments that designates the subject.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -315,7 +343,9 @@ pub fn schema() -> Value {
                                 "end": { "type": "string" }
                             },
                             "required": ["start", "end"]
-                        }
+                        },
+                        "explore": { "type": "boolean" },
+                        "selector": { "type": "string" }
                     },
                     "required": ["source", "tool", "arguments", "subject", "signal"]
                 }
@@ -439,6 +469,27 @@ fn calls_of(
             None => arguments.clone(),
         };
 
+        let explore = match fields.get("explore") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(explore)) => *explore,
+            Some(_) => return Err(PlanRefusal::Calls),
+        };
+        let selector = match fields.get("selector") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(selector)) => {
+                let selector = selector.trim();
+                if selector.is_empty()
+                    || selector.chars().count() > 256
+                    || selector.chars().any(char::is_control)
+                {
+                    None
+                } else {
+                    Some(selector.to_owned())
+                }
+            }
+            Some(_) => return Err(PlanRefusal::Calls),
+        };
+
         out.push(ToolCall {
             source: source.to_owned(),
             tool: tool.to_owned(),
@@ -446,6 +497,8 @@ fn calls_of(
             subject: subject.to_owned(),
             signal,
             time,
+            explore,
+            selector,
         });
     }
 
@@ -772,6 +825,90 @@ mod tests {
 
     fn check_with(v: Value) -> Result<Plan, PlanRefusal> {
         check(&v.to_string(), now(), &sources(), &[])
+    }
+
+    fn es_call(extra: Value) -> Value {
+        let mut call = json!({
+            "source": "es",
+            "tool": "search",
+            "arguments": {"index": "logs-*", "query_body": {}},
+            "subject": "kopia",
+            "signal": "errors"
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            call[key] = value.clone();
+        }
+        call
+    }
+
+    #[test]
+    fn explore_and_selector_parse() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([es_call(json!({"explore": true, "selector": " app:kopia "}))]);
+
+        let plan = check(&v.to_string(), now(), &es_sources(), &tools).unwrap();
+        assert!(plan.calls[0].explore);
+        assert_eq!(plan.calls[0].selector.as_deref(), Some("app:kopia"));
+    }
+
+    #[test]
+    fn non_bool_explore_is_refused() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([es_call(json!({"explore": "yes"}))]);
+
+        assert_eq!(
+            check(&v.to_string(), now(), &es_sources(), &tools),
+            Err(PlanRefusal::Calls)
+        );
+    }
+
+    #[test]
+    fn a_selector_with_a_control_char_is_dropped() {
+        let schema = es_search_schema();
+        let tools = es_search_tools(&schema);
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([es_call(json!({"selector": "app:\u{1b}kopia"}))]);
+
+        let plan = check(&v.to_string(), now(), &es_sources(), &tools).unwrap();
+        assert_eq!(plan.calls[0].selector, None);
+    }
+
+    #[test]
+    fn check_refined_drops_explore_and_sources_outside_the_plan() {
+        let schema = es_search_schema();
+        let tools = [
+            ToolSchema {
+                source: "es",
+                tool: "search",
+                schema: &schema,
+            },
+            ToolSchema {
+                source: "other",
+                tool: "search",
+                schema: &schema,
+            },
+        ];
+        let mut v = valid();
+        v["sources"] = json!(["es"]);
+        v["calls"] = json!([es_call(json!({"explore": true}))]);
+        let plan = check(&v.to_string(), now(), &es_sources(), &tools).unwrap();
+
+        let mut foreign = es_call(json!({}));
+        foreign["source"] = json!("other");
+        let refined =
+            json!({"calls": [es_call(json!({"explore": true, "selector": "app:kopia"})), foreign]});
+
+        let calls = check_refined(&refined.to_string(), &plan, &tools).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0].explore);
+        assert_eq!(calls[0].selector.as_deref(), Some("app:kopia"));
     }
 
     #[test]
