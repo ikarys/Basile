@@ -4589,6 +4589,183 @@ async fn generic_call_outside_the_schema_is_refused() {
 }
 
 #[tokio::test]
+async fn generic_explore_then_refined_query_learns_the_selector() {
+    let fx = fx(
+        r#"[{"level":"error","app":"checkout","msg":"pool exhausted"}]"#,
+        |src| {
+            let mut plan: Value =
+                serde_json::from_str(&generic_plan(src, json!({ "q": "list apps" })))
+                    .expect("plan json");
+            plan["calls"][0]["signal"] = json!("activity");
+            plan["calls"][0]["explore"] = json!(true);
+            let plan = plan.to_string();
+            vec![
+                say(&plan),
+                say(&json!({
+                    "calls": [{
+                        "source": src,
+                        "tool": "search",
+                        "arguments": { "q": "app:checkout level:error" },
+                        "subject": "checkout",
+                        "signal": "errors",
+                        "selector": "app:checkout"
+                    }]
+                })
+                .to_string()),
+                say("Checkout fails: pool exhausted."),
+            ]
+        },
+    )
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    let step_list = steps(&fx, run_id).await;
+    let fetches = of_kind(&step_list, "fetch");
+    assert_eq!(fetches.len(), 2);
+    assert_eq!(fetches[0]["tool"], "search");
+    assert_eq!(fetches[0]["arguments"]["q"], "list apps");
+    assert_eq!(fetches[1]["tool"], "search");
+    assert_eq!(fetches[1]["arguments"]["q"], "app:checkout level:error");
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 2);
+
+    let plans = of_kind(&step_list, "plan");
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[1]["refined"], true);
+    let refined_calls = plans[1]["plan"]["calls"].as_array().expect("refined calls");
+    assert!(
+        refined_calls
+            .iter()
+            .all(|call| { call["explore"].as_bool().is_some_and(|explore| !explore) })
+    );
+
+    assert_eq!(requests(&fx).len(), 3);
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let aliases = basile_store::map::usable(&mut conn, std::slice::from_ref(&fx.source))
+        .await
+        .expect("usable aliases");
+    assert!(
+        aliases
+            .iter()
+            .any(|alias| alias.selector == "app:checkout" && alias.entity == "checkout")
+    );
+}
+
+#[tokio::test]
+async fn generic_plan_without_explore_makes_no_refine_call() {
+    let fx = fx(r#"[{"level":"error","msg":"pool exhausted"}]"#, |src| {
+        vec![
+            say(&generic_plan(src, json!({ "q": "checkout errors" }))),
+            say("Checkout fails: pool exhausted."),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    assert_eq!(requests(&fx).len(), 2);
+}
+
+#[tokio::test]
+async fn refused_refine_keeps_the_explore_results() {
+    let fx = fx(
+        r#"[{"level":"error","app":"checkout","msg":"pool exhausted"}]"#,
+        |src| {
+            let mut plan: Value =
+                serde_json::from_str(&generic_plan(src, json!({ "q": "list apps" })))
+                    .expect("plan json");
+            plan["calls"][0]["explore"] = json!(true);
+            let plan = plan.to_string();
+            vec![
+                say(&plan),
+                say("not json"),
+                say("Checkout fails: pool exhausted."),
+            ]
+        },
+    )
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    let step_list = steps(&fx, run_id).await;
+    assert_eq!(of_kind(&step_list, "fetch").len(), 1);
+
+    let briefs = of_kind(&step_list, "brief");
+    assert_eq!(briefs.len(), 1);
+    let limits = briefs[0]["limits"].as_array().expect("brief limits");
+    assert!(limits.iter().any(|limit| {
+        limit
+            .as_str()
+            .is_some_and(|limit| limit.starts_with("refine:"))
+    }));
+
+    assert_eq!(requests(&fx).len(), 3);
+}
+
+/// Runs an explore call then one refined call carrying `selector`, against a source answering
+/// `raw`; true when the selector ended on the map as an alias of `checkout`.
+async fn learns_after_refine(raw: &'static str, selector: &'static str) -> bool {
+    let fx = fx(raw, move |src| {
+        let mut plan: Value = serde_json::from_str(&generic_plan(src, json!({ "q": "list apps" })))
+            .expect("plan json");
+        plan["calls"][0]["explore"] = json!(true);
+        vec![
+            say(&plan.to_string()),
+            say(&json!({
+                "calls": [{
+                    "source": src,
+                    "tool": "search",
+                    "arguments": { "q": "app:checkout level:error" },
+                    "subject": "checkout",
+                    "signal": "errors",
+                    "selector": selector
+                }]
+            })
+            .to_string()),
+            say("Checkout fails: pool exhausted."),
+        ]
+    })
+    .await;
+    let run_id = open(&fx).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    basile_store::map::usable(&mut conn, std::slice::from_ref(&fx.source))
+        .await
+        .expect("usable aliases")
+        .iter()
+        .any(|alias| alias.selector == selector && alias.entity == "checkout")
+}
+
+// Memory poisoning by model output: a selector is stored only with the proof of its own call.
+#[tokio::test]
+async fn selector_without_data_is_not_learned() {
+    assert!(!learns_after_refine("[]", "app:checkout").await);
+}
+
+#[tokio::test]
+async fn selector_absent_from_the_arguments_is_not_learned() {
+    let raw = r#"[{"level":"error","app":"checkout","msg":"pool exhausted"}]"#;
+    assert!(!learns_after_refine(raw, "app:payments").await);
+}
+
+#[tokio::test]
 async fn archived_case_refuses_reopen_and_writes() {
     let fx = fx("unused", |_| vec![say("x")]).await;
     let run_id = open(&fx).await;

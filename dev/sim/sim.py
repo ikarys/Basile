@@ -1092,8 +1092,11 @@ def run_scenario(name: str, args) -> None:
         http_ok("PUT", f"{args.basile}/api/mcp/{source}/policy", data=policy, headers=hdrs(), jar=jar)
 
     # Learned aliases and cached source answers would carry one run's findings into the next:
-    # every run is measured cold.
-    psql_query(args.db, "TRUNCATE entity_alias, entity_relation, entity, source_cache, source_note")
+    # every run is measured cold, unless --warm measures what the previous run learned.
+    if args.warm:
+        psql_query(args.db, "TRUNCATE source_cache")
+    else:
+        psql_query(args.db, "TRUNCATE entity_alias, entity_relation, entity, source_cache, source_note")
 
     question = scenario["question"]
     question = question.replace("{day}", day.strftime("%d/%m"))
@@ -1123,10 +1126,10 @@ def run_scenario(name: str, args) -> None:
         time.sleep(5)
 
     print(case_id)
-    score_case(case_id, name, scenario, args.db, generic=args.generic)
+    score_case(case_id, name, scenario, args.db, generic=args.generic, warm=args.warm)
 
 
-def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool = False) -> None:
+def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool = False, warm: bool = False) -> None:
     case_id = validate_uuid(case_id)
     run_id = psql_query(db, f"select id from run where case_id = '{case_id}' order by created_at desc limit 1")
     if not run_id:
@@ -1202,7 +1205,7 @@ def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool =
     )
 
     seeded = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
-    record = {**result, "dirt": seeded.get("dirt", 0), "scale": seeded.get("scale", 0), "generic": generic, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
+    record = {**result, "dirt": seeded.get("dirt", 0), "scale": seeded.get("scale", 0), "generic": generic, "warm": warm, "scenario": name, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
     with RESULTS.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
 
@@ -1225,6 +1228,7 @@ def main() -> None:
     p_run.add_argument("--db", default="basile_sim")
     p_run.add_argument("--timeout", type=int, default=900)
     p_run.add_argument("--generic", action="store_true", help="hide the adapter tools to measure the generic path")
+    p_run.add_argument("--warm", action="store_true", help="keep what earlier runs learned (the source cache is still cleared)")
 
     p_score = sub.add_parser("score")
     p_score.add_argument("case_id")
