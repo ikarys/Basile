@@ -507,6 +507,8 @@ export const en = {
     noRetained: "None",
     pickLead: "Pick a lead",
     retained: (title: string) => `Retained lead: ${title}`,
+    closeSuggestion: (title: string) => `Is this the cause? ${title}. Closing keeps it as a precedent for later investigations.`,
+    closeWithLead: "Close with this lead",
     closedNotice: "This case is closed. Reopen it to ask more questions.",
     archivedNotice: "This case is archived and read-only. Open a new case to ask more questions.",
   },
