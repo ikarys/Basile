@@ -4178,6 +4178,54 @@ async fn pipeline_answers_from_a_brief() {
 }
 
 #[tokio::test]
+async fn pipeline_follow_up_reuses_the_plan_without_fetching() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("Kopia snapshots failed: disk full."),
+            say("The disk filled before the first failure."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let first = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("turn one");
+    let fetched = fx.mcp_calls.load(Ordering::SeqCst);
+
+    let second = follow_up_same_sources(&fx, first).await;
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
+
+    assert_eq!(&*get_run(&fx, second).await.status, "succeeded");
+    let kinds: Vec<String> = steps(&fx, second)
+        .await
+        .into_iter()
+        .map(|(_, kind, _)| kind)
+        .collect();
+    for skipped in ["plan", "fetch", "brief"] {
+        assert!(!kinds.iter().any(|k| k == skipped), "{kinds:?}");
+    }
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), fetched);
+    let sent = requests(&fx);
+    assert_eq!(
+        sent.len(),
+        3,
+        "plan and synthesis, then the follow-up's synthesis only"
+    );
+    assert!(tool_names(&sent[2]).contains(&"limier_fetch".to_string()));
+    let replayed = sent[2]["messages"].as_array().expect("messages");
+    assert!(
+        replayed.iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Kopia snapshots failed"))),
+        "the first turn's answer is replayed"
+    );
+}
+
+#[tokio::test]
 async fn a_plan_without_entities_sweeps_every_stream() {
     let fx = logs_fx(|src| {
         vec![
