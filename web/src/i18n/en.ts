@@ -389,6 +389,9 @@ export const en = {
     sending: "Sending…",
     stop: "Stop",
     stopping: "Stopping…",
+    dig: "Dig deeper",
+    digHint:
+      "Let the agent query the sources again for this follow-up. Send answers from the evidence already gathered.",
     viewerOnly: "Operators ask questions. Ask a team operator to run this for you; you can read the team's conversations in History.",
   },
   caseView: {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   HttpError,
   askableTeams,
@@ -710,8 +710,7 @@ export default function Conversation({
   const length = Array.from(question.trim()).length;
   const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null && !closed;
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
+  const submit = async (dig = false) => {
     if (!valid || busy) return;
     setBusy(true);
     setError(null);
@@ -722,7 +721,7 @@ export default function Conversation({
         setQuestion("");
         onOpen(`/cases/${encodeURIComponent(opened.id)}`);
       } else {
-        await followUp(me.csrf_token, id, question.trim(), connectors);
+        await followUp(me.csrf_token, id, question.trim(), connectors, dig);
         setQuestion("");
         await refresh();
       }
@@ -858,7 +857,13 @@ export default function Conversation({
           <p className="border-t border-rule px-6 py-4 text-center text-[13px] text-drift">{t.caseView.discoveryNotice}</p>
         )}
         {canAsk && (
-          <form onSubmit={submit} className="border-t border-rule px-6 py-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+            className="border-t border-rule px-6 py-4"
+          >
             <div className="mx-auto max-w-3xl">
               {id === null && teams.length > 1 && (
                 <label className="mb-3 block text-[13px] text-drift">
@@ -914,13 +919,26 @@ export default function Conversation({
                     {cancelling ? t.ask.stopping : t.ask.stop}
                   </button>
                 ) : (
-                  <button
-                    type="submit"
-                    disabled={!valid || busy}
-                    className="rounded-md bg-signal px-4 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50"
-                  >
-                    {busy ? t.ask.sending : t.ask.send}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {id !== null && (
+                      <button
+                        type="button"
+                        onClick={() => void submit(true)}
+                        disabled={!valid || busy}
+                        title={t.ask.digHint}
+                        className="rounded-md border border-rule px-4 py-1.5 text-sm text-fog hover:bg-deck disabled:opacity-50"
+                      >
+                        {t.ask.dig}
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={!valid || busy}
+                      className="rounded-md bg-signal px-4 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50"
+                    >
+                      {busy ? t.ask.sending : t.ask.send}
+                    </button>
+                  </div>
                 )}
               </div>
               {error && (

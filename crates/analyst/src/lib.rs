@@ -76,6 +76,8 @@ fact found in none is unknown.
 - When a fact the answer needs is missing (another entity, signal or period), call \
 `limier_fetch` with the plan's fields; window and sources default to the plan's. At most two \
 calls; each returns a new brief. Never call it to confirm a fact the brief already shows.
+- When `limier_fetch` is not among your tools, a fact the alerts and briefs lack is unknown: \
+name it and suggest digging, which lets you fetch it.
 - `evidence_search` reads the raw of one evidence row; at most three calls, for a detail the brief \
 names but does not show.
 - When the sources show nothing wrong while the alert fires, say so: the rule or its data may be \

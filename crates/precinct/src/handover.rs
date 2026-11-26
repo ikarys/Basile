@@ -79,6 +79,7 @@ pub async fn after(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         serde_json::to_value(budget)?,
         &map,
         &leads,
+        false,
     )
     .await?
     else {

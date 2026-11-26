@@ -84,6 +84,10 @@ struct FollowUpBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
+    /// Let the agent fetch new data; without it a follow-up answers from the evidence already
+    /// gathered.
+    #[serde(default)]
+    dig: bool,
 }
 
 /// The asker's UTC offset, if it is one a real clock can show (UTC-14:00 to UTC+14:00).
@@ -268,6 +272,7 @@ async fn follow_up(
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
         &leads,
+        !body.dig,
     )
     .await?
     {
