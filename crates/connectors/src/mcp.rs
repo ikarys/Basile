@@ -33,6 +33,8 @@ pub struct McpServer {
 struct Rest {
     api: crate::rest::RestApi,
     client: reqwest::Client,
+    /// The exchanged Azure access token and the instant it stops being used; never logged.
+    azure: tokio::sync::Mutex<Option<(String, std::time::Instant)>>,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -168,6 +170,7 @@ pub fn from_yaml(
                 Some(Arc::new(Rest {
                     api,
                     client: crate::rest::client()?,
+                    azure: Default::default(),
                 }))
             }
             None => None,
@@ -291,8 +294,45 @@ impl McpServer {
         self.rest = Some(Arc::new(Rest {
             api,
             client: crate::rest::client()?,
+            azure: Default::default(),
         }));
         Ok(self)
+    }
+
+    async fn azure_access(
+        &self,
+        rest: &Rest,
+        tenant: &str,
+        client_id: &str,
+    ) -> anyhow::Result<String> {
+        let mut cache = rest.azure.lock().await;
+        if let Some((token, until)) = cache.as_ref()
+            && *until > std::time::Instant::now()
+        {
+            return Ok(token.clone());
+        }
+
+        let secret = self.token.clone().ok_or_else(|| {
+            anyhow::anyhow!("mcp server {}: azure source has no client secret", self.id)
+        })?;
+        let (access, lifetime) = crate::rest::azure_token(
+            &rest.client,
+            crate::rest::AZURE_AUTHORITY,
+            tenant,
+            client_id,
+            &secret,
+            // The source URL carries the subscription path; the token audience is the host alone.
+            &format!(
+                "{}/.default",
+                reqwest::Url::parse(&self.url)?
+                    .origin()
+                    .ascii_serialization()
+            ),
+        )
+        .await?;
+        let until = std::time::Instant::now() + lifetime.saturating_sub(Duration::from_secs(120));
+        *cache = Some((access.clone(), until));
+        Ok(access)
     }
 
     /// Whether a token is sent; the token itself never leaves this type.
@@ -458,9 +498,15 @@ impl McpServer {
         args: serde_json::Map<String, serde_json::Value>,
     ) -> anyhow::Result<serde_json::Value> {
         if let Some(rest) = &self.rest {
+            let token = match &rest.api.auth {
+                crate::rest::AuthScheme::Azure { tenant, client_id } => {
+                    Some(self.azure_access(rest, tenant, client_id).await?)
+                }
+                _ => self.token.clone(),
+            };
             return rest
                 .api
-                .call(&rest.client, &self.url, self.token.as_deref(), name, args)
+                .call(&rest.client, &self.url, token.as_deref(), name, args)
                 .await;
         }
 
