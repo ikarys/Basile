@@ -6,6 +6,7 @@ import {
   addAlias,
   fetchDiscoveries,
   fetchMap,
+  runAlertCorrelation,
   startDiscovery,
   updateAlias,
   updateNote,
@@ -323,6 +324,7 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
   const [add, setAdd] = useState({ entity: "", kind: "service", source: "", selector: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [correlation, setCorrelation] = useState<{ teams: number; pairs: number } | null>(null);
 
   const load = useCallback(
     (signal?: AbortSignal) =>
@@ -393,6 +395,17 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
     }
   };
 
+  const correlate = async () => {
+    setBusy(true);
+    try {
+      setCorrelation(await runAlertCorrelation(me.csrf_token));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const filterSelect = (key: "source" | "origin" | "status", title: string, options: [string, string][]) => (
     <div>
       <label htmlFor={`map-${key}`} className="mb-1 block text-[13px] text-drift">
@@ -430,6 +443,19 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
       {overview && sources.length === 0 && (
         <p className="mt-6 rounded-xl border border-dashed border-rule p-6 text-sm text-fog">{m.noSources}</p>
       )}
+
+      <h2 className="mb-2 mt-8 font-display text-lg">{m.correlationTitle}</h2>
+      <p className="mb-3 text-sm text-drift">{m.correlationHint}</p>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={busy} onClick={() => void correlate()} className={PRIMARY}>
+          {m.correlationRun}
+        </button>
+        {correlation && (
+          <span role="status" className="text-sm text-drift">
+            {m.correlationDone(correlation.pairs, correlation.teams)}
+          </span>
+        )}
+      </div>
 
       {overview && sources.length > 0 && (
         <>

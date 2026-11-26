@@ -550,3 +550,107 @@ async fn recurrence_of_the_rules_reaches_the_question_as_evidence() {
         "{question}"
     );
 }
+
+#[tokio::test]
+async fn correlation_is_platform_admin_only_and_reaches_the_alert_evidence() {
+    let state = state_with_llm().await;
+    let team = new_team(&state).await;
+
+    for k in 0..5 {
+        let t = chrono::Utc::now() - chrono::Duration::days(20 - k);
+        let fingerprint = Uuid::new_v4().simple().to_string()[..16].to_string();
+        sqlx::query(
+            "INSERT INTO alert (team_id, fingerprint, alertname, status, labels, annotations, starts_at, ends_at) \
+             VALUES ($1, $2, $3, 'resolved', '{}', '{}', $4, $4 + interval '1 hour')",
+        )
+        .bind(team)
+        .bind(&fingerprint)
+        .bind("DiskAlmostFull")
+        .bind(t)
+        .execute(&state.pool)
+        .await
+        .expect("query");
+
+        let backup_fingerprint = Uuid::new_v4().simple().to_string()[..16].to_string();
+        sqlx::query(
+            "INSERT INTO alert (team_id, fingerprint, alertname, status, labels, annotations, starts_at, ends_at) \
+             VALUES ($1, $2, $3, 'resolved', '{}', '{}', $4, $4 + interval '1 hour')",
+        )
+        .bind(team)
+        .bind(&backup_fingerprint)
+        .bind("BackupFailed")
+        .bind(t + chrono::Duration::minutes(3))
+        .execute(&state.pool)
+        .await
+        .expect("query");
+    }
+
+    let team_admin = Access {
+        platform_admin: false,
+        memberships: vec![Membership {
+            team_id: team,
+            role: TeamRole::TeamAdmin,
+        }],
+    };
+    let (_, cookie, csrf) = login_with(&state, &team_admin, HOUR).await;
+    let resp = request(
+        state.clone(),
+        post_with_cookie(
+            "/api/analytics/alert-correlation",
+            &cookie,
+            Some(csrf.as_str()),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let platform_admin = Access {
+        platform_admin: true,
+        memberships: vec![],
+    };
+    let (subject, cookie, csrf) = login_with(&state, &platform_admin, HOUR).await;
+    let resp = request(
+        state.clone(),
+        post_with_cookie(
+            "/api/analytics/alert-correlation",
+            &cookie,
+            Some(csrf.as_str()),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    assert!(body["pairs"].as_u64() >= Some(1));
+
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_event WHERE action = 'analytics.alert_correlation' AND actor = $1",
+    )
+    .bind(subject)
+    .fetch_one(&state.pool)
+    .await
+    .expect("query");
+    assert!(count >= 1);
+
+    let token = admin_token(&state, team).await;
+    let group = format!("g-{}", Uuid::new_v4().simple());
+    let starts_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let fingerprint = Uuid::new_v4().simple().to_string()[..16].to_string();
+    let body = notification(&group, &starts_at, &fingerprint, "firing");
+    let resp = request(state.clone(), alerts_post(Some(&token), &body)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let evidence: String = sqlx::query_scalar(
+        r#"SELECT e.raw FROM evidence e JOIN "case" c ON c.id = e.case_id WHERE c.team_id = $1 AND c.alert_group = $2 AND e.tool = 'alert_history'"#,
+    )
+    .bind(team)
+    .bind(&group)
+    .fetch_one(&state.pool)
+    .await
+    .expect("query");
+    assert!(
+        evidence.contains(
+            "BackupFailed started within 10 minutes after DiskAlmostFull in 5 of 5 episodes"
+        ),
+        "{evidence}"
+    );
+}

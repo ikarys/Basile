@@ -4,6 +4,7 @@ use crate::cases::scrub;
 use crate::db;
 use crate::sessions::{hash_token, random_hex};
 use basile_domain::alert::{Alert, RuleStats};
+use basile_domain::correlation::{CoFiring, Firing};
 use chrono::{DateTime, Utc};
 use rango::Result;
 use serde::Serialize;
@@ -220,4 +221,108 @@ fn scrubbed_json(map: &BTreeMap<String, String>) -> String {
     }
 
     serde_json::Value::Object(obj).to_string()
+}
+
+/// Teams with at least one alert that started since `since`.
+pub async fn teams_with_alerts(conn: &mut PgConnection, since: DateTime<Utc>) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT DISTINCT team_id FROM alert WHERE starts_at >= $1 ORDER BY team_id",
+    )
+    .bind(since)
+    .fetch_all(conn)
+    .await
+    .map_err(db)
+}
+
+/// The team's alert starts since `since`, oldest first.
+pub async fn firings(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    since: DateTime<Utc>,
+) -> Result<Vec<Firing>> {
+    let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT alertname, starts_at FROM alert WHERE team_id = $1 AND starts_at >= $2 ORDER BY starts_at",
+    )
+    .bind(team_id)
+    .bind(since)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(alertname, starts_at)| Firing {
+            alertname,
+            starts_at,
+        })
+        .collect())
+}
+
+/// Replace the team's stored co-firing pairs by `pairs`.
+///
+/// Run it in a transaction so readers never see the team without pairs.
+pub async fn replace_co_firing(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    pairs: &[CoFiring],
+    computed_at: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query("DELETE FROM alert_co_firing WHERE team_id = $1")
+        .bind(team_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    if !pairs.is_empty() {
+        let leaders: Vec<String> = pairs.iter().map(|pair| pair.leader.clone()).collect();
+        let followers: Vec<String> = pairs.iter().map(|pair| pair.follower.clone()).collect();
+        let together: Vec<i64> = pairs.iter().map(|pair| pair.together).collect();
+        let leader_episodes: Vec<i64> = pairs.iter().map(|pair| pair.leader_episodes).collect();
+        let lifts: Vec<f64> = pairs.iter().map(|pair| pair.lift).collect();
+        sqlx::query(
+            "INSERT INTO alert_co_firing (team_id, leader, follower, together, leader_episodes, lift, computed_at) \
+             SELECT $1, l, f, t, e, x, $7 FROM unnest($2::text[], $3::text[], $4::int8[], $5::int8[], $6::float8[]) AS u(l, f, t, e, x)",
+        )
+        .bind(team_id)
+        .bind(leaders)
+        .bind(followers)
+        .bind(together)
+        .bind(leader_episodes)
+        .bind(lifts)
+        .bind(computed_at)
+        .execute(conn)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// The team's stored pairs that involve one of `alertnames`, strongest first, at most `limit`.
+pub async fn co_firing_for(
+    conn: &mut PgConnection,
+    team_id: Uuid,
+    alertnames: &[String],
+    limit: i64,
+) -> Result<Vec<CoFiring>> {
+    let rows: Vec<(String, String, i64, i64, f64)> = sqlx::query_as(
+        "SELECT leader, follower, together, leader_episodes, lift FROM alert_co_firing \
+         WHERE team_id = $1 AND (leader = ANY($2) OR follower = ANY($2)) \
+         ORDER BY lift DESC, leader, follower LIMIT $3",
+    )
+    .bind(team_id)
+    .bind(alertnames.to_vec())
+    .bind(limit)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(leader, follower, together, leader_episodes, lift)| CoFiring {
+                leader,
+                follower,
+                together,
+                leader_episodes,
+                lift,
+            },
+        )
+        .collect())
 }
