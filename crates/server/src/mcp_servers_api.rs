@@ -25,6 +25,17 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mcp-servers", get(list).post(create))
         .route("/api/mcp-servers/test", post(test))
         .route("/api/mcp-servers/{id}", put(update).delete(remove))
+        .route("/api/catalogue", get(catalogue))
+}
+
+/// The shipped read-only connectors; enabling one is a `POST /api/mcp-servers` with its `rest`.
+async fn catalogue(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<&'static [basile_connectors::catalogue::Entry]>> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    Ok(Json(basile_connectors::catalogue::entries()))
 }
 
 #[derive(Deserialize)]

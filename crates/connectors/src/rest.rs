@@ -826,6 +826,17 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_cannot_ask_for_another_method() {
+        // GET only by construction: there is no method field, and an unknown field is refused.
+        for json in [
+            r#"{"tools":[{"name":"x","path":"/x","method":"POST"}]}"#,
+            r#"{"method":"DELETE","tools":[{"name":"x","path":"/x"}]}"#,
+        ] {
+            assert!(serde_json::from_str::<RestApi>(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
     fn tools_schema_is_closed_and_required() {
         let api = RestApi {
             auth: AuthScheme::Bearer,

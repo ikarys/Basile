@@ -675,6 +675,16 @@ export const fr: Messages = {
     restAuth: "Authentification",
     restAuthBearer: "Authorization: Bearer <key>",
     restAuthGenieKey: "Authorization: GenieKey <key> (Opsgenie)",
+    restAuthAzure: "Principal de service Azure (client credentials)",
+    azureTenant: "ID du tenant",
+    azureClientId: "ID client",
+    apiKeyHintAzure:
+      "Le secret client d'un principal de service avec le rôle Reader. Stocké chiffré, jamais réaffiché.",
+    catalogueTitle: "Catalogue",
+    catalogueHint:
+      "Connecteurs en lecture seule fournis avec Basile. Basile n'envoie que des requêtes GET ; donnez-lui aussi un compte en lecture seule.",
+    catalogueAccount: "Compte :",
+    catalogueEnable: "Activer",
     restTools: "Opérations GET",
     restToolsHint:
       "Chaque opération devient un outil : un chemin fixe sous l'URL, et les paramètres de requête que l'agent peut remplir. Un paramètre obligatoire doit toujours être fourni par l'agent.",

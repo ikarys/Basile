@@ -74,6 +74,9 @@ async fn non_admin_is_forbidden() {
     let (status, _) = send(&state, &user, Method::GET, "/api/mcp-servers", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    let (status, _) = send(&state, &user, Method::GET, "/api/catalogue", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     let form = r#"{"id":"denied","name":"Denied","url":"http://127.0.0.1:9/mcp"}"#;
     let (status, _) = send(&state, &user, Method::POST, "/api/mcp-servers", Some(form)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -520,4 +523,61 @@ async fn rest_source_with_a_bad_path_is_refused() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "test {path}");
     }
+}
+
+#[tokio::test]
+async fn admin_enables_a_catalogue_entry_through_the_create_route() {
+    let state = state().await;
+    let admin = admin(&state).await;
+
+    let (status, catalogue) = send(&state, &admin, Method::GET, "/api/catalogue", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = catalogue
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["opsgenie", "argocd", "azure"]);
+
+    let opsgenie = &catalogue[0];
+    let id = format!("og-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let body = json!({
+        "id": id,
+        "name": opsgenie["name"],
+        "url": "http://127.0.0.1:9",
+        "rest": opsgenie["rest"],
+        "api_key": "genie-s3cret"
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert_eq!(value["kind"], "rest");
+    assert!(!value.to_string().contains("genie-s3cret"));
+
+    // An Azure entry needs the operator's tenant and client id; the shipped empty ones are refused.
+    let azure = &catalogue[2];
+    let body = json!({
+        "id": format!("az-{}", &Uuid::new_v4().simple().to_string()[..10]),
+        "name": azure["name"],
+        "url": "http://127.0.0.1:9",
+        "rest": azure["rest"],
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

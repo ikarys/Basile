@@ -667,6 +667,16 @@ export const en = {
     restAuth: "Authentication",
     restAuthBearer: "Authorization: Bearer <key>",
     restAuthGenieKey: "Authorization: GenieKey <key> (Opsgenie)",
+    restAuthAzure: "Azure service principal (client credentials)",
+    azureTenant: "Tenant ID",
+    azureClientId: "Client ID",
+    apiKeyHintAzure:
+      "The client secret of a service principal with the Reader role. Stored encrypted; never shown again.",
+    catalogueTitle: "Catalogue",
+    catalogueHint:
+      "Read-only connectors shipped with Basile. Basile only sends GET requests; give it a read-only account as well.",
+    catalogueAccount: "Account:",
+    catalogueEnable: "Enable",
     restTools: "GET operations",
     restToolsHint:
       "Each operation becomes a tool: a fixed path under the URL, and the query parameters the agent may fill. A required parameter must always be given by the agent.",
