@@ -1167,6 +1167,7 @@ async fn add_run_in_tx(
         json!({}),
         "",
         "",
+        false,
     )
     .await
     .unwrap();
@@ -1939,6 +1940,7 @@ async fn question_payload_carries_leads() {
         json!({}),
         "MAP",
         "L-1 open",
+        false,
     )
     .await
     .unwrap();

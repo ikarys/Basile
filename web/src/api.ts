@@ -637,11 +637,18 @@ export const openCase = (csrf: string, teamId: string, question: string, connect
     connectors,
     utc_offset: utcOffset(),
   });
-export const followUp = (csrf: string, caseId: string, question: string, connectors: string[]) =>
+export const followUp = (
+  csrf: string,
+  caseId: string,
+  question: string,
+  connectors: string[],
+  dig = false,
+) =>
   send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, {
     question,
     connectors,
     utc_offset: utcOffset(),
+    dig,
   });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);
