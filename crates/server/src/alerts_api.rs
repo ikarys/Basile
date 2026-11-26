@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use basile_domain::alert::{Notification, question, recurrence};
+use basile_domain::correlation::{co_firing, render};
 use basile_domain::policy::{Action, Scope};
 use basile_forensics::{cap, digest, redact};
 use basile_precinct::toolset::{
@@ -34,6 +35,12 @@ const QUESTION_MAX_CHARS: usize = 4_000;
 const RECURRENCE_DAYS: i64 = 30;
 // A batch can name up to 200 rules with long names; the question must stay readable.
 const RECURRENCE_MAX_CHARS: usize = 2_000;
+/// History the correlation analysis reads.
+const CORRELATION_DAYS: i64 = 90;
+/// How soon after a rule another one must start to count as firing with it.
+const CORRELATION_WINDOW_MINUTES: i64 = 10;
+/// Pairs shown to one alert investigation.
+const CORRELATION_MAX_PAIRS: i64 = 10;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -45,6 +52,7 @@ pub fn routes() -> Router<AppState> {
             "/api/teams/{id}/alert-webhook",
             get(show).post(rotate).delete(remove),
         )
+        .route("/api/analytics/alert-correlation", post(correlate))
 }
 
 /// Team admins can read webhook status; the bearer token itself is not returned.
@@ -257,8 +265,9 @@ async fn ingest(
     Ok(StatusCode::OK)
 }
 
-/// Store how the batch's rules behaved over the last days as evidence of the run and point the
-/// question at it: in pipeline mode the model only sees what the question and the run bring.
+/// Store how the batch's rules behaved over the last days, and which rules usually fire with
+/// them, as evidence of the run and point the question at it: in pipeline mode the model only
+/// sees what the question and the run bring.
 async fn add_recurrence(
     conn: &mut PgConnection,
     team_id: Uuid,
@@ -275,7 +284,20 @@ async fn add_recurrence(
 
     let since = Utc::now() - Duration::days(RECURRENCE_DAYS);
     let stats = alerts::rule_stats(conn, team_id, &names, since).await?;
-    let (raw, truncated) = cap(&recurrence(&stats, RECURRENCE_DAYS), RECURRENCE_MAX_CHARS);
+    let pairs = alerts::co_firing_for(conn, team_id, &names, CORRELATION_MAX_PAIRS).await?;
+    let text = [
+        recurrence(&stats, RECURRENCE_DAYS),
+        render(
+            &pairs,
+            &names,
+            Duration::minutes(CORRELATION_WINDOW_MINUTES),
+        ),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let (raw, truncated) = cap(&text, RECURRENCE_MAX_CHARS);
     if raw.is_empty() {
         return Ok(());
     }
@@ -302,4 +324,45 @@ async fn add_recurrence(
 
     cases::append_question(conn, run_id, &format!("\n\n[E-{evidence_id}] {raw}")).await?;
     Ok(())
+}
+
+/// Recompute, for every team, which alert rules fire together. Platform admins only: it reads
+/// every team's alerts (broken access control).
+// ponytail: synchronous, and a team's whole window is loaded in memory; move it to the job
+// queue when one request no longer holds it.
+async fn correlate(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Value>> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let now = Utc::now();
+    let since = now - Duration::days(CORRELATION_DAYS);
+    let window = Duration::minutes(CORRELATION_WINDOW_MINUTES);
+    let mut tx = begin(&state.pool).await?;
+    let teams = alerts::teams_with_alerts(&mut tx, since).await?;
+    let mut pairs = 0;
+    for team_id in &teams {
+        let firings = alerts::firings(&mut tx, *team_id, since).await?;
+        let found = co_firing(&firings, window);
+        alerts::replace_co_firing(&mut tx, *team_id, &found, now).await?;
+        pairs += found.len();
+    }
+    audit::record(
+        &mut tx,
+        NewAuditEvent {
+            actor: &user.principal.subject,
+            actor_name: &user.principal.name,
+            action: AuditAction::AlertCorrelationRun,
+            target: "alert_correlation",
+            outcome: Outcome::Ok,
+            details: json!({
+                "teams": teams.len(),
+                "pairs": pairs
+            }),
+        },
+    )
+    .await?;
+    commit(tx).await?;
+    Ok(Json(json!({
+        "teams": teams.len(),
+        "pairs": pairs
+    })))
 }

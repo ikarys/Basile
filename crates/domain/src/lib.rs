@@ -27,6 +27,7 @@ macro_rules! string_enum {
 pub mod alert;
 pub mod citations;
 pub mod confidence;
+pub mod correlation;
 pub mod investigation;
 pub mod memory;
 pub mod password;

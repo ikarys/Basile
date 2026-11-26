@@ -773,6 +773,8 @@ export const updateNote = (
 ) => send("PUT", `/api/map/notes/${encodeURIComponent(source)}`, csrf, body);
 export const startDiscovery = (csrf: string, connectors: string[]) =>
   send<{ case_id: string; run_id: string }>("POST", "/api/map/discoveries", csrf, { connectors });
+export const runAlertCorrelation = (csrf: string) =>
+  send<{ teams: number; pairs: number }>("POST", "/api/analytics/alert-correlation", csrf);
 export const fetchDiscoveries = (signal?: AbortSignal) =>
   getJson<DiscoverySummary[]>("/api/map/discoveries", signal);
 

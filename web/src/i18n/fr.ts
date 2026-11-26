@@ -335,6 +335,12 @@ export const fr: Messages = {
     discoveryStarting: "Démarrage…",
     discoveryPast: "Découvertes passées",
     discoveryNone: "Aucune découverte pour l'instant.",
+    correlationTitle: "Corrélation d'alertes",
+    correlationHint:
+      "Compte quelles règles d'alerte se déclenchent ensemble sur les 90 derniers jours de chaque équipe. Les enquêtes d'alerte lisent ensuite les paires qui concernent leurs règles.",
+    correlationRun: "Lancer l'analyse",
+    correlationDone: (pairs: number, teams: number) =>
+      `${pairs} ${pairs === 1 ? "paire trouvée" : "paires trouvées"} sur ${teams} ${teams === 1 ? "équipe" : "équipes"}.`,
     noSources: "Aucune source de données n'est encore connectée.",
     notesTitle: "Notes par source",
     noNote: "Pas encore de note.",

@@ -198,6 +198,15 @@ async fn every_api_route_requires_a_session() {
             "/api/teams/x/alert-webhook",
             get("/api/teams/x/alert-webhook"),
         ),
+        ("/api/catalogue", get("/api/catalogue")),
+        (
+            "/api/analytics/alert-correlation (POST)",
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/analytics/alert-correlation")
+                .body(axum::body::Body::empty())
+                .expect("build request"),
+        ),
         (
             "/api/alerts (POST)",
             axum::http::Request::builder()

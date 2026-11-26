@@ -327,6 +327,12 @@ export const en = {
     discoveryStarting: "Starting…",
     discoveryPast: "Past discoveries",
     discoveryNone: "No discovery yet.",
+    correlationTitle: "Alert correlation",
+    correlationHint:
+      "Counts which alert rules fire together over the last 90 days of every team. Alert investigations then read the pairs that concern their rules.",
+    correlationRun: "Run the analysis",
+    correlationDone: (pairs: number, teams: number) =>
+      `${pairs} ${pairs === 1 ? "pair" : "pairs"} found across ${teams} ${teams === 1 ? "team" : "teams"}.`,
     noSources: "No data sources are connected yet.",
     notesTitle: "Notes per source",
     noNote: "No note yet.",
