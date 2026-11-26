@@ -11,9 +11,9 @@ default:
   @just --list
 
 # check that the shared dev Postgres is up
-# CI provides its own Postgres service instead of devpg
+# CI provides its own Postgres service, and a machine without Docker a native one (README)
 db-check:
-  @[ -n "${CI:-}" ] || docker exec devpg pg_isready -q || (echo "devpg is down: run 'just up' in ~/workspace/dev-postgres" && exit 1)
+  @[ -n "${CI:-}" ] || ! command -v docker >/dev/null || docker exec devpg pg_isready -q || (echo "devpg is down: run 'just up' in ~/workspace/dev-postgres" && exit 1)
 
 # apply migrations to the dev database
 migrate: db-check

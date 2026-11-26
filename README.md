@@ -66,6 +66,21 @@ just lint
 just sim-down
 ```
 
+### Without Docker
+
+Basile needs PostgreSQL (CI tests on 17), not Docker. Install it natively, create a role and two databases, and point `just` at them; `just dev` and `just test` then run as above (the `sim-*` recipes still need Docker):
+
+```sh
+sudo apt install postgresql        # or: brew install postgresql@17 && brew services start postgresql@17
+sudo -u postgres psql -c "create role dev login createdb password 'dev'"
+createdb -h 127.0.0.1 -U dev basile
+createdb -h 127.0.0.1 -U dev basile_test
+export DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile
+export TEST_DATABASE_URL=postgres://dev:dev@127.0.0.1:5432/basile_test
+```
+
+The database check is skipped when the `docker` command is absent; migrations still fail with a clear error if the database is unreachable. The two URLs can also go in `.env`.
+
 `just` reads a local `.env` (copy `.env.example`). Configuration:
 
 - `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI). AI features are off when unset.
