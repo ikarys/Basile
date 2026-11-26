@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import type { McpServerForm, McpServerTest, McpServerView, Me, RestApi } from "./api";
+import type {
+  CatalogueEntry,
+  McpServerForm,
+  McpServerTest,
+  McpServerView,
+  Me,
+  RestApi,
+} from "./api";
 import {
   createMcpServer,
   deleteMcpServer,
+  fetchCatalogue,
   fetchMcpServers,
   testMcpServer,
   updateMcpServer,
@@ -59,6 +67,14 @@ function parseAllowedTools(value: string): string[] | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   return lines.length === 0 ? null : lines;
+}
+
+function authFields(
+  auth: RestApi["auth"] | undefined,
+): { scheme: "bearer" | "geniekey" | "azure"; tenant: string; clientId: string } {
+  if (auth === undefined) return { scheme: "bearer", tenant: "", clientId: "" };
+  if (typeof auth === "string") return { scheme: auth, tenant: "", clientId: "" };
+  return { scheme: "azure", tenant: auth.azure.tenant, clientId: auth.azure.client_id };
 }
 
 function ServerCard({
@@ -236,8 +252,11 @@ export default function McpServers({ me }: { me: Me }) {
   const [apiKey, setApiKey] = useState("");
   const [keyMode, setKeyMode] = useState<KeyMode>("keep");
   const [kind, setKind] = useState<"mcp" | "rest">("mcp");
-  const [restAuth, setRestAuth] = useState<"bearer" | "geniekey">("bearer");
+  const [restAuth, setRestAuth] = useState<"bearer" | "geniekey" | "azure">("bearer");
+  const [azureTenant, setAzureTenant] = useState("");
+  const [azureClientId, setAzureClientId] = useState("");
   const [restTools, setRestTools] = useState<RestTool[]>([]);
+  const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -277,6 +296,17 @@ export default function McpServers({ me }: { me: Me }) {
     };
   }, [loadServers]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchCatalogue(controller.signal)
+      .then(setCatalogue)
+      .catch(() => undefined);
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
+
   const openCreate = () => {
     setId("");
     setName("");
@@ -289,6 +319,8 @@ export default function McpServers({ me }: { me: Me }) {
     setKeyMode("keep");
     setKind("mcp");
     setRestAuth("bearer");
+    setAzureTenant("");
+    setAzureClientId("");
     setRestTools([]);
     setFormError(null);
     setFormTestResult(null);
@@ -306,11 +338,26 @@ export default function McpServers({ me }: { me: Me }) {
     setApiKey("");
     setKeyMode("keep");
     setKind(server.kind);
-    setRestAuth(server.rest?.auth ?? "bearer");
+    const auth = authFields(server.rest?.auth);
+    setRestAuth(auth.scheme);
+    setAzureTenant(auth.tenant);
+    setAzureClientId(auth.clientId);
     setRestTools(server.rest?.tools ?? []);
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "edit", server });
+  };
+
+  const openFromCatalogue = (entry: CatalogueEntry) => {
+    openCreate();
+    setName(entry.name);
+    setUrl(entry.url);
+    setKind("rest");
+    setRestTools(entry.rest.tools);
+    const auth = authFields(entry.rest.auth);
+    setRestAuth(auth.scheme);
+    setAzureTenant(auth.tenant);
+    setAzureClientId(auth.clientId);
   };
 
   const handleTestServer = async (server: McpServerView) => {
@@ -371,7 +418,13 @@ export default function McpServers({ me }: { me: Me }) {
         setFormError(t.mcpServers.restToolsInvalid);
         return null;
       }
-      rest = { auth: restAuth, tools: restTools };
+      rest = {
+        auth:
+          restAuth === "azure"
+            ? { azure: { tenant: azureTenant.trim(), client_id: azureClientId.trim() } }
+            : restAuth,
+        tools: restTools,
+      };
     }
 
     const payload: McpServerForm = {
@@ -517,6 +570,39 @@ export default function McpServers({ me }: { me: Me }) {
         )}
       </header>
 
+      {!form && catalogue.length > 0 && (
+        <section aria-labelledby="catalogue-title" className="mt-6">
+          <h2 id="catalogue-title" className="text-[15px] font-medium text-fog">
+            {t.mcpServers.catalogueTitle}
+          </h2>
+          <p className="mt-1 text-[13px] text-drift">{t.mcpServers.catalogueHint}</p>
+          <ul className="mt-3 grid gap-3 sm:grid-cols-3">
+            {catalogue.map((entry) => (
+              <li
+                key={entry.id}
+                className="flex flex-col rounded-lg border border-rule bg-harbor/60 p-4"
+              >
+                <h3 className="text-sm font-medium text-fog">{entry.name}</h3>
+                <p className="mt-1 text-[13px] text-drift">{entry.description}</p>
+                <p className="mt-2 text-[13px] text-drift">
+                  <span className="text-fog">{t.mcpServers.catalogueAccount}</span> {entry.account}
+                </p>
+                <div className="mt-auto pt-3">
+                  <button
+                    type="button"
+                    onClick={() => openFromCatalogue(entry)}
+                    disabled={loading}
+                    className={PRIMARY_BUTTON}
+                  >
+                    {t.mcpServers.catalogueEnable}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {servers && servers.length > 0 && (
         <div role="search" className="mt-4 flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1">
@@ -660,14 +746,48 @@ export default function McpServers({ me }: { me: Me }) {
                     name="rest_auth"
                     value={restAuth}
                     onChange={(event) =>
-                      setRestAuth(event.target.value as "bearer" | "geniekey")
+                      setRestAuth(event.target.value as "bearer" | "geniekey" | "azure")
                     }
                     className={`mt-1 ${FIELD}`}
                   >
                     <option value="bearer">{t.mcpServers.restAuthBearer}</option>
                     <option value="geniekey">{t.mcpServers.restAuthGenieKey}</option>
+                    <option value="azure">{t.mcpServers.restAuthAzure}</option>
                   </select>
                 </div>
+
+                {restAuth === "azure" && (
+                  <>
+                    <div>
+                      <label htmlFor="mcp-server-azure-tenant" className="text-[13px] text-drift">
+                        {t.mcpServers.azureTenant}
+                      </label>
+                      <input
+                        id="mcp-server-azure-tenant"
+                        name="azure_tenant"
+                        value={azureTenant}
+                        onChange={(event) => setAzureTenant(event.target.value)}
+                        required
+                        maxLength={64}
+                        className={`mt-1 ${FIELD}`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="mcp-server-azure-client-id" className="text-[13px] text-drift">
+                        {t.mcpServers.azureClientId}
+                      </label>
+                      <input
+                        id="mcp-server-azure-client-id"
+                        name="azure_client_id"
+                        value={azureClientId}
+                        onChange={(event) => setAzureClientId(event.target.value)}
+                        required
+                        maxLength={64}
+                        className={`mt-1 ${FIELD}`}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <fieldset className="sm:col-span-2">
                   <legend className="text-[13px] text-drift">{t.mcpServers.restTools}</legend>
@@ -778,7 +898,9 @@ export default function McpServers({ me }: { me: Me }) {
                         <p className="mt-1 text-[13px] text-drift">
                           {kind === "rest" && restAuth === "geniekey"
                             ? t.mcpServers.apiKeyHintGenieKey
-                            : t.mcpServers.apiKeyHint}
+                            : kind === "rest" && restAuth === "azure"
+                              ? t.mcpServers.apiKeyHintAzure
+                              : t.mcpServers.apiKeyHint}
                         </p>
                       </div>
                     )}
@@ -812,7 +934,9 @@ export default function McpServers({ me }: { me: Me }) {
                   <p className="mt-1 text-[13px] text-drift">
                     {kind === "rest" && restAuth === "geniekey"
                       ? t.mcpServers.apiKeyHintGenieKey
-                      : t.mcpServers.apiKeyHint}
+                      : kind === "rest" && restAuth === "azure"
+                        ? t.mcpServers.apiKeyHintAzure
+                        : t.mcpServers.apiKeyHint}
                   </p>
                 </div>
               )}

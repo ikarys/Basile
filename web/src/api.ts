@@ -391,12 +391,13 @@ export const putMcpTool = (
   send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
 
 export interface RestApi {
-  auth: "bearer" | "geniekey";
+  auth: "bearer" | "geniekey" | { azure: { tenant: string; client_id: string } };
   tools: {
     name: string;
     description?: string;
     path: string;
     params?: { name: string; description?: string; required?: boolean }[];
+    fixed_query?: Record<string, string>;
   }[];
 }
 
@@ -455,6 +456,21 @@ export const testMcpServer = (
     | { id: string; rest?: RestApi | null }
     | { url: string; api_key?: string; rest?: RestApi | null },
 ) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
+
+/** A read-only connector shipped with Basile; enabling it pre-fills the create form. */
+export interface CatalogueEntry {
+  id: string;
+  name: string;
+  description: string;
+  /** The read-only account the operator must create. */
+  account: string;
+  url: string;
+  rest: RestApi;
+}
+
+/** Reads the connector catalogue (platform admin only). */
+export const fetchCatalogue = (signal?: AbortSignal) =>
+  getJson<CatalogueEntry[]>("/api/catalogue", signal);
 
 export interface RecipeView {
   id: string;

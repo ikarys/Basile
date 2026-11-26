@@ -1,0 +1,76 @@
+id: argocd
+name: Argo CD
+description: Applications, their sync and health status, deployed resources, events and pod logs.
+account: A token of an Argo CD local account whose only policy is role:readonly.
+url: https://argocd.example.com
+rest:
+  auth: bearer
+  tools:
+    - name: list_applications
+      description: Applications with their sync status, health and current revision.
+      path: /api/v1/applications
+      params:
+        - name: projects
+          description: Only the applications of this project.
+        - name: selector
+          description: 'Label selector, e.g. team=payments'
+    - name: get_application
+      description: One application, with its spec, status, conditions and sync history.
+      path: /api/v1/applications/{name}
+      params:
+        - name: name
+          description: The application name.
+          required: true
+        - name: appNamespace
+          description: The application's namespace when apps live outside argocd.
+    - name: resource_tree
+      description: Every Kubernetes resource of one application, with health and parent links.
+      path: /api/v1/applications/{name}/resource-tree
+      params:
+        - name: name
+          description: The application name.
+          required: true
+        - name: appNamespace
+          description: The application's namespace when apps live outside argocd.
+    - name: managed_resources
+      description: The resources one application manages, with their live and target state.
+      path: /api/v1/applications/{name}/managed-resources
+      params:
+        - name: name
+          description: The application name.
+          required: true
+        - name: appNamespace
+          description: The application's namespace when apps live outside argocd.
+    - name: application_events
+      description: The Kubernetes events of one application or one of its resources.
+      path: /api/v1/applications/{name}/events
+      params:
+        - name: name
+          description: The application name.
+          required: true
+        - name: resourceName
+          description: Only the events of this resource.
+        - name: resourceNamespace
+          description: The namespace of that resource.
+        - name: resourceUID
+          description: The UID of that resource.
+    - name: pod_logs
+      description: The last log lines of one pod of an application.
+      path: /api/v1/applications/{name}/logs
+      fixed_query:
+        follow: 'false'
+      params:
+        - name: name
+          description: The application name.
+          required: true
+        - name: podName
+          description: The pod name.
+          required: true
+        - name: namespace
+          description: The pod's namespace.
+        - name: container
+          description: The container name when the pod has several.
+        - name: tailLines
+          description: How many lines from the end, e.g. 200.
+        - name: sinceSeconds
+          description: Only lines newer than this many seconds.
