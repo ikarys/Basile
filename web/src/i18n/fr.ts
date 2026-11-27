@@ -704,6 +704,7 @@ export const fr: Messages = {
     apiKeyHintAzure:
       "Le secret client d'un principal de service avec le rôle Reader. Stocké chiffré, jamais réaffiché.",
     browseCatalogue: "Parcourir le catalogue",
+    catalogueSource: (name: string) => `${name}, du catalogue : Basile sait déjà quoi lire.`,
     restTools: "Opérations GET",
     restToolsHint:
       "Chaque opération devient un outil : un chemin fixe sous l'URL, et les paramètres de requête que l'agent peut remplir. Un paramètre obligatoire doit toujours être fourni par l'agent.",
