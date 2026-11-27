@@ -10,7 +10,6 @@ import type {
 import {
   createMcpServer,
   deleteMcpServer,
-  fetchCatalogue,
   fetchMcpServers,
   testMcpServer,
   updateMcpServer,
@@ -230,7 +229,17 @@ function ServerCard({
 }
 
 /** Admin page for managing MCP servers. */
-export default function McpServers({ me }: { me: Me }) {
+export default function McpServers({
+  me,
+  preset,
+  onPresetUsed,
+  onBrowseCatalogue,
+}: {
+  me: Me;
+  preset: CatalogueEntry | null;
+  onPresetUsed: () => void;
+  onBrowseCatalogue: () => void;
+}) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
   const [filterKind, setFilterKind] = useState<"all" | McpServerView["kind"]>("all");
@@ -256,7 +265,6 @@ export default function McpServers({ me }: { me: Me }) {
   const [azureTenant, setAzureTenant] = useState("");
   const [azureClientId, setAzureClientId] = useState("");
   const [restTools, setRestTools] = useState<RestTool[]>([]);
-  const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -295,17 +303,6 @@ export default function McpServers({ me }: { me: Me }) {
       controllerRef.current = null;
     };
   }, [loadServers]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchCatalogue(controller.signal)
-      .then(setCatalogue)
-      .catch(() => undefined);
-
-    return () => {
-      controller.abort();
-    };
-  }, []);
 
   const openCreate = () => {
     setId("");
@@ -359,6 +356,13 @@ export default function McpServers({ me }: { me: Me }) {
     setAzureTenant(auth.tenant);
     setAzureClientId(auth.clientId);
   };
+
+  useEffect(() => {
+    if (preset) {
+      openFromCatalogue(preset);
+      onPresetUsed();
+    }
+  }, [preset]);
 
   const handleTestServer = async (server: McpServerView) => {
     setTestResults((previous) => ({ ...previous, [server.id]: "running" }));
@@ -559,49 +563,25 @@ export default function McpServers({ me }: { me: Me }) {
           <p className="mt-1 text-sm text-drift">{t.mcpServers.description}</p>
         </div>
         {!form && (
-          <button
-            type="button"
-            onClick={openCreate}
-            disabled={loading}
-            className={PRIMARY_BUTTON}
-          >
-            {t.mcpServers.add}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onBrowseCatalogue}
+              className="rounded-md border border-rule px-3 py-1.5 text-sm text-fog hover:bg-white/5"
+            >
+              {t.mcpServers.browseCatalogue}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              disabled={loading}
+              className={PRIMARY_BUTTON}
+            >
+              {t.mcpServers.add}
+            </button>
+          </div>
         )}
       </header>
-
-      {!form && catalogue.length > 0 && (
-        <section aria-labelledby="catalogue-title" className="mt-6">
-          <h2 id="catalogue-title" className="text-[15px] font-medium text-fog">
-            {t.mcpServers.catalogueTitle}
-          </h2>
-          <p className="mt-1 text-[13px] text-drift">{t.mcpServers.catalogueHint}</p>
-          <ul className="mt-3 grid gap-3 sm:grid-cols-3">
-            {catalogue.map((entry) => (
-              <li
-                key={entry.id}
-                className="flex flex-col rounded-lg border border-rule bg-harbor/60 p-4"
-              >
-                <h3 className="text-sm font-medium text-fog">{entry.name}</h3>
-                <p className="mt-1 text-[13px] text-drift">{entry.description}</p>
-                <p className="mt-2 text-[13px] text-drift">
-                  <span className="text-fog">{t.mcpServers.catalogueAccount}</span> {entry.account}
-                </p>
-                <div className="mt-auto pt-3">
-                  <button
-                    type="button"
-                    onClick={() => openFromCatalogue(entry)}
-                    disabled={loading}
-                    className={PRIMARY_BUTTON}
-                  >
-                    {t.mcpServers.catalogueEnable}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       {servers && servers.length > 0 && (
         <div role="search" className="mt-4 flex flex-wrap items-end gap-3">

@@ -5,7 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { fetchMe, logout, isAdmin, HttpError, type Me } from "./api";
+import { fetchMe, logout, isAdmin, HttpError, type CatalogueEntry, type Me } from "./api";
 import { LocaleProvider, useI18n } from "./i18n";
 import SignIn from "./SignIn";
 import Audit from "./Audit";
@@ -15,6 +15,7 @@ import Users from "./Users";
 import Advanced from "./Advanced";
 import MapPage from "./Map";
 import Alerts from "./Alerts";
+import Catalogue from "./Catalogue";
 import McpServers from "./McpServers";
 import Recipes from "./Recipes";
 import SetPassword from "./SetPassword";
@@ -288,6 +289,7 @@ function Shell({
   menuRef: RefObject<HTMLDivElement | null>;
 }) {
   const { t } = useI18n();
+  const [catalogueChoice, setCatalogueChoice] = useState<CatalogueEntry | null>(null);
 
   // The link works without a session: its holder has no account password yet.
   if (path === "/set-password") {
@@ -374,6 +376,7 @@ function Shell({
       items: admin
         ? [
             { label: t.nav.mcpServers, href: "/admin/mcp-servers", icon: <PlugIcon /> },
+            { label: t.nav.catalogue, href: "/admin/catalogue", icon: <GridIcon /> },
             { label: t.nav.map, href: "/admin/map", icon: <GridIcon /> },
             { label: t.nav.recipes, href: "/admin/recipes", icon: <ListIcon /> },
             { label: t.nav.advanced, href: "/admin/advanced", icon: <WrenchIcon /> },
@@ -571,9 +574,27 @@ function Shell({
           {t.nav.recipesAdminOnly}
         </div>
       )
+    ) : current === "/admin/catalogue" ? (
+      admin ? (
+        <Catalogue
+          onEnable={(entry) => {
+            setCatalogueChoice(entry);
+            onNavigate("/admin/mcp-servers");
+          }}
+        />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.mcpServersAdminOnly}
+        </div>
+      )
     ) : current === "/admin/mcp-servers" ? (
       admin ? (
-        <McpServers me={me} />
+        <McpServers
+          me={me}
+          preset={catalogueChoice}
+          onPresetUsed={() => setCatalogueChoice(null)}
+          onBrowseCatalogue={() => onNavigate("/admin/catalogue")}
+        />
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.mcpServersAdminOnly}

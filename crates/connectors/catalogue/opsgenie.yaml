@@ -1,6 +1,7 @@
 id: opsgenie
 name: Opsgenie
 description: Alerts, their activity log and notes, incidents, and who is on call.
+category: alerting
 account: An Opsgenie API key with only the Read access right (an integration key without Create, Update or Delete).
 url: https://api.opsgenie.com
 rest:
