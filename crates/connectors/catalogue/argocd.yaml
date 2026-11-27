@@ -1,6 +1,7 @@
 id: argocd
 name: Argo CD
 description: Applications, their sync and health status, deployed resources, events and pod logs.
+category: deployment
 account: A token of an Argo CD local account whose only policy is role:readonly.
 url: https://argocd.example.com
 rest:
