@@ -1,6 +1,7 @@
 id: azure
 name: Azure
 description: Resource groups, resources, resource health, the activity log and metrics of one subscription, through the Azure Resource Manager API.
+category: cloud
 account: A service principal with only the Reader role on the subscription. The URL ends with the subscription id.
 url: https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000
 rest:

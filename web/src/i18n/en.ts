@@ -42,6 +42,7 @@ export const en = {
     alertsAdminOnly: "Integrations are managed by platform and team administrators only.",
     mcpServers: "Sources",
     mcpServersAdminOnly: "Sources are managed by platform administrators only.",
+    catalogue: "Catalogue",
     recipes: "Limier recipes",
     recipesAdminOnly: "Limier recipes are managed by platform administrators only.",
     map: "Map",
@@ -627,6 +628,22 @@ export const en = {
     addParam: "Add parameter",
     removeParam: "Remove",
   },
+  catalogue: {
+    title: "Catalogue",
+    description:
+      "Read-only connectors shipped with Basile. Basile only sends GET requests; give it a read-only account as well.",
+    search: "Search",
+    searchPlaceholder: "Name, data, account",
+    category: "Category",
+    all: "All",
+    categories: { alerting: "Alerting", deployment: "Deployment", cloud: "Cloud" },
+    account: "Account:",
+    enable: "Enable",
+    enabled: "Enabled",
+    enableAgain: "Add another",
+    empty: "No connector matches.",
+    loadError: "Could not load the catalogue. Try again.",
+  },
   mcpServers: {
     title: "Sources",
     description:
@@ -678,11 +695,7 @@ export const en = {
     azureClientId: "Client ID",
     apiKeyHintAzure:
       "The client secret of a service principal with the Reader role. Stored encrypted; never shown again.",
-    catalogueTitle: "Catalogue",
-    catalogueHint:
-      "Read-only connectors shipped with Basile. Basile only sends GET requests; give it a read-only account as well.",
-    catalogueAccount: "Account:",
-    catalogueEnable: "Enable",
+    browseCatalogue: "Browse the catalogue",
     restTools: "GET operations",
     restToolsHint:
       "Each operation becomes a tool: a fixed path under the URL, and the query parameters the agent may fill. A required parameter must always be given by the agent.",

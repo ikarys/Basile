@@ -462,6 +462,7 @@ export interface CatalogueEntry {
   id: string;
   name: string;
   description: string;
+  category: "alerting" | "deployment" | "cloud";
   /** The read-only account the operator must create. */
   account: string;
   url: string;

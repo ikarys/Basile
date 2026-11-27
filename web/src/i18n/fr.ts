@@ -47,6 +47,7 @@ export const fr: Messages = {
     mcpServers: "Sources",
     mcpServersAdminOnly:
       "Les sources sont gérées par les administrateurs de la plateforme uniquement.",
+    catalogue: "Catalogue",
     recipes: "Recettes Limier",
     recipesAdminOnly: "Les recettes Limier sont gérées par les administrateurs de la plateforme uniquement.",
     map: "Carte",
@@ -635,6 +636,22 @@ export const fr: Messages = {
     addParam: "Ajouter un paramètre",
     removeParam: "Retirer",
   },
+  catalogue: {
+    title: "Catalogue",
+    description:
+      "Connecteurs en lecture seule fournis avec Basile. Basile n'envoie que des requêtes GET ; donnez-lui aussi un compte en lecture seule.",
+    search: "Rechercher",
+    searchPlaceholder: "Nom, données, compte",
+    category: "Catégorie",
+    all: "Toutes",
+    categories: { alerting: "Alerting", deployment: "Déploiement", cloud: "Cloud" },
+    account: "Compte :",
+    enable: "Activer",
+    enabled: "Activé",
+    enableAgain: "En ajouter un autre",
+    empty: "Aucun connecteur ne correspond.",
+    loadError: "Impossible de charger le catalogue. Réessayez.",
+  },
   mcpServers: {
     title: "Sources",
     description:
@@ -686,11 +703,7 @@ export const fr: Messages = {
     azureClientId: "ID client",
     apiKeyHintAzure:
       "Le secret client d'un principal de service avec le rôle Reader. Stocké chiffré, jamais réaffiché.",
-    catalogueTitle: "Catalogue",
-    catalogueHint:
-      "Connecteurs en lecture seule fournis avec Basile. Basile n'envoie que des requêtes GET ; donnez-lui aussi un compte en lecture seule.",
-    catalogueAccount: "Compte :",
-    catalogueEnable: "Activer",
+    browseCatalogue: "Parcourir le catalogue",
     restTools: "Opérations GET",
     restToolsHint:
       "Chaque opération devient un outil : un chemin fixe sous l'URL, et les paramètres de requête que l'agent peut remplir. Un paramètre obligatoire doit toujours être fourni par l'agent.",
