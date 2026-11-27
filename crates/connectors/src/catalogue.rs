@@ -12,12 +12,22 @@ pub struct Entry {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub category: Category,
     /// The read-only account the operator must create; the code's GET-only rule is the other half.
     pub account: String,
     /// A default URL; ArgoCD and Azure need the operator's own host or subscription.
     pub url: String,
     /// Azure entries ship with an empty tenant and client id, so this does not pass `check()` alone.
     pub rest: RestApi,
+}
+
+/// Groups the catalogue page; a new connector picks one, or adds a variant and its UI label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Category {
+    Alerting,
+    Deployment,
+    Cloud,
 }
 
 const YAML: [&str; 3] = [

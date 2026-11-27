@@ -230,7 +230,17 @@ function ServerCard({
 }
 
 /** Admin page for managing MCP servers. */
-export default function McpServers({ me }: { me: Me }) {
+export default function McpServers({
+  me,
+  preset,
+  onPresetUsed,
+  onBrowseCatalogue,
+}: {
+  me: Me;
+  preset: CatalogueEntry | null;
+  onPresetUsed: () => void;
+  onBrowseCatalogue: () => void;
+}) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
   const [filterKind, setFilterKind] = useState<"all" | McpServerView["kind"]>("all");
@@ -257,6 +267,7 @@ export default function McpServers({ me }: { me: Me }) {
   const [azureClientId, setAzureClientId] = useState("");
   const [restTools, setRestTools] = useState<RestTool[]>([]);
   const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
+  const [fromCatalogue, setFromCatalogue] = useState<CatalogueEntry | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -301,10 +312,7 @@ export default function McpServers({ me }: { me: Me }) {
     fetchCatalogue(controller.signal)
       .then(setCatalogue)
       .catch(() => undefined);
-
-    return () => {
-      controller.abort();
-    };
+    return () => controller.abort();
   }, []);
 
   const openCreate = () => {
@@ -322,6 +330,7 @@ export default function McpServers({ me }: { me: Me }) {
     setAzureTenant("");
     setAzureClientId("");
     setRestTools([]);
+    setFromCatalogue(null);
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "create" });
@@ -343,6 +352,14 @@ export default function McpServers({ me }: { me: Me }) {
     setAzureTenant(auth.tenant);
     setAzureClientId(auth.clientId);
     setRestTools(server.rest?.tools ?? []);
+    const serverTools = server.rest?.tools.map((tool) => tool.name) ?? [];
+    setFromCatalogue(
+      server.kind === "rest"
+        ? (catalogue.find((entry) =>
+            entry.rest.tools.every((tool) => serverTools.includes(tool.name)),
+          ) ?? null)
+        : null,
+    );
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "edit", server });
@@ -350,6 +367,7 @@ export default function McpServers({ me }: { me: Me }) {
 
   const openFromCatalogue = (entry: CatalogueEntry) => {
     openCreate();
+    setFromCatalogue(entry);
     setName(entry.name);
     setUrl(entry.url);
     setKind("rest");
@@ -359,6 +377,13 @@ export default function McpServers({ me }: { me: Me }) {
     setAzureTenant(auth.tenant);
     setAzureClientId(auth.clientId);
   };
+
+  useEffect(() => {
+    if (preset) {
+      openFromCatalogue(preset);
+      onPresetUsed();
+    }
+  }, [preset]);
 
   const handleTestServer = async (server: McpServerView) => {
     setTestResults((previous) => ({ ...previous, [server.id]: "running" }));
@@ -559,49 +584,25 @@ export default function McpServers({ me }: { me: Me }) {
           <p className="mt-1 text-sm text-drift">{t.mcpServers.description}</p>
         </div>
         {!form && (
-          <button
-            type="button"
-            onClick={openCreate}
-            disabled={loading}
-            className={PRIMARY_BUTTON}
-          >
-            {t.mcpServers.add}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onBrowseCatalogue}
+              className="rounded-md border border-rule px-3 py-1.5 text-sm text-fog hover:bg-white/5"
+            >
+              {t.mcpServers.browseCatalogue}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              disabled={loading}
+              className={PRIMARY_BUTTON}
+            >
+              {t.mcpServers.add}
+            </button>
+          </div>
         )}
       </header>
-
-      {!form && catalogue.length > 0 && (
-        <section aria-labelledby="catalogue-title" className="mt-6">
-          <h2 id="catalogue-title" className="text-[15px] font-medium text-fog">
-            {t.mcpServers.catalogueTitle}
-          </h2>
-          <p className="mt-1 text-[13px] text-drift">{t.mcpServers.catalogueHint}</p>
-          <ul className="mt-3 grid gap-3 sm:grid-cols-3">
-            {catalogue.map((entry) => (
-              <li
-                key={entry.id}
-                className="flex flex-col rounded-lg border border-rule bg-harbor/60 p-4"
-              >
-                <h3 className="text-sm font-medium text-fog">{entry.name}</h3>
-                <p className="mt-1 text-[13px] text-drift">{entry.description}</p>
-                <p className="mt-2 text-[13px] text-drift">
-                  <span className="text-fog">{t.mcpServers.catalogueAccount}</span> {entry.account}
-                </p>
-                <div className="mt-auto pt-3">
-                  <button
-                    type="button"
-                    onClick={() => openFromCatalogue(entry)}
-                    disabled={loading}
-                    className={PRIMARY_BUTTON}
-                  >
-                    {t.mcpServers.catalogueEnable}
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       {servers && servers.length > 0 && (
         <div role="search" className="mt-4 flex flex-wrap items-end gap-3">
@@ -703,22 +704,30 @@ export default function McpServers({ me }: { me: Me }) {
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label htmlFor="mcp-server-kind" className="text-[13px] text-drift">
-                {t.mcpServers.kind}
-              </label>
-              <select
-                id="mcp-server-kind"
-                name="kind"
-                value={kind}
-                onChange={(event) => setKind(event.target.value as "mcp" | "rest")}
-                disabled={form.mode === "edit"}
-                className={`mt-1 ${FIELD}`}
-              >
-                <option value="mcp">{t.mcpServers.kindMcp}</option>
-                <option value="rest">{t.mcpServers.kindRest}</option>
-              </select>
-            </div>
+            {fromCatalogue && (
+              <p className="text-[13px] text-drift sm:col-span-2">
+                {t.mcpServers.catalogueSource(fromCatalogue.name)}{" "}
+                <span className="text-fog">{t.catalogue.account}</span> {fromCatalogue.account}
+              </p>
+            )}
+            {!fromCatalogue && (
+              <div className="sm:col-span-2">
+                <label htmlFor="mcp-server-kind" className="text-[13px] text-drift">
+                  {t.mcpServers.kind}
+                </label>
+                <select
+                  id="mcp-server-kind"
+                  name="kind"
+                  value={kind}
+                  onChange={(event) => setKind(event.target.value as "mcp" | "rest")}
+                  disabled={form.mode === "edit"}
+                  className={`mt-1 ${FIELD}`}
+                >
+                  <option value="mcp">{t.mcpServers.kindMcp}</option>
+                  <option value="rest">{t.mcpServers.kindRest}</option>
+                </select>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
               <label htmlFor="mcp-server-url" className="text-[13px] text-drift">
@@ -737,24 +746,26 @@ export default function McpServers({ me }: { me: Me }) {
 
             {kind === "rest" && (
               <>
-                <div className="sm:col-span-2">
-                  <label htmlFor="mcp-server-rest-auth" className="text-[13px] text-drift">
-                    {t.mcpServers.restAuth}
-                  </label>
-                  <select
-                    id="mcp-server-rest-auth"
-                    name="rest_auth"
-                    value={restAuth}
-                    onChange={(event) =>
-                      setRestAuth(event.target.value as "bearer" | "geniekey" | "azure")
-                    }
-                    className={`mt-1 ${FIELD}`}
-                  >
-                    <option value="bearer">{t.mcpServers.restAuthBearer}</option>
-                    <option value="geniekey">{t.mcpServers.restAuthGenieKey}</option>
-                    <option value="azure">{t.mcpServers.restAuthAzure}</option>
-                  </select>
-                </div>
+                {!fromCatalogue && (
+                  <div className="sm:col-span-2">
+                    <label htmlFor="mcp-server-rest-auth" className="text-[13px] text-drift">
+                      {t.mcpServers.restAuth}
+                    </label>
+                    <select
+                      id="mcp-server-rest-auth"
+                      name="rest_auth"
+                      value={restAuth}
+                      onChange={(event) =>
+                        setRestAuth(event.target.value as "bearer" | "geniekey" | "azure")
+                      }
+                      className={`mt-1 ${FIELD}`}
+                    >
+                      <option value="bearer">{t.mcpServers.restAuthBearer}</option>
+                      <option value="geniekey">{t.mcpServers.restAuthGenieKey}</option>
+                      <option value="azure">{t.mcpServers.restAuthAzure}</option>
+                    </select>
+                  </div>
+                )}
 
                 {restAuth === "azure" && (
                   <>
@@ -789,11 +800,13 @@ export default function McpServers({ me }: { me: Me }) {
                   </>
                 )}
 
-                <fieldset className="sm:col-span-2">
-                  <legend className="text-[13px] text-drift">{t.mcpServers.restTools}</legend>
-                  <p className="mb-2 text-[13px] text-drift">{t.mcpServers.restToolsHint}</p>
-                  <RestOperations value={restTools} onChange={setRestTools} />
-                </fieldset>
+                {!fromCatalogue && (
+                  <fieldset className="sm:col-span-2">
+                    <legend className="text-[13px] text-drift">{t.mcpServers.restTools}</legend>
+                    <p className="mb-2 text-[13px] text-drift">{t.mcpServers.restToolsHint}</p>
+                    <RestOperations value={restTools} onChange={setRestTools} />
+                  </fieldset>
+                )}
               </>
             )}
 
@@ -802,60 +815,62 @@ export default function McpServers({ me }: { me: Me }) {
               <span className="text-[13px] text-drift">{t.mcpServers.enabled}</span>
             </div>
 
-            <details className="sm:col-span-2">
-              <summary className="text-[13px] text-drift hover:text-fog">
-                {t.mcpServers.advancedOptions}
-              </summary>
-              <div className="mt-3 grid gap-4">
-              <div className="sm:col-span-2">
-                <label htmlFor="mcp-server-allowed-tools" className="text-[13px] text-drift">
-                  {t.mcpServers.allowedTools}
-                </label>
-                <textarea
-                  id="mcp-server-allowed-tools"
-                  name="allowed_tools"
-                  value={allowedTools}
-                  onChange={(event) => setAllowedTools(event.target.value)}
-                  rows={4}
-                  className={`mt-1 ${FIELD}`}
-                />
-                <p className="mt-1 text-[13px] text-drift">
-                  {t.mcpServers.allowedToolsHint}
-                </p>
-              </div>
+            {!fromCatalogue && (
+              <details className="sm:col-span-2">
+                <summary className="text-[13px] text-drift hover:text-fog">
+                  {t.mcpServers.advancedOptions}
+                </summary>
+                <div className="mt-3 grid gap-4">
+                <div className="sm:col-span-2">
+                  <label htmlFor="mcp-server-allowed-tools" className="text-[13px] text-drift">
+                    {t.mcpServers.allowedTools}
+                  </label>
+                  <textarea
+                    id="mcp-server-allowed-tools"
+                    name="allowed_tools"
+                    value={allowedTools}
+                    onChange={(event) => setAllowedTools(event.target.value)}
+                    rows={4}
+                    className={`mt-1 ${FIELD}`}
+                  />
+                  <p className="mt-1 text-[13px] text-drift">
+                    {t.mcpServers.allowedToolsHint}
+                  </p>
+                </div>
 
-              <div className="sm:col-span-2">
-                <label htmlFor="mcp-server-fan-out-argument" className="text-[13px] text-drift">
-                  {t.mcpServers.fanOutArgument}
-                </label>
-                <input
-                  id="mcp-server-fan-out-argument"
-                  name="fan_out_argument"
-                  value={fanOutArgument}
-                  onChange={(event) => setFanOutArgument(event.target.value)}
-                  className={`mt-1 ${FIELD}`}
-                />
-              </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="mcp-server-fan-out-argument" className="text-[13px] text-drift">
+                    {t.mcpServers.fanOutArgument}
+                  </label>
+                  <input
+                    id="mcp-server-fan-out-argument"
+                    name="fan_out_argument"
+                    value={fanOutArgument}
+                    onChange={(event) => setFanOutArgument(event.target.value)}
+                    className={`mt-1 ${FIELD}`}
+                  />
+                </div>
 
-              <div className="sm:col-span-2">
-                <label htmlFor="mcp-server-fan-out-values" className="text-[13px] text-drift">
-                  {t.mcpServers.fanOutValues}
-                </label>
-                <textarea
-                  id="mcp-server-fan-out-values"
-                  name="fan_out_values"
-                  value={fanOutValues}
-                  onChange={(event) => setFanOutValues(event.target.value)}
-                  rows={4}
-                  className={`mt-1 ${FIELD}`}
-                />
-                <p className="mt-1 text-[13px] text-drift">
-                  {t.mcpServers.fanOutHint}
-                </p>
-              </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="mcp-server-fan-out-values" className="text-[13px] text-drift">
+                    {t.mcpServers.fanOutValues}
+                  </label>
+                  <textarea
+                    id="mcp-server-fan-out-values"
+                    name="fan_out_values"
+                    value={fanOutValues}
+                    onChange={(event) => setFanOutValues(event.target.value)}
+                    rows={4}
+                    className={`mt-1 ${FIELD}`}
+                  />
+                  <p className="mt-1 text-[13px] text-drift">
+                    {t.mcpServers.fanOutHint}
+                  </p>
+                </div>
 
-              </div>
-            </details>
+                </div>
+              </details>
+            )}
 
             <div className="sm:col-span-2">
               {form.mode === "edit" && form.server.api_key_configured ? (
