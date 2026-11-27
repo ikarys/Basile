@@ -696,6 +696,7 @@ export const en = {
     apiKeyHintAzure:
       "The client secret of a service principal with the Reader role. Stored encrypted; never shown again.",
     browseCatalogue: "Browse the catalogue",
+    catalogueSource: (name: string) => `${name}, from the catalogue: Basile knows what to read.`,
     restTools: "GET operations",
     restToolsHint:
       "Each operation becomes a tool: a fixed path under the URL, and the query parameters the agent may fill. A required parameter must always be given by the agent.",
