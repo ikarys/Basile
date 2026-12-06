@@ -13,7 +13,12 @@ use time::{OffsetDateTime, UtcOffset};
 use crate::toolset::ToolSpec;
 
 /// Stored as a `notice` step when a run hits its budget; see [`earlier_turn`].
-pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far, and list under `Limits` what you could not check.";
+pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call source tools; your lead and memory writes may come with this reply. Give your best answer from the evidence collected so far, and list under `Limits` what you could not check.";
+
+/// Stored as a `notice` step once, when at most [`LAST_CALLS`] source calls are left.
+pub const LAST_CALLS_NOTICE: &str = "At most two source calls are left in this turn. Spend them on what would change your answer, then answer; file your lead and memory writes in that same reply.";
+/// Source calls left when [`LAST_CALLS_NOTICE`] is sent.
+pub const LAST_CALLS: u32 = 2;
 
 /// Appended after the catalog in a chat turn, so the cached prefix stays the tool loop's.
 pub const CHAT: &str = "\
@@ -22,6 +27,8 @@ Chat turn: the operator is talking with you; no plan was made and no source was 
 - When a fact you need is missing (the application, the resource, the time, the error message), \
 ask the operator for it in one short question instead of guessing; a reply without a tool call \
 ends your turn.
+- File your lead and the selectors worth remembering in the same reply as your answer: a cited \
+answer sent with only those writes ends your turn.
 - Otherwise prefer one or two targeted source calls through the catalog, then answer. Never \
 sweep every source.
 - When the problem needs a broad sweep of several sources, or your budget is spent, answer with \
@@ -387,13 +394,16 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
         .collect()
 }
 
-/// The messages of a finished turn, replayed ahead of a later one. The budget notice only made
-/// sense inside its own turn; replayed, it would tell the model not to use tools in the next
-/// one. Dropping it is deterministic, so the prefix is stable from then on.
+/// The messages of a finished turn, replayed ahead of a later one. The budget notices only made
+/// sense inside their own turn; replayed, they would tell the model not to use tools in the next
+/// one. Dropping them is deterministic, so the prefix is stable from then on.
 pub fn earlier_turn(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Vec<Value> {
     let kept: Vec<(String, Value)> = steps
         .iter()
-        .filter(|(kind, payload)| !(kind == "notice" && payload["text"] == BUDGET_NOTICE))
+        .filter(|(kind, payload)| {
+            !(kind == "notice"
+                && (payload["text"] == BUDGET_NOTICE || payload["text"] == LAST_CALLS_NOTICE))
+        })
         .cloned()
         .collect();
     close_orphans(messages(&kept, compact))

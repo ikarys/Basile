@@ -853,6 +853,44 @@ async fn tool_calls_in_the_final_budget_call_are_not_run() {
 }
 
 #[tokio::test]
+async fn writes_in_the_final_budget_call_are_run() {
+    let fx = fx("p99 is 4.2 s", |src| {
+        let search = format!("{src}__search");
+        vec![
+            calls(vec![call("c1", &search, json!({ "q": "a" }))]),
+            json!({
+                "content": "Partial",
+                "tool_calls": [
+                    call("c2", &search, json!({ "q": "b" })),
+                    call(
+                        "c3",
+                        "lead_open",
+                        json!({ "title": "Pool exhausted", "status": "open", "reason": "r" }),
+                    ),
+                ],
+            }),
+        ]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    let budget = Budget {
+        max_tool_calls: 1,
+        ..Budget::DEFAULT
+    };
+    set_budget(&fx, run_id, &budget).await;
+
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(memory_texts(&steps(&fx, run_id).await).len(), 1);
+    assert_eq!(requests(&fx).len(), 2);
+}
+
+#[tokio::test]
 async fn cancel_between_steps() {
     let fx = fx_inner(
         "p99 is 4.2 s",
@@ -2738,6 +2776,48 @@ async fn a_report_sent_with_its_lead_calls_ends_the_turn() {
     let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
     assert!(c.starts_with("## Root cause\nPool exhausted"), "{c}");
     assert!(c.contains(": confidence ~"), "{c}");
+}
+
+/// The model's reply in a chat turn: `content` sent with one `lead_open`, then a plain answer.
+async fn chat_reply_with_lead(content: &'static str) -> (Fx, Uuid) {
+    let e = fixed_id();
+    let fx = fx("ok", move |_| {
+        let mut reply = calls(vec![call(
+            "c1",
+            "lead_open",
+            json!({
+                "title": "Pool exhausted",
+                "links": [{ "evidence_id": e, "stance": "for", "strength": "strong" }],
+                "status": "supported",
+                "reason": "pool at 100%",
+            }),
+        )]);
+        reply["content"] = json!(content.replace("{E}", &e.to_string()));
+        vec![reply, say("The pool is exhausted.")]
+    })
+    .await;
+    let run_id = open_http(&fx, &[&fx.source]).await;
+    evidence_with_id(&fx, run_id, e, &fx.source, json!({})).await;
+    run::execute(&tool_loop(&fx), run_id)
+        .await
+        .expect("execute");
+    (fx, run_id)
+}
+
+#[tokio::test]
+async fn a_cited_chat_answer_sent_with_its_lead_ends_the_turn() {
+    let (fx, run_id) = chat_reply_with_lead("The pool is exhausted [E-{E}].").await;
+    assert_eq!(requests(&fx).len(), 1, "no model call after the answer");
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("The pool is exhausted [E-"), "{c}");
+}
+
+#[tokio::test]
+async fn an_uncited_chat_preamble_sent_with_a_lead_keeps_the_turn_open() {
+    let (fx, run_id) = chat_reply_with_lead("Let me record what I found.").await;
+    assert_eq!(requests(&fx).len(), 2, "the preamble is not the answer");
+    let c = get_run(&fx, run_id).await.conclusion.expect("conclusion").0;
+    assert!(c.starts_with("The pool is exhausted."), "{c}");
 }
 
 #[tokio::test]

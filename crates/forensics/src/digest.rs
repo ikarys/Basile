@@ -60,18 +60,33 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn assemble(&self, shape: &str, what: &str, body: impl FnOnce(usize) -> String) -> String {
+    fn assemble(
+        &self,
+        shape: &str,
+        what: &str,
+        body: impl FnOnce(usize) -> (String, bool),
+    ) -> String {
         let cut = if self.truncated {
             ", truncated at capture"
         } else {
             ""
         };
+        // Budget from the longer hint so the complete header never pushes past `self.max`.
         let header = format!(
             "[digest] {shape}: {what}; raw {} chars{cut}. Use evidence_search for raw lines.",
             self.raw_chars
         );
         let budget = self.max.saturating_sub(header.chars().count() + 1);
-        format!("{header}\n{}", body(budget))
+        let (body, complete) = body(budget);
+        let header = if complete {
+            format!(
+                "[digest] {shape}: {what}; raw {} chars{cut}. Complete: every value is below.",
+                self.raw_chars
+            )
+        } else {
+            header
+        };
+        format!("{header}\n{body}")
     }
 }
 
@@ -118,7 +133,7 @@ fn plain(text: &str, ctx: &Ctx) -> String {
     let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
     // The cut marker adds at most ~30 chars after the cap.
     ctx.assemble("text", &format!("{lines} lines"), |b| {
-        compact(text, b.saturating_sub(32))
+        (compact(text, b.saturating_sub(32)), false)
     })
 }
 
@@ -546,7 +561,10 @@ fn logs(entries: Vec<Entry>, sets: &[Vec<(String, String)>], ctx: &Ctx) -> Strin
         })
         .collect();
     ctx.assemble("logs", &what, |b| {
-        fill(&items, b, |n, m| format!("{n} more templates ({m} lines)"))
+        (
+            fill(&items, b, |n, m| format!("{n} more templates ({m} lines)")),
+            false,
+        )
     })
 }
 
@@ -554,6 +572,7 @@ fn logs(entries: Vec<Entry>, sets: &[Vec<(String, String)>], ctx: &Ctx) -> Strin
 
 struct Series {
     labels: String,
+    set: Vec<(String, String)>,
     points: usize,
     first: String,
     last: String,
@@ -569,6 +588,16 @@ pub(crate) fn num(f: f64) -> String {
     }
     let s = format!("{f:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+// Epoch-looking metrics are unreadable to the LLM without the wall-clock time.
+fn val(labels: &str, f: f64) -> String {
+    let n = num(f);
+    if (labels.contains("timestamp") || labels.contains("_time")) && iso(&n) != n {
+        format!("{n} ({})", iso(&n))
+    } else {
+        n
+    }
 }
 
 pub(crate) fn iso(t: &str) -> String {
@@ -632,6 +661,8 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
                 |best, c| if c.0 > best.0 { c } else { best },
             );
 
+        let set = labels(el);
+        let rendered = render_labels(&set);
         let distinct: BTreeSet<u64> = pts.iter().map(|p| p.1.to_bits()).collect();
         let mut runs = Vec::new();
         if distinct.len() <= 6 {
@@ -640,7 +671,7 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
                 if i == pts.len() || pts[i].1 != pts[start].1 {
                     runs.push(format!(
                         "{}@{}..{}",
-                        num(pts[start].1),
+                        val(&rendered, pts[start].1),
                         iso(&pts[start].0),
                         iso(&pts[i - 1].0)
                     ));
@@ -659,7 +690,8 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
         }
 
         all.push(Series {
-            labels: render_labels(&labels(el)),
+            labels: rendered,
+            set,
             points: pts.len(),
             first: first.0.clone(),
             last: last.0.clone(),
@@ -676,28 +708,163 @@ fn series(items: &[Value], ctx: &Ctx) -> String {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let points: usize = all.iter().map(|s| s.points).sum();
-    let what = format!("{} series, {points} points", all.len());
-    let lines: Vec<(String, usize)> = all
-        .iter()
-        .map(|s| {
-            let [min, max, mean, last] = s.stats.map(num);
+    let name_of = |s: &Series| {
+        s.set
+            .iter()
+            .find(|(k, _)| k == "__name__")
+            .map(|(_, v)| v.clone())
+    };
+    // A shared range is stated once in the header, so lines may drop their own.
+    let shared = !all.is_empty()
+        && all
+            .iter()
+            .all(|s| s.first == all[0].first && s.last == all[0].last);
+    let what = match (shared, all.first()) {
+        (true, Some(s)) if s.first == s.last => {
+            format!(
+                "{} series, {points} points, all at {}",
+                all.len(),
+                iso(&s.first)
+            )
+        }
+        (true, Some(s)) => format!(
+            "{} series, {points} points, all t={}..{}",
+            all.len(),
+            iso(&s.first),
+            iso(&s.last)
+        ),
+        _ => format!("{} series, {points} points", all.len()),
+    };
+    let suffix = |s: &Series| -> String {
+        if shared {
+            return String::new();
+        }
+        if s.points == 1 {
+            format!(" @ {}", iso(&s.first))
+        } else {
+            format!(" n={} t={}..{}", s.points, iso(&s.first), iso(&s.last))
+        }
+    };
+    let mut groups: std::collections::BTreeMap<(String, u64, String, String), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (i, s) in all.iter().enumerate() {
+        if s.runs.len() != 1 {
+            continue;
+        }
+        let Some(name) = name_of(s) else { continue };
+        groups
+            .entry((name, s.stats[0].to_bits(), s.first.clone(), s.last.clone()))
+            .or_default()
+            .push(i);
+    }
+    let mut lines: Vec<(String, usize)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut lossless = true;
+    for (i, s) in all.iter().enumerate() {
+        let name = name_of(s);
+        let line = if s.runs.len() == 1 {
+            let members = name.as_ref().map(|name| {
+                &groups[&(
+                    name.clone(),
+                    s.stats[0].to_bits(),
+                    s.first.clone(),
+                    s.last.clone(),
+                )]
+            });
+            let (Some(name), Some(members)) = (&name, members.filter(|m| m.len() > 1)) else {
+                lines.push((
+                    format!(
+                        "{{{}}} = {}{}",
+                        s.labels,
+                        val(&s.labels, s.stats[0]),
+                        suffix(s)
+                    ),
+                    0,
+                ));
+                names.push(name.unwrap_or_else(|| s.labels.clone()));
+                continue;
+            };
+            if members[0] != i {
+                continue;
+            }
             let mut line = format!(
-                "{{{}}} n={} t={}..{} min={min} max={max} mean={mean} last={last} maxchg={}@{}",
-                s.labels,
-                s.points,
-                iso(&s.first),
-                iso(&s.last),
+                "{{__name__={name}}} = {} on {} series",
+                val(&s.labels, s.stats[0]),
+                members.len()
+            );
+            let mut parts: Vec<String> = Vec::new();
+            for key in s.set.iter().map(|(k, _)| k.as_str()) {
+                if key == "__name__" {
+                    continue;
+                }
+                let mut seen: Vec<&str> = Vec::new();
+                for &m in members {
+                    let v = all[m]
+                        .set
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v.as_str());
+                    if let Some(v) = v
+                        && !seen.contains(&v)
+                    {
+                        seen.push(v);
+                    }
+                }
+                if seen.len() > 1 {
+                    let more = seen.len().saturating_sub(6);
+                    let mut shown: Vec<String> =
+                        seen.iter().take(6).map(|v| v.to_string()).collect();
+                    if more > 0 {
+                        shown.push("…".to_string());
+                    }
+                    parts.push(format!("{key}: {}", shown.join(", ")));
+                }
+            }
+            if !parts.is_empty() {
+                line.push_str(&format!("; {}", parts.join("; ")));
+            }
+            line.push_str(&suffix(s));
+            line
+        } else if !s.runs.is_empty() {
+            format!("{{{}}} n={} runs={}", s.labels, s.points, s.runs.join(", "))
+        } else {
+            lossless = false;
+            let [min, max, mean, last] = s.stats.map(num);
+            let mut line = format!("{{{}}} n={}", s.labels, s.points);
+            if !shared {
+                line.push_str(&format!(" t={}..{}", iso(&s.first), iso(&s.last)));
+            }
+            line.push_str(&format!(
+                " min={min} max={max} mean={mean} last={last} maxchg={}@{}",
                 num(s.change),
                 iso(&s.change_at)
-            );
-            if !s.runs.is_empty() {
-                line.push_str(&format!(" runs={}", s.runs.join(", ")));
-            }
-            (cap(&line, EXAMPLE_CHARS * 2).0, 0)
-        })
-        .collect();
+            ));
+            line
+        };
+        let (capped, cut) = cap(&line, EXAMPLE_CHARS * 2);
+        if cut {
+            lossless = false;
+        }
+        lines.push((capped, 0));
+        names.push(name.unwrap_or_else(|| s.labels.clone()));
+    }
     ctx.assemble("series", &what, |b| {
-        fill(&lines, b, |n, _| format!("{n} more series"))
+        let fits = lines
+            .iter()
+            .map(|(l, _)| l.chars().count() + 1)
+            .sum::<usize>()
+            <= b;
+        (
+            fill(&lines, b, |n, _| {
+                let shown = &names[names.len().saturating_sub(n)..];
+                cap(
+                    &format!("{n} more lines: {}", shown.join(", ")),
+                    EXAMPLE_CHARS,
+                )
+                .0
+            }),
+            fits && lossless,
+        )
     })
 }
 
@@ -761,9 +928,12 @@ fn records(items: &[Value], ctx: &Ctx) -> String {
     ctx.assemble("records", &what, |b| {
         let head = cap(&field_lines.join("\n"), b / 2).0;
         let rest = b.saturating_sub(head.chars().count() + 1);
-        format!(
-            "{head}\n{}",
-            fill(&item_lines, rest, |n, _| format!("{n} more items"))
+        (
+            format!(
+                "{head}\n{}",
+                fill(&item_lines, rest, |n, _| format!("{n} more items"))
+            ),
+            false,
         )
     })
 }
@@ -887,10 +1057,83 @@ mod tests {
     fn prometheus_vector_is_summarised() {
         let out = digest(&vector(), false, 1500);
         assert!(first_line(&out).starts_with("[digest] series:"), "{out}");
+        assert!(out.contains("pod=pod-") && out.contains("= 0.1"), "{out}");
         assert!(
-            out.contains("pod=pod-") && out.contains("more series"),
+            first_line(&out).contains("all at 2023-11-14T22:13:20Z") && out.contains("more lines"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn digest_that_hides_nothing_says_so() {
+        let result: Vec<Value> = (0..40)
+            .map(|i| {
+                serde_json::json!({
+                    "metric": {"__name__": "backup_source_errors", "source": format!("src-{i}")},
+                    "value": [1796596000i64, "0"]
+                })
+            })
+            .collect();
+        let raw = serde_json::json!({"data": {"resultType": "vector", "result": result}});
+        let out = digest(&raw.to_string(), false, 1500);
+        assert!(
+            first_line(&out).ends_with("Complete: every value is below."),
+            "{out}"
+        );
+        assert!(out.chars().count() <= 1500, "{out}");
+    }
+
+    #[test]
+    fn sparse_series_are_dense_and_grouped() {
+        let ts = 1796596000i64;
+        let mut result = serde_json::json!([
+            {"metric": {"__name__": "backup_last_success_timestamp_seconds"}, "value": [ts, "1796529824"]}
+        ]);
+        for i in 0..20 {
+            result.as_array_mut().unwrap().push(serde_json::json!({
+                "metric": {"__name__": "backup_source_errors", "source": format!("src-{i}")},
+                "value": [ts, "0"]
+            }));
+        }
+        for mirror in ["gdrive", "proton"] {
+            result.as_array_mut().unwrap().push(serde_json::json!({
+                "metric": {"__name__": "backup_mirror_success", "mirror": mirror},
+                "value": [ts, "1"]
+            }));
+        }
+        for i in 0..60 {
+            result.as_array_mut().unwrap().push(serde_json::json!({
+                "metric": {"__name__": format!("filler_{i}")},
+                "value": [ts, format!("{i}")]
+            }));
+        }
+        let out = digest(
+            &serde_json::json!({"status": "success", "data": {"resultType": "vector", "result": result}})
+            .to_string(),
+            false,
+            1500,
+        );
+        assert!(out.contains("= 1796529824 (2026-12-06T04:03:44Z)"), "{out}");
+        assert!(
+            first_line(&out).ends_with("Use evidence_search for raw lines."),
+            "{out}"
+        );
+        assert!(
+            out.contains("{__name__=backup_source_errors} = 0 on 20 series; source: src-0, src-1"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "{__name__=backup_mirror_success} = 1 on 2 series; mirror: gdrive, proton"
+            ),
+            "{out}"
+        );
+        let last = out.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with(|c: char| c.is_ascii_digit()) && last.contains("more lines: filler_"),
+            "{out}"
+        );
+        assert!(out.chars().count() <= 1500, "{} chars", out.chars().count());
     }
 
     #[test]

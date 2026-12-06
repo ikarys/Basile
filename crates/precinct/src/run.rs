@@ -326,6 +326,22 @@ impl Ctx<'_> {
             if self.budget.exhausted(&self.used) {
                 return self.wrap_up(&steps).await;
             }
+            // A warning that arrives after the last source call cannot change the reply.
+            if self.plan.is_none()
+                && self.budget.max_tool_calls > prompt::LAST_CALLS
+                && self
+                    .budget
+                    .max_tool_calls
+                    .saturating_sub(self.used.tool_calls)
+                    <= prompt::LAST_CALLS
+                && !steps.iter().any(|(kind, payload)| {
+                    kind == "notice" && payload["text"] == prompt::LAST_CALLS_NOTICE
+                })
+            {
+                self.step("notice", json!({ "text": prompt::LAST_CALLS_NOTICE }))
+                    .await?;
+                continue;
+            }
             if let Some(done) = self.ask(&steps).await? {
                 return done;
             }
@@ -374,20 +390,7 @@ impl Ctx<'_> {
         };
         self.record(&completion, llm.model()).await?;
 
-        let calls: Vec<Call> = completion
-            .tool_calls
-            .iter()
-            .enumerate()
-            .map(|(i, call)| Call {
-                id: if call.id.is_empty() {
-                    format!("call_{i}")
-                } else {
-                    call.id.clone()
-                },
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-            })
-            .collect();
+        let calls = Self::calls_of(&completion);
         if calls.is_empty() {
             return self
                 .conclude(steps, &completion.content, was_cut(&completion))
@@ -402,7 +405,7 @@ impl Ctx<'_> {
             json!({ "content": completion.content, "tool_calls": listed }),
         )
         .await?;
-        if !self.is_closing(&completion.content, &calls) {
+        if !self.is_closing(steps, &completion.content, &calls) {
             return Ok(None);
         }
         // A report that only files its leads and memory needs no extra turn to read them back. A
@@ -416,16 +419,37 @@ impl Ctx<'_> {
             .await
     }
 
-    /// A final report sent together with internal writes only. The report is told apart from a
-    /// preamble by its `## ` headings, which every component asks for once leads are used.
-    fn is_closing(&self, content: &str, calls: &[Call]) -> bool {
-        content.lines().any(|l| l.starts_with("## "))
-            && calls.iter().all(|c| {
-                self.toolset
-                    .iter()
-                    .find(|s| s.name == c.name)
-                    .is_some_and(|s| s.source.is_empty() && write_of(s).is_some())
+    /// An internal write (lead, memory): it touches only the run's own store.
+    fn is_internal_write(&self, call: &Call) -> bool {
+        self.toolset
+            .iter()
+            .find(|s| s.name == call.name)
+            .is_some_and(|s| s.source.is_empty() && write_of(s).is_some())
+    }
+
+    fn calls_of(completion: &basile_connectors::llm::Completion) -> Vec<Call> {
+        completion
+            .tool_calls
+            .iter()
+            .enumerate()
+            .map(|(i, call)| Call {
+                id: if call.id.is_empty() {
+                    format!("call_{i}")
+                } else {
+                    call.id.clone()
+                },
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
             })
+            .collect()
+    }
+
+    /// A final report sent together with internal writes only.
+    /// A report is told apart from a preamble by its `## ` headings; in a chat turn a cited answer counts.
+    fn is_closing(&self, steps: &[(String, Value)], content: &str, calls: &[Call]) -> bool {
+        (content.lines().any(|l| l.starts_with("## "))
+            || (pipeline::chat(steps) && !citations::parse(content).is_empty()))
+            && calls.iter().all(|c| self.is_internal_write(c))
     }
 
     /// Only the class of a model error is logged: its text can echo the prompt or the response.
@@ -556,7 +580,8 @@ impl Ctx<'_> {
     }
 
     /// Out of budget: one last model call for a partial answer. It keeps the tool definitions so the
-    /// request prefix stays byte-identical for the prompt cache; any tool call in the reply is ignored.
+    /// request prefix stays byte-identical for the prompt cache; any source call in the reply is
+    /// ignored; its lead and memory writes are run.
     async fn wrap_up(&mut self, steps: &[(String, Value)]) -> anyhow::Result<()> {
         let noticed = steps
             .last()
@@ -575,6 +600,26 @@ impl Ctx<'_> {
                 {
                     Ok(completion) => {
                         self.record(&completion, llm.model()).await?;
+                        let kept: Vec<Call> = Self::calls_of(&completion)
+                            .into_iter()
+                            .filter(|c| self.is_internal_write(c))
+                            .collect();
+                        if !kept.is_empty() {
+                            let listed: Vec<Value> = kept
+                                .iter()
+                                .map(|c| {
+                                    json!({ "id": c.id, "name": c.name, "arguments": c.arguments })
+                                })
+                                .collect();
+                            self.step(
+                                "assistant",
+                                json!({ "content": completion.content, "tool_calls": listed }),
+                            )
+                            .await?;
+                            for call in kept {
+                                self.handle_call(call).await?;
+                            }
+                        }
                         let mut text = completion.content.clone();
                         if was_cut(&completion) && !text.trim().is_empty() {
                             text.push_str(CUT_MARK);
@@ -595,6 +640,8 @@ impl Ctx<'_> {
                 .await;
         };
         let unsupported = self.unsupported(&text).await?;
+        // Confidence is judged against the steps the reply's own writes left behind.
+        let steps = self.steps().await?;
         let text = self.with_confidence(&steps, &text).await?;
         self.step(
             "conclusion",
@@ -637,8 +684,10 @@ impl Ctx<'_> {
             return Some("write not allowed for this component");
         }
         self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
-        if self.used.tool_calls >= self.budget.max_tool_calls
-            || self.used.seconds >= self.budget.max_seconds
+        // A spent budget stops source calls only: an internal write reads and writes the run's own store.
+        if !spec.source.is_empty()
+            && (self.used.tool_calls >= self.budget.max_tool_calls
+                || self.used.seconds >= self.budget.max_seconds)
         {
             return Some("budget reached");
         }
@@ -1620,9 +1669,65 @@ impl Ctx<'_> {
     }
 }
 
+/// JSON laid out for line search: a value whose compact form fits `SEARCH_LINE_CHARS` stays on
+/// one line, so a match shows a whole small record; a larger one opens like pretty-printing.
+fn search_layout(v: &Value) -> String {
+    let mut out = String::new();
+    layout_value(v, "", "", 0, &mut out);
+    out
+}
+
+// Hostile nesting must not overflow the stack, so past this depth the compact form goes out
+// whatever its size.
+const SEARCH_MAX_DEPTH: usize = 64;
+
+fn layout_value(v: &Value, indent: &str, prefix: &str, depth: usize, out: &mut String) {
+    let compact = v.to_string();
+    let fits = prefix.chars().count() + compact.chars().count() <= SEARCH_LINE_CHARS;
+    match v {
+        Value::Array(items) if !items.is_empty() && !fits && depth <= SEARCH_MAX_DEPTH => {
+            let child = format!("{indent}  ");
+            out.push_str(indent);
+            out.push_str(prefix);
+            out.push_str("[\n");
+            for (i, item) in items.iter().enumerate() {
+                layout_value(item, &child, "", depth + 1, out);
+                if i + 1 < items.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(indent);
+            out.push(']');
+        }
+        Value::Object(entries) if !entries.is_empty() && !fits && depth <= SEARCH_MAX_DEPTH => {
+            let child = format!("{indent}  ");
+            out.push_str(indent);
+            out.push_str(prefix);
+            out.push_str("{\n");
+            for (i, (key, value)) in entries.iter().enumerate() {
+                let key = format!("{}: ", Value::String(key.clone()));
+                layout_value(value, &child, &key, depth + 1, out);
+                if i + 1 < entries.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(indent);
+            out.push('}');
+        }
+        // Compact whatever the size: a small record, or nesting past the depth guard.
+        _ => {
+            out.push_str(indent);
+            out.push_str(prefix);
+            out.push_str(&compact);
+        }
+    }
+}
+
 /// One page of the lines of `raw` that contain `query` (all lines when absent), numbered from 1.
-/// JSON, even after a line of prose or cut at capture, is pretty-printed first so a one-line
-/// answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
+/// JSON, even after a line of prose or cut at capture, is laid out for line search first so a
+/// one-line answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
 /// header included.
 /// Records of a raw made of JSON lines (two or more non-empty lines, each a JSON value).
 fn json_lines(raw: &str) -> Option<Vec<Value>> {
@@ -1672,7 +1777,7 @@ fn search_page(
         .then(|| {
             basile_forensics::embedded_json(raw)
                 .or_else(|| basile_forensics::truncated_json(raw))
-                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .map(|v| search_layout(&v))
         })
         .flatten();
     let text = pretty.as_deref().unwrap_or(raw);
@@ -2053,25 +2158,63 @@ mod tests {
     }
 
     #[test]
-    fn search_pretty_prints_json() {
+    fn search_keeps_small_json_on_one_line() {
         let out = search_page(r#"{"a":{"b":"needle"}}"#, Some("needle"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 5"), "{out}");
-        assert!(out.ends_with("\n3:     \"b\": \"needle\""), "{out}");
+        assert!(out.contains("1 matching lines of 1"), "{out}");
+        assert!(out.ends_with("\n1: {\"a\":{\"b\":\"needle\"}}"), "{out}");
     }
 
     #[test]
     fn search_pretty_prints_json_after_prose() {
         let raw = "Found 2 indices:\n[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]";
         let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 8"), "{out}");
-        assert!(out.ends_with("\"index\": \"app-b\""), "{out}");
+        assert!(out.contains("1 matching lines of 1"), "{out}");
+        assert!(
+            out.ends_with("[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]"),
+            "{out}"
+        );
     }
 
     #[test]
     fn search_pretty_prints_json_cut_at_capture() {
         let raw = r#"[{"index":"app-a"},{"index":"app-b"},{"ind"#;
         let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
-        assert!(out.ends_with("\"index\": \"app-b\""), "{out}");
+        assert!(out.contains("app-b"), "{out}");
+        assert!(out.contains("1 matching lines"), "{out}");
+    }
+
+    #[test]
+    fn search_shows_metric_name_with_its_value() {
+        let result: Vec<Value> = (0..40)
+            .map(|i| {
+                let name = format!("m_{i}");
+                let value = i.to_string();
+                json!({"metric": {"__name__": name, "job": "j"}, "value": [1700000000, value]})
+            })
+            .collect();
+        let raw = json!({
+            "status": "success",
+            "data": {"resultType": "vector", "result": result}
+        })
+        .to_string();
+        let out = search_page(&raw, Some("m_17\""), 0, 1, 30, 3000);
+        assert!(out.contains("1 matching lines of"), "{out}");
+        assert!(out.contains("m_17"), "{out}");
+        assert!(out.contains("\"17\"]"), "{out}");
+    }
+
+    #[test]
+    fn search_layout_stops_opening_past_the_depth_guard() {
+        let mut v = json!("x".repeat(SEARCH_LINE_CHARS + 1));
+        for _ in 0..100 {
+            v = json!([v]);
+        }
+        let deepest = search_layout(&v)
+            .lines()
+            .map(|l| l.len() - l.trim_start().len())
+            .max()
+            .unwrap();
+        assert_eq!(deepest, 2 * (SEARCH_MAX_DEPTH + 1));
     }
 
     #[test]

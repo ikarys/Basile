@@ -46,7 +46,7 @@ fn searches(steps: &[(String, Value)]) -> usize {
 }
 
 /// True when the question step marks this turn as a chat turn: the tool loop, no plan, no fetch.
-fn chat(steps: &[(String, Value)]) -> bool {
+pub(super) fn chat(steps: &[(String, Value)]) -> bool {
     steps
         .iter()
         .find(|(kind, _)| kind == "question")

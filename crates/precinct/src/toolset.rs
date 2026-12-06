@@ -410,9 +410,9 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
         "properties": {
             "entity": { "type": "string", "maxLength": ENTITY_MAX_CHARS },
             "kind": { "type": "string", "enum": ["service", "namespace", "app", "team", "host", "database", "other"] },
-            "source": { "type": "string" },
-            "selector": { "type": "string", "maxLength": SELECTOR_MAX_CHARS },
-            "evidence_id": { "type": "integer" },
+            "source": { "type": "string", "description": "The source id as written in the catalog, without the tool name." },
+            "selector": { "type": "string", "maxLength": SELECTOR_MAX_CHARS, "description": "The query or selector exactly as sent in that call, copied from its arguments: no comment, no value, no label list." },
+            "evidence_id": { "type": "integer", "description": "The call that used this selector and returned data." },
         },
         "required": ["entity", "kind", "source", "selector", "evidence_id"],
     });
