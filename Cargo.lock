@@ -1969,9 +1969,9 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "llm-providers-connector"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b94c0128eab4da4a06b5d92a24055407890ab5db19a1d87b0201f46e8483a078"
+checksum = "1028b4834e6b518123cd35f42ab8238fe79e2889bf586579c237060fc142399a"
 dependencies = [
  "chacha20poly1305",
  "serde",

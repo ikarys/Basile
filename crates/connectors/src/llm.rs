@@ -109,6 +109,7 @@ impl Llm {
                 tools: &tools,
                 max_tokens: config.max_tokens,
                 reasoning_effort: effort,
+                extra: &serde_json::Value::Null,
             };
             stream(&endpoint, &req, &stop_task, &mut |_: Delta| {})
         });

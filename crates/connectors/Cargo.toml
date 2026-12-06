@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 metrics.workspace = true
-llm-providers-connector = "0.2.1"
+llm-providers-connector = "0.3.0"
 rmcp = { version = "3.9", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "query"] }
 serde = { version = "1", features = ["derive"] }
