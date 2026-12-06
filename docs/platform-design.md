@@ -30,6 +30,7 @@ Requirements given by the user:
 - **Audit**: an append-only `audit_events` table (actor, time, action, target, outcome, details), written in the **same transaction** as the action. The app's DB role has no `UPDATE`/`DELETE` on that table. Each event is also emitted as a JSON log line for the SIEM. An admin page lists and filters events.
 - **Quotas (later)**: from day 1, a `usage` ledger (user, tool, tokens, from the `usage` field of LLM responses), and the user's identity sent in the OpenAI `user` field for attribution on the gateway side. Enforcement (a check before a job starts) only once someone actually needs it.
 - **Read-only infra by credentials**: each source has its own read-only account. The only write is the Jira comment, done with a separate account that may only comment, dry-run by default, with a preview and an explicit confirmation (audited).
+- **Sources**: MCP servers only, from the operator file or added by platform admins (catalogue entry or custom source). Custom header values are sealed with `SECRETS_KEY` and never returned. A source with more than 20 enabled tools takes one prompt line; `mcp_tools` lists its tools on demand.
 - **Ops**: structured JSON logs (`tracing`), `/healthz` + `/readyz`. Secrets via K8s Secrets / External Secrets, never in a ConfigMap. Non-root distroless image. A simple Helm chart (Deployment, Service, Ingress, NetworkPolicy, CronJobs).
 
 ## Architecture

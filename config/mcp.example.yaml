@@ -5,9 +5,6 @@
 #   enabled        optional, default true; disabled entries are still validated
 #   token_env      optional; name of the env var holding a bearer token (never the token itself)
 #   allowed_tools  optional allowlist; when set, every other tool is hidden and refused
-#   rest           optional; makes the entry a plain REST API instead of an MCP server: `url` is
-#                  the base URL, each tool is one GET on a fixed path whose declared params go in
-#                  the query string (see the victoriametrics-api example below)
 # Give each server a read-only account on the system behind it.
 # Servers can also be added from the app (MCP servers page); ids declared here are reserved and
 # read only there.
@@ -38,36 +35,6 @@ servers:
     name: VictoriaMetrics
     url: https://mcp-victoriametrics.example.com/mcp
     enabled: false
-  # The same VictoriaMetrics through its HTTP API, without an MCP server: the tool names match
-  # the victoriametrics recipe, so the pipeline's fixed queries apply.
-  - id: victoriametrics-api
-    name: VictoriaMetrics (API)
-    url: https://victoriametrics.example.com
-    enabled: false
-    token_env: VM_API_TOKEN
-    rest:
-      tools:
-        - name: query_range
-          description: Run a MetricsQL range query.
-          path: /api/v1/query_range
-          params:
-            - { name: query, required: true, description: MetricsQL expression }
-            - { name: start, required: true, description: RFC 3339 or Unix seconds }
-            - { name: end, description: RFC 3339 or Unix seconds; now if absent }
-            - { name: step, description: "Resolution, e.g. 5m" }
-        - name: query
-          description: Run a MetricsQL instant query.
-          path: /api/v1/query
-          params:
-            - { name: query, required: true, description: MetricsQL expression }
-            - { name: time, description: RFC 3339 or Unix seconds; now if absent }
-        - name: series
-          description: List the series matching a selector.
-          path: /api/v1/series
-          params:
-            - { name: "match[]", required: true, description: Series selector }
-            - { name: start, description: RFC 3339 or Unix seconds }
-            - { name: end, description: RFC 3339 or Unix seconds }
   - id: dynatrace
     name: Dynatrace
     url: https://mcp-dynatrace.example.com/mcp
