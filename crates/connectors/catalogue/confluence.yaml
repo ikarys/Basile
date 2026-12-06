@@ -1,0 +1,11 @@
+# Source: https://mcp-atlassian.soomiles.com/docs/http-transport (sooperset/mcp-atlassian): a Server or
+# Data Center personal access token is sent as `Authorization: Token <PAT>`.
+id: confluence
+name: Confluence
+description: Pages and spaces in Confluence.
+category: docs
+url: ""
+headers:
+  - name: Authorization
+    label: Personal access token
+    prefix: "Token "

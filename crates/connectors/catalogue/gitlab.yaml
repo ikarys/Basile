@@ -1,0 +1,10 @@
+# Source: https://github.com/zereight/gitlab-mcp (README, STREAMABLE_HTTP=true with
+# REMOTE_AUTHORIZATION=true): each client sends its personal access token as `Private-Token`.
+id: gitlab
+name: GitLab
+description: Projects, merge requests, pipelines and issues in GitLab.
+category: code
+url: ""
+headers:
+  - name: Private-Token
+    label: Personal access token with read_api scope

@@ -1,0 +1,13 @@
+# Source: https://github.com/VictoriaMetrics-Community/mcp-victoriametrics (README): the server holds
+# VM_INSTANCE_BEARER_TOKEN; MCP_AUTH_TOKEN is a bearer token a client sends as `Authorization`,
+# like the sibling VictoriaLogs server documents.
+id: victoriametrics
+name: VictoriaMetrics
+description: MetricsQL queries, series, labels and alerting rules in VictoriaMetrics.
+category: observability
+url: ""
+headers:
+  - name: Authorization
+    label: Server token, if the MCP server requires one
+    prefix: "Bearer "
+    optional: true

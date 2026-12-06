@@ -272,6 +272,7 @@ name = "basile-connectors"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "basile-domain",
  "llm-providers-connector",
  "metrics",
  "reqwest 0.13.5",

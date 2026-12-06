@@ -4,9 +4,9 @@ use basile_connectors::mcp::McpServer;
 use basile_store::mcp_servers::McpServer as DbMcpServer;
 use basile_store::secret_box::SecretBox;
 
-/// Load the enabled database servers, open their keys, and swap them into `state.mcp`.
-/// A server whose key cannot be opened (no `SECRETS_KEY`, wrong key, tampered value) is left out
-/// with a warning naming only its id: calling it without its key would only fail.
+/// Load the enabled database servers, open their headers, and swap them into `state.mcp`.
+/// A server whose headers cannot be opened (no `SECRETS_KEY`, wrong key, tampered value) is left
+/// out with a warning naming only its id: calling it without its headers would only fail.
 pub async fn reload(state: &crate::AppState) -> anyhow::Result<()> {
     let mut conn = basile_store::acquire(&state.pool).await?;
     let rows = basile_store::mcp_servers::list(&mut conn).await?;
@@ -46,33 +46,28 @@ fn to_server(row: &DbMcpServer, secrets: Option<&SecretBox>) -> Option<McpServer
         .fan_out
         .as_ref()
         .and_then(|value| serde_json::from_value(value.0.clone()).ok());
-    let token = match (&row.api_key, secrets) {
-        (None, _) => None,
-        (Some(bytes), Some(secrets)) => match secrets.open(&id, &bytes.0) {
-            Ok(token) => Some(token),
-            Err(error) => {
-                tracing::warn!(id = %id, %error, "mcp server left out: api key cannot be opened");
-                return None;
+    let headers = match (&row.headers, secrets) {
+        (None, _) => Vec::new(),
+        (Some(bytes), Some(secrets)) => {
+            match basile_store::mcp_servers::open_headers(secrets, &id, &bytes.0) {
+                Ok(headers) => headers,
+                Err(_) => {
+                    tracing::warn!(id = %id, "mcp server left out: headers cannot be opened");
+                    return None;
+                }
             }
-        },
+        }
         (Some(_), None) => {
-            tracing::warn!(id = %id, "mcp server left out: api key needs SECRETS_KEY");
+            tracing::warn!(id = %id, "mcp server left out: headers need SECRETS_KEY");
             return None;
         }
     };
-    let server = McpServer::new(id.clone(), name, url, token, allowed_tools, fan_out);
-    let Some(rest) = &row.rest else {
-        return Some(server);
-    };
-    // Called as an MCP server, a REST source would only fail; leave it out instead.
-    let added = serde_json::from_value(rest.0.clone())
-        .map_err(anyhow::Error::from)
-        .and_then(|api| server.with_rest(api));
-    match added {
-        Ok(server) => Some(server),
-        Err(error) => {
-            tracing::warn!(id = %id, %error, "mcp server left out: invalid rest declaration");
-            None
-        }
-    }
+    Some(McpServer::new(
+        id,
+        name,
+        url,
+        headers,
+        allowed_tools,
+        fan_out,
+    ))
 }

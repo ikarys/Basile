@@ -3,9 +3,11 @@ mod common;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use basile_domain::Access;
+use basile_domain::headers::Header;
 use basile_server::AppState;
 use common::*;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 struct Who {
@@ -92,10 +94,10 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         "id": id,
         "name": "Grafana",
         "url": "http://127.0.0.1:9/mcp",
-        "api_key": "s3cret-value"
+        "headers": [{ "name": "Authorization", "value": "Bearer s3cret-value" }]
     })
     .to_string();
-    let (status, value) = send(
+    let (status, _) = send(
         &state,
         &admin,
         Method::POST,
@@ -104,8 +106,6 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(value["api_key_configured"], true);
-    assert_eq!(value["source"], "database");
     assert!(state.mcp.snapshot().iter().any(|s| s.id == id));
 
     let (status, list) = send(&state, &admin, Method::GET, "/api/mcp-servers", None).await;
@@ -119,7 +119,6 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         .find(|v| v["id"] == "filed")
         .unwrap();
     assert_eq!(filed["source"], "file");
-    assert_eq!(filed["kind"], "mcp");
     let created = list
         .as_array()
         .unwrap()
@@ -127,12 +126,12 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         .find(|v| v["id"] == id)
         .unwrap();
     assert_eq!(created["source"], "database");
-    assert_eq!(created["kind"], "mcp");
+    assert_eq!(created["header_names"], json!(["Authorization"]));
 
     let edit = json!({
         "name": "Renamed",
         "url": "http://127.0.0.1:9/mcp",
-        "api_key": ""
+        "headers": []
     })
     .to_string();
     let (status, _) = send(
@@ -154,7 +153,7 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
         .find(|v| v["id"] == id)
         .unwrap();
     assert_eq!(updated["name"], "Renamed");
-    assert_eq!(updated["api_key_configured"], false);
+    assert_eq!(updated["header_names"], json!([]));
 
     let (status, _) = send(
         &state,
@@ -179,7 +178,7 @@ async fn admin_creates_lists_updates_and_deletes_a_server() {
 }
 
 #[tokio::test]
-async fn stored_key_is_sealed() {
+async fn stored_headers_are_sealed() {
     let state = state().await;
     let admin = admin(&state).await;
     let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -188,7 +187,7 @@ async fn stored_key_is_sealed() {
         "id": id,
         "name": "Grafana",
         "url": "http://127.0.0.1:9/mcp",
-        "api_key": "s3cret-value"
+        "headers": [{ "name": "Authorization", "value": "s3cret-value" }]
     })
     .to_string();
     let (status, _) = send(
@@ -202,17 +201,17 @@ async fn stored_key_is_sealed() {
     assert_eq!(status, StatusCode::CREATED);
 
     let mut conn = state.pool.acquire().await.expect("connection");
-    let key: Vec<u8> = sqlx::query_scalar("SELECT api_key FROM mcp_server WHERE id = $1")
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT headers FROM mcp_server WHERE id = $1")
         .bind(&id)
         .fetch_one(&mut *conn)
         .await
-        .expect("key");
+        .expect("headers");
     let secret = "s3cret-value".as_bytes();
-    assert!(!key.windows(secret.len()).any(|window| window == secret));
+    assert!(!sealed.windows(secret.len()).any(|window| window == secret));
 }
 
 #[tokio::test]
-async fn audit_never_carries_the_key() {
+async fn audit_never_carries_header_values() {
     let state = state().await;
     let admin = admin(&state).await;
     let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -221,7 +220,7 @@ async fn audit_never_carries_the_key() {
         "id": id,
         "name": "Grafana",
         "url": "http://127.0.0.1:9/mcp",
-        "api_key": "s3cret-value"
+        "headers": [{ "name": "Authorization", "value": "s3cret-value" }]
     })
     .to_string();
     let (status, _) = send(
@@ -306,7 +305,7 @@ async fn invalid_input_is_refused() {
         "id": id,
         "name": "Grafana",
         "url": "http://127.0.0.1:9/mcp",
-        "api_key": "a\nb"
+        "headers": [{ "name": "X-Test", "value": "a\nb" }]
     })
     .to_string();
     let (status, value) = send(
@@ -318,7 +317,7 @@ async fn invalid_input_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(value, json!({ "error": "invalid_input" }));
+    assert_eq!(value, json!({ "error": "header_value_invalid" }));
 }
 
 #[tokio::test]
@@ -447,107 +446,135 @@ async fn test_reports_an_unreachable_server() {
 }
 
 #[tokio::test]
-async fn admin_adds_a_rest_source() {
-    let state = state().await;
-    let admin = admin(&state).await;
-    let id = format!("r-{}", &Uuid::new_v4().simple().to_string()[..10]);
-    let rest = json!({
-        "auth": "geniekey",
-        "tools": [{
-            "name": "list_alerts",
-            "path": "/v2/alerts",
-            "params": [{ "name": "query" }]
-        }]
-    });
-
-    let body = json!({ "id": id, "name": "Opsgenie", "url": "http://127.0.0.1:9", "rest": rest });
-    let (status, _) = send(
-        &state,
-        &admin,
-        Method::POST,
-        "/api/mcp-servers",
-        Some(&body.to_string()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-
-    let (_, list) = send(&state, &admin, Method::GET, "/api/mcp-servers", None).await;
-    let row = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["id"] == id)
-        .unwrap();
-    assert_eq!(row["kind"], "rest");
-    assert_eq!(row["rest"]["auth"], "geniekey");
-    assert_eq!(row["rest"]["tools"][0]["path"], "/v2/alerts");
-    let loaded = state.mcp.snapshot();
-    let server = loaded.iter().find(|s| s.id == id).expect("loaded");
-    assert!(server.is_rest());
-}
-
-#[tokio::test]
-async fn rest_source_with_a_bad_path_is_refused() {
-    let state = state().await;
-    let admin = admin(&state).await;
-    for path in [
-        "/v2/../admin",
-        "//evil.example/x",
-        "/v2/alerts?all=1",
-        "v2/alerts",
-    ] {
-        let body = json!({
-            "id": format!("r-{}", &Uuid::new_v4().simple().to_string()[..10]),
-            "name": "Bad",
-            "url": "http://127.0.0.1:9",
-            "rest": { "tools": [{ "name": "list", "path": path }] }
-        });
-        let (status, _) = send(
-            &state,
-            &admin,
-            Method::POST,
-            "/api/mcp-servers",
-            Some(&body.to_string()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-
-        let test = json!({ "url": "http://127.0.0.1:9", "rest": body["rest"] });
-        let (status, _) = send(
-            &state,
-            &admin,
-            Method::POST,
-            "/api/mcp-servers/test",
-            Some(&test.to_string()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "test {path}");
-    }
-}
-
-#[tokio::test]
-async fn admin_enables_a_catalogue_entry_through_the_create_route() {
+async fn catalogue_lists_entries() {
     let state = state().await;
     let admin = admin(&state).await;
 
     let (status, catalogue) = send(&state, &admin, Method::GET, "/api/catalogue", None).await;
     assert_eq!(status, StatusCode::OK);
-    let ids: Vec<&str> = catalogue
-        .as_array()
-        .unwrap()
+    let entries = catalogue.as_array().expect("array");
+    let gitlab = entries
         .iter()
-        .map(|e| e["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["opsgenie", "argocd", "azure"]);
+        .find(|entry| entry["id"] == "gitlab")
+        .expect("gitlab entry");
+    assert_eq!(gitlab["headers"][0]["name"], "Private-Token");
+}
 
-    let opsgenie = &catalogue[0];
-    let id = format!("og-{}", &Uuid::new_v4().simple().to_string()[..10]);
+#[tokio::test]
+async fn legacy_key_becomes_bearer_header() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let secrets = state.config.secrets.as_ref().unwrap();
+
     let body = json!({
         "id": id,
-        "name": opsgenie["name"],
-        "url": "http://127.0.0.1:9",
-        "rest": opsgenie["rest"],
-        "api_key": "genie-s3cret"
+        "name": "Legacy",
+        "url": "http://127.0.0.1:9/mcp"
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let sealed_key = secrets.seal(&id, "legacy-token");
+    let mut conn = state.pool.acquire().await.expect("connection");
+    sqlx::query("UPDATE mcp_server SET api_key = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(&sealed_key)
+        .execute(&mut *conn)
+        .await
+        .expect("update");
+
+    let converted = basile_store::mcp_servers::convert_legacy_keys(&mut conn, secrets)
+        .await
+        .expect("convert");
+    assert!(converted >= 1);
+
+    let api_key: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT api_key FROM mcp_server WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("api_key");
+    assert!(api_key.is_none());
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT headers FROM mcp_server WHERE id = $1")
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("headers");
+    let headers = basile_store::mcp_servers::open_headers(secrets, &id, &sealed).expect("open");
+    assert_eq!(
+        headers,
+        vec![Header {
+            name: "Authorization".to_string(),
+            value: "Bearer legacy-token".to_string()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn headers_never_returned() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "hunter2-value" }]
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, list) = send(&state, &admin, Method::GET, "/api/mcp-servers", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list.to_string().contains("hunter2-value"));
+
+    let edit = json!({
+        "name": "Renamed",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "" }]
+    })
+    .to_string();
+    let (status, updated) = send(
+        &state,
+        &admin,
+        Method::PUT,
+        &format!("/api/mcp-servers/{id}"),
+        Some(&edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!updated.to_string().contains("hunter2-value"));
+}
+
+#[tokio::test]
+async fn crlf_header_refused_on_create_and_update() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Test", "value": "a\r\nX-Evil: 1" }]
     })
     .to_string();
     let (status, value) = send(
@@ -558,17 +585,14 @@ async fn admin_enables_a_catalogue_entry_through_the_create_route() {
         Some(&body),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{value}");
-    assert_eq!(value["kind"], "rest");
-    assert!(!value.to_string().contains("genie-s3cret"));
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value, json!({ "error": "header_value_invalid" }));
 
-    // An Azure entry needs the operator's tenant and client id; the shipped empty ones are refused.
-    let azure = &catalogue[2];
     let body = json!({
-        "id": format!("az-{}", &Uuid::new_v4().simple().to_string()[..10]),
-        "name": azure["name"],
-        "url": "http://127.0.0.1:9",
-        "rest": azure["rest"],
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Test", "value": "ok" }]
     })
     .to_string();
     let (status, _) = send(
@@ -579,5 +603,311 @@ async fn admin_enables_a_catalogue_entry_through_the_create_route() {
         Some(&body),
     )
     .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let edit = json!({
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Test", "value": "a\r\nX-Evil: 1" }]
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::PUT,
+        &format!("/api/mcp-servers/{id}"),
+        Some(&edit),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value, json!({ "error": "header_value_invalid" }));
+
+    let edit = json!({
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "Host", "value": "evil" }]
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::PUT,
+        &format!("/api/mcp-servers/{id}"),
+        Some(&edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value, json!({ "error": "header_name_reserved" }));
+}
+
+#[tokio::test]
+async fn edit_with_empty_value_keeps_header() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let secrets = state.config.secrets.as_ref().unwrap();
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "keep-me" }]
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let edit = json!({
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "" }]
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::PUT,
+        &format!("/api/mcp-servers/{id}"),
+        Some(&edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let mut conn = state.pool.acquire().await.expect("connection");
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT headers FROM mcp_server WHERE id = $1")
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("headers");
+    let headers = basile_store::mcp_servers::open_headers(secrets, &id, &sealed).expect("open");
+    assert_eq!(
+        headers,
+        vec![Header {
+            name: "X-Api-Key".to_string(),
+            value: "keep-me".to_string()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn renamed_header_with_empty_value_refused() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "v" }]
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let edit = json!({
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Other", "value": "" }]
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::PUT,
+        &format!("/api/mcp-servers/{id}"),
+        Some(&edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value, json!({ "error": "header_value_required" }));
+}
+
+#[tokio::test]
+async fn headers_without_secrets_key_refused() {
+    let state = state_with(|config| config.secrets = None, |_| {}).await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "v" }]
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(value, json!({ "error": "secrets_key_missing" }));
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp"
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn sealed_headers_do_not_open_on_another_row() {
+    let state = state().await;
+    let secrets = state.config.secrets.as_ref().unwrap();
+    let headers = vec![Header {
+        name: "X-Api-Key".to_string(),
+        value: "v".to_string(),
+    }];
+    let sealed = basile_store::mcp_servers::seal_headers(secrets, "row-a", &headers);
+    assert!(basile_store::mcp_servers::open_headers(secrets, "row-b", &sealed).is_err());
+    assert_eq!(
+        basile_store::mcp_servers::open_headers(secrets, "row-a", &sealed).expect("open"),
+        headers
+    );
+}
+
+#[tokio::test]
+async fn unopenable_headers_skip_the_server() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let id = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let sibling = format!("s-{}", &Uuid::new_v4().simple().to_string()[..10]);
+
+    let body = json!({
+        "id": id,
+        "name": "Grafana",
+        "url": "http://127.0.0.1:9/mcp",
+        "headers": [{ "name": "X-Api-Key", "value": "v" }]
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let body = json!({
+        "id": sibling,
+        "name": "Sibling",
+        "url": "http://127.0.0.1:9/mcp"
+    })
+    .to_string();
+    let (status, _) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let garbage: Vec<u8> = vec![
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+        26, 27, 28, 29, 30,
+    ];
+    let mut conn = state.pool.acquire().await.expect("connection");
+    sqlx::query("UPDATE mcp_server SET headers = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(&garbage)
+        .execute(&mut *conn)
+        .await
+        .expect("update");
+    drop(conn);
+
+    basile_server::mcp_reload::reload(&state)
+        .await
+        .expect("reload");
+
+    let snapshot = state.mcp.snapshot();
+    assert!(!snapshot.iter().any(|s| s.id == id));
+    assert!(snapshot.iter().any(|s| s.id == sibling));
+
+    let (status, list) = send(&state, &admin, Method::GET, "/api/mcp-servers", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .unwrap();
+    assert_eq!(row["headers_unreadable"], true);
+}
+
+#[tokio::test]
+async fn sends_custom_headers() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 8192];
+        let read = socket.read(&mut buf).await.unwrap_or(0);
+        buf.truncate(read);
+        let _ = tx.send(buf);
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await;
+    });
+
+    let state = state().await;
+    let admin = admin(&state).await;
+    let body = json!({
+        "url": format!("http://{}/mcp", addr),
+        "headers": [{ "name": "X-Api-Key", "value": "sent-value" }]
+    })
+    .to_string();
+    let (status, value) = send(
+        &state,
+        &admin,
+        Method::POST,
+        "/api/mcp-servers/test",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(value["ok"], false);
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+        .await
+        .expect("timeout")
+        .expect("receive");
+    let text = String::from_utf8_lossy(&received).to_lowercase();
+    assert!(text.contains("x-api-key: sent-value"));
 }

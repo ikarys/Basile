@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+basile-domain = { path = "../domain" }
 metrics.workspace = true
 llm-providers-connector = "0.3.0"
 rmcp = { version = "3.9", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }

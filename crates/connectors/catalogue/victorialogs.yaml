@@ -1,0 +1,13 @@
+# Source: https://github.com/VictoriaMetrics-Community/mcp-victorialogs (README, MCP_SERVER_MODE=http):
+# the server holds VL_INSTANCE_BEARER_TOKEN; a client sends `Authorization: Bearer` only when the
+# server sets MCP_AUTH_TOKEN.
+id: victorialogs
+name: VictoriaLogs
+description: LogsQL queries, fields and streams in VictoriaLogs.
+category: observability
+url: ""
+headers:
+  - name: Authorization
+    label: Server token, if the MCP server requires one
+    prefix: "Bearer "
+    optional: true

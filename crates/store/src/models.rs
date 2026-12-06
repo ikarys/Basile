@@ -142,8 +142,7 @@ pub struct McpTool {
     pub first_seen: FieldDateTime,
 }
 
-/// An MCP server added from the UI; file-declared servers are not stored. `api_key` is a
-/// `secret_box` ciphertext bound to `id`.
+/// An MCP server added from the UI; file-declared servers are not stored.
 #[derive(Model, Clone, Debug)]
 #[model(table = "mcp_server")]
 pub struct McpServer {
@@ -155,9 +154,11 @@ pub struct McpServer {
     pub enabled: FieldBool,
     pub allowed_tools: Option<FieldJson>,
     pub fan_out: Option<FieldJson>,
-    /// A `basile_connectors::rest::RestApi` declaration; `None` for an MCP server.
-    pub rest: Option<FieldJson>,
+    /// A legacy sealed Bearer token, converted to `headers` at startup by
+    /// `mcp_servers::convert_legacy_keys`; dropped in the next release.
     pub api_key: Option<FieldBytes>,
+    /// `secret_box` ciphertext of the JSON `Vec<basile_domain::headers::Header>`, bound to `id`.
+    pub headers: Option<FieldBytes>,
     pub created_by: Option<FieldUuid>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,

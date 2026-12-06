@@ -1,0 +1,13 @@
+# Source: https://github.com/grafana/mcp-grafana (README, streamable-http transport): the server
+# reaches Grafana with its own GRAFANA_URL and service account token; a client sends
+# `Authorization: Bearer` only when the server sets MCP_GRAFANA_SERVER_TOKEN.
+id: grafana
+name: Grafana
+description: Dashboards, alert rules, Prometheus and Loki queries through Grafana.
+category: observability
+url: ""
+headers:
+  - name: Authorization
+    label: Server token, if the MCP server requires one
+    prefix: "Bearer "
+    optional: true

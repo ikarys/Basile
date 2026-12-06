@@ -73,6 +73,20 @@ async fn main() -> anyhow::Result<()> {
         mcp,
     };
 
+    if let Some(secrets) = state.config.secrets.as_ref() {
+        let converted = match basile_store::acquire(&state.pool).await {
+            Ok(mut conn) => basile_store::mcp_servers::convert_legacy_keys(&mut conn, secrets)
+                .await
+                .map_err(anyhow::Error::from),
+            Err(error) => Err(error.into()),
+        };
+        match converted {
+            Ok(0) => {}
+            Ok(converted) => tracing::info!(converted, "legacy mcp api keys converted to headers"),
+            Err(error) => tracing::warn!(%error, "legacy mcp api key conversion failed"),
+        }
+    }
+
     if let Err(error) = basile_server::mcp_reload::reload(&state).await {
         tracing::warn!(%error, "mcp servers reload failed");
     }

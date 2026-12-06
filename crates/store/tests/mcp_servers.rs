@@ -26,8 +26,7 @@ async fn insert_get_list_round_trip() {
         enabled: true,
         allowed_tools: Some(&tools),
         fan_out: Some(&fan_out),
-        rest: None,
-        api_key: Some(vec![1, 2, 3]),
+        headers: Some(vec![1, 2, 3]),
     };
 
     assert!(
@@ -50,7 +49,7 @@ async fn insert_get_list_round_trip() {
     );
     assert_eq!(got.fan_out.as_ref().map(|j| j.0.clone()), Some(fan_out));
     assert_eq!(
-        got.api_key.as_ref().map(|b| b.0.clone()),
+        got.headers.as_ref().map(|b| b.0.clone()),
         Some(vec![1, 2, 3])
     );
 
@@ -70,8 +69,7 @@ async fn insert_refuses_a_taken_id() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: None,
+        headers: None,
     };
 
     assert!(
@@ -98,8 +96,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: Some(vec![1, 2, 3]),
+        headers: Some(vec![1, 2, 3]),
     };
     assert!(
         mcp_servers::insert(&mut conn, &server, Uuid::new_v4())
@@ -113,14 +110,13 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: mcp_servers::KeyChange::Keep,
+        headers: mcp_servers::HeadersChange::Keep,
     };
     assert!(mcp_servers::update(&mut conn, &id, &keep).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
     assert_eq!(got.name.as_str(), "Renamed");
     assert_eq!(
-        got.api_key.as_ref().map(|b| b.0.clone()),
+        got.headers.as_ref().map(|b| b.0.clone()),
         Some(vec![1, 2, 3])
     );
 
@@ -130,12 +126,11 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: mcp_servers::KeyChange::Set(vec![9]),
+        headers: mcp_servers::HeadersChange::Set(vec![9]),
     };
     assert!(mcp_servers::update(&mut conn, &id, &set).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
-    assert_eq!(got.api_key.as_ref().map(|b| b.0.clone()), Some(vec![9]));
+    assert_eq!(got.headers.as_ref().map(|b| b.0.clone()), Some(vec![9]));
 
     let remove = mcp_servers::ServerUpdate {
         name: "Renamed",
@@ -143,12 +138,11 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: mcp_servers::KeyChange::Remove,
+        headers: mcp_servers::HeadersChange::Remove,
     };
     assert!(mcp_servers::update(&mut conn, &id, &remove).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
-    assert_eq!(got.api_key.as_ref().map(|b| b.0.clone()), None);
+    assert_eq!(got.headers.as_ref().map(|b| b.0.clone()), None);
 
     let unknown = mcp_servers::ServerUpdate {
         name: "Renamed",
@@ -156,8 +150,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: mcp_servers::KeyChange::Keep,
+        headers: mcp_servers::HeadersChange::Keep,
     };
     assert!(
         !mcp_servers::update(&mut conn, "t-unknown", &unknown)
@@ -178,8 +171,7 @@ async fn delete_removes_policies_and_tools() {
         enabled: true,
         allowed_tools: None,
         fan_out: None,
-        rest: None,
-        api_key: None,
+        headers: None,
     };
     assert!(
         mcp_servers::insert(&mut conn, &server, Uuid::new_v4())

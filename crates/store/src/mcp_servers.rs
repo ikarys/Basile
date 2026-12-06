@@ -1,13 +1,15 @@
 //! Stored MCP servers added from the UI; callers check ids, urls, and names first.
 
+use basile_domain::headers::Header;
 use rango::prelude::*;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::db;
 pub use crate::models::McpServer;
+use crate::secret_box::SecretBox;
 
-/// Fields of a new server; `api_key` is already sealed.
+/// Fields of a new server; `headers` is already sealed.
 pub struct NewServer<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -15,17 +17,16 @@ pub struct NewServer<'a> {
     pub enabled: bool,
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
-    pub rest: Option<&'a serde_json::Value>,
-    pub api_key: Option<Vec<u8>>,
+    pub headers: Option<Vec<u8>>,
 }
 
-/// What an update does to the stored key.
-pub enum KeyChange {
-    /// Leave the stored key unchanged.
+/// What an update does to the stored headers.
+pub enum HeadersChange {
+    /// Leave the stored headers unchanged.
     Keep,
-    /// Remove the stored key.
+    /// Remove the stored headers.
     Remove,
-    /// Replace the stored key.
+    /// Replace the stored headers.
     Set(Vec<u8>),
 }
 
@@ -36,8 +37,7 @@ pub struct ServerUpdate<'a> {
     pub enabled: bool,
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
-    pub rest: Option<&'a serde_json::Value>,
-    pub api_key: KeyChange,
+    pub headers: HeadersChange,
 }
 
 /// Every stored server, ordered by id.
@@ -62,9 +62,9 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
     let rows = raw::<_, McpServer>(
         &mut *conn,
         "INSERT INTO mcp_server \
-         (id, name, url, enabled, allowed_tools, fan_out, rest, api_key, created_by, created_at, \
+         (id, name, url, enabled, allowed_tools, fan_out, headers, created_by, created_at, \
           updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now()) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
          ON CONFLICT (id) DO NOTHING \
          RETURNING *",
         vec![
@@ -74,8 +74,7 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
             SqlValue::Bool(server.enabled),
             tools_value(server.allowed_tools),
             json_value(server.fan_out),
-            json_value(server.rest),
-            key_value(server.api_key.as_deref()),
+            bytes_value(server.headers.as_deref()),
             SqlValue::Uuid(by),
         ],
     )
@@ -83,19 +82,19 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
     Ok(!rows.is_empty())
 }
 
-/// Update; `false` when no server has this id. updated_at = now(). KeyChange::Keep leaves
-/// api_key untouched in one round trip.
+/// Update; `false` when no server has this id. updated_at = now(). HeadersChange::Keep leaves
+/// headers untouched in one round trip.
 pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>) -> Result<bool> {
-    let (replace_key, key) = match &change.api_key {
-        KeyChange::Keep => (false, SqlValue::NullBytes),
-        KeyChange::Remove => (true, SqlValue::NullBytes),
-        KeyChange::Set(bytes) => (true, SqlValue::Bytes(bytes.clone())),
+    let (replace_headers, headers) = match &change.headers {
+        HeadersChange::Keep => (false, SqlValue::NullBytes),
+        HeadersChange::Remove => (true, SqlValue::NullBytes),
+        HeadersChange::Set(bytes) => (true, SqlValue::Bytes(bytes.clone())),
     };
     let rows = raw::<_, McpServer>(
         &mut *conn,
         "UPDATE mcp_server \
-         SET name = $2, url = $3, enabled = $4, allowed_tools = $5, fan_out = $6, rest = $7, \
-             api_key = CASE WHEN $8 THEN $9 ELSE api_key END, updated_at = now() \
+         SET name = $2, url = $3, enabled = $4, allowed_tools = $5, fan_out = $6, \
+             headers = CASE WHEN $7 THEN $8 ELSE headers END, updated_at = now() \
          WHERE id = $1 \
          RETURNING *",
         vec![
@@ -105,9 +104,8 @@ pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>
             SqlValue::Bool(change.enabled),
             tools_value(change.allowed_tools),
             json_value(change.fan_out),
-            json_value(change.rest),
-            SqlValue::Bool(replace_key),
-            key,
+            SqlValue::Bool(replace_headers),
+            headers,
         ],
     )
     .await?;
@@ -136,6 +134,61 @@ pub async fn delete(conn: &mut PgConnection, id: &str) -> Result<bool> {
     Ok(result?.rows_affected() > 0)
 }
 
+/// Seal `headers` as `secret_box` ciphertext bound to `id`.
+pub fn seal_headers(secrets: &SecretBox, id: &str, headers: &[Header]) -> Vec<u8> {
+    let json = serde_json::to_string(headers).expect("a header list always serializes");
+    secrets.seal(id, &json)
+}
+
+/// Open the `secret_box` ciphertext bound to `id`; the error never carries the plaintext.
+pub fn open_headers(secrets: &SecretBox, id: &str, sealed: &[u8]) -> Result<Vec<Header>, String> {
+    let json = secrets
+        .open(id, sealed)
+        .map_err(|_| "headers cannot be opened".to_string())?;
+    serde_json::from_str(&json).map_err(|_| "headers are not valid JSON".to_string())
+}
+
+/// Convert every legacy sealed Bearer token into an `Authorization` header and clear `api_key`.
+/// Returns the number of rows converted; a row whose token cannot be opened is left as is.
+pub async fn convert_legacy_keys(conn: &mut PgConnection, secrets: &SecretBox) -> Result<usize> {
+    let rows = raw::<_, McpServer>(
+        &mut *conn,
+        "SELECT * FROM mcp_server WHERE api_key IS NOT NULL AND headers IS NULL",
+        vec![],
+    )
+    .await?;
+    let mut converted = 0usize;
+    for row in rows {
+        let id = row.id.to_string();
+        let Some(api_key) = row.api_key.as_ref() else {
+            continue;
+        };
+        let token = match secrets.open(&id, &api_key.0) {
+            Ok(token) => token,
+            Err(_) => {
+                tracing::warn!(id = %id, "legacy api key cannot be opened; left as is");
+                continue;
+            }
+        };
+        let headers = vec![Header {
+            name: "Authorization".to_string(),
+            value: format!("Bearer {token}"),
+        }];
+        let sealed = seal_headers(secrets, &id, &headers);
+        sqlx::query(
+            "UPDATE mcp_server SET headers = $2, api_key = NULL, updated_at = now() \
+             WHERE id = $1 AND headers IS NULL",
+        )
+        .bind(&id)
+        .bind(&sealed)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+        converted += 1;
+    }
+    Ok(converted)
+}
+
 fn tools_value(tools: Option<&[String]>) -> SqlValue {
     match tools {
         Some(tools) => {
@@ -152,9 +205,9 @@ fn json_value(value: Option<&serde_json::Value>) -> SqlValue {
     }
 }
 
-fn key_value(key: Option<&[u8]>) -> SqlValue {
-    match key {
-        Some(key) => SqlValue::Bytes(key.to_vec()),
+fn bytes_value(bytes: Option<&[u8]>) -> SqlValue {
+    match bytes {
+        Some(bytes) => SqlValue::Bytes(bytes.to_vec()),
         None => SqlValue::NullBytes,
     }
 }

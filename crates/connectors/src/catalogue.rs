@@ -1,9 +1,7 @@
-//! Read-only REST connectors shipped with Basile. An entry is a declaration, not code: enabling
-//! one creates an ordinary REST source with the operator's URL and secret.
+//! MCP connectors shipped with Basile. An entry is a declaration, not code: enabling
+//! one creates an ordinary MCP source with the operator's URL and header values.
 
 use std::sync::LazyLock;
-
-use crate::rest::RestApi;
 
 /// One connector the platform admin can enable.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -13,27 +11,47 @@ pub struct Entry {
     pub name: String,
     pub description: String,
     pub category: Category,
-    /// The read-only account the operator must create; the code's GET-only rule is the other half.
-    pub account: String,
-    /// A default URL; ArgoCD and Azure need the operator's own host or subscription.
     pub url: String,
-    /// Azure entries ship with an empty tenant and client id, so this does not pass `check()` alone.
-    pub rest: RestApi,
+    pub headers: Vec<HeaderField>,
+}
+
+/// A header the operator supplies a value for; `prefix` (for example `Bearer `) is prepended
+/// by the UI to the value.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderField {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub prefix: String,
+    /// The server works without it (it holds its own credentials); the UI sends it only when filled.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 /// Groups the catalogue page; a new connector picks one, or adds a variant and its UI label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
-    Alerting,
+    Observability,
+    Kubernetes,
     Deployment,
     Cloud,
+    Alerting,
+    Code,
+    Docs,
 }
 
-const YAML: [&str; 3] = [
-    include_str!("../catalogue/opsgenie.yaml"),
+const YAML: [&str; 9] = [
+    include_str!("../catalogue/grafana.yaml"),
+    include_str!("../catalogue/victorialogs.yaml"),
+    include_str!("../catalogue/victoriametrics.yaml"),
+    include_str!("../catalogue/kubernetes.yaml"),
     include_str!("../catalogue/argocd.yaml"),
     include_str!("../catalogue/azure.yaml"),
+    include_str!("../catalogue/opsgenie.yaml"),
+    include_str!("../catalogue/gitlab.yaml"),
+    include_str!("../catalogue/confluence.yaml"),
 ];
 
 static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
@@ -50,24 +68,28 @@ pub fn entries() -> &'static [Entry] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rest::AuthScheme;
 
     #[test]
     fn every_entry_parses_and_passes_check() {
+        let mut ids: Vec<String> = Vec::new();
         for yaml in YAML {
             if let Err(e) = serde_norway::from_str::<Entry>(yaml) {
                 panic!("catalogue entry does not parse: {e}");
             }
         }
+        assert_eq!(entries().len(), 9);
         for entry in entries() {
-            let mut rest = entry.rest.clone();
-            if let AuthScheme::Azure { tenant, client_id } = &mut rest.auth {
-                *tenant = "contoso.onmicrosoft.com".into();
-                *client_id = "00000000-0000-0000-0000-000000000000".into();
-            }
-            rest.check()
-                .unwrap_or_else(|e| panic!("catalogue entry {}: {e}", entry.id));
             assert!(crate::mcp::valid_id(&entry.id), "{}", entry.id);
+            assert!(!ids.contains(&entry.id), "duplicate id {}", entry.id);
+            ids.push(entry.id.clone());
+            for field in &entry.headers {
+                let header = basile_domain::headers::Header {
+                    name: field.name.clone(),
+                    value: "x".to_string(),
+                };
+                basile_domain::headers::check(&[header])
+                    .unwrap_or_else(|e| panic!("catalogue entry {}: {e}", entry.id));
+            }
         }
     }
 }

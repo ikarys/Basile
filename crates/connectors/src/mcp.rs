@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use basile_domain::headers::Header;
+use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::{Peer, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
@@ -21,20 +24,11 @@ pub struct McpServer {
     pub id: String,
     pub name: String,
     pub url: String,
-    token: Option<String>,
+    headers: Vec<Header>,
     allowed_tools: Option<Vec<String>>,
     fan_out: Option<FanOut>,
-    /// A REST source: these declared GET operations stand in for the MCP session.
-    rest: Option<Arc<Rest>>,
     /// The open session, shared by every clone of this server; `None` until first use.
     session: Arc<tokio::sync::Mutex<Option<RunningService<RoleClient, ()>>>>,
-}
-
-struct Rest {
-    api: crate::rest::RestApi,
-    client: reqwest::Client,
-    /// The exchanged Azure access token and the instant it stops being used; never logged.
-    azure: tokio::sync::Mutex<Option<(String, std::time::Instant)>>,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -43,13 +37,9 @@ impl std::fmt::Debug for McpServer {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("url", &self.url)
-            .field(
-                "token",
-                &self.token.as_ref().map(|_| "<redacted>".to_string()),
-            )
+            .field("header_names", &self.header_names())
             .field("allowed_tools", &self.allowed_tools)
             .field("fan_out", &self.fan_out)
-            .field("rest", &self.rest.is_some())
             .finish()
     }
 }
@@ -83,8 +73,6 @@ struct ServerEntry {
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     fan_out: Option<FanOut>,
-    #[serde(default)]
-    rest: Option<crate::rest::RestApi>,
 }
 
 fn default_true() -> bool {
@@ -163,18 +151,6 @@ pub fn from_yaml(
         if let Some(Err(msg)) = entry.fan_out.as_ref().map(check_fan_out) {
             anyhow::bail!("mcp server {id}: fan_out: {msg}");
         }
-        let rest = match entry.rest {
-            Some(api) => {
-                api.check()
-                    .map_err(|msg| anyhow::anyhow!("mcp server {id}: rest: {msg}"))?;
-                Some(Arc::new(Rest {
-                    api,
-                    client: crate::rest::client()?,
-                    azure: Default::default(),
-                }))
-            }
-            None => None,
-        };
 
         let token_env = entry.token_env;
         let token = match &token_env {
@@ -191,14 +167,21 @@ pub fn from_yaml(
             continue;
         }
 
+        let headers = match token {
+            Some(token) => vec![Header {
+                name: "Authorization".into(),
+                value: format!("Bearer {token}"),
+            }],
+            None => Vec::new(),
+        };
+
         servers.push(McpServer {
             id,
             name: entry.name,
             url: entry.url,
-            token,
+            headers,
             allowed_tools: entry.allowed_tools,
             fan_out: entry.fan_out,
-            rest,
             session: Arc::default(),
         });
     }
@@ -266,12 +249,12 @@ impl Registry {
 
 impl McpServer {
     /// A server from another source than the file (the database). The caller has validated `id`
-    /// and `url`; `token` is sent as `Authorization: Bearer`.
+    /// and `url`; `headers` are sent with every request.
     pub fn new(
         id: String,
         name: String,
         url: String,
-        token: Option<String>,
+        headers: Vec<Header>,
         allowed_tools: Option<Vec<String>>,
         fan_out: Option<FanOut>,
     ) -> Self {
@@ -279,70 +262,16 @@ impl McpServer {
             id,
             name,
             url,
-            token,
+            headers,
             allowed_tools,
             fan_out,
-            rest: None,
             session: Arc::default(),
         }
     }
 
-    /// Make this a REST source answering with `api`'s declared GET operations; fails when the
-    /// declaration does not pass `RestApi::check`.
-    pub fn with_rest(mut self, api: crate::rest::RestApi) -> anyhow::Result<Self> {
-        api.check().map_err(|msg| anyhow::anyhow!("rest: {msg}"))?;
-        self.rest = Some(Arc::new(Rest {
-            api,
-            client: crate::rest::client()?,
-            azure: Default::default(),
-        }));
-        Ok(self)
-    }
-
-    async fn azure_access(
-        &self,
-        rest: &Rest,
-        tenant: &str,
-        client_id: &str,
-    ) -> anyhow::Result<String> {
-        let mut cache = rest.azure.lock().await;
-        if let Some((token, until)) = cache.as_ref()
-            && *until > std::time::Instant::now()
-        {
-            return Ok(token.clone());
-        }
-
-        let secret = self.token.clone().ok_or_else(|| {
-            anyhow::anyhow!("mcp server {}: azure source has no client secret", self.id)
-        })?;
-        let (access, lifetime) = crate::rest::azure_token(
-            &rest.client,
-            crate::rest::AZURE_AUTHORITY,
-            tenant,
-            client_id,
-            &secret,
-            // The source URL carries the subscription path; the token audience is the host alone.
-            &format!(
-                "{}/.default",
-                reqwest::Url::parse(&self.url)?
-                    .origin()
-                    .ascii_serialization()
-            ),
-        )
-        .await?;
-        let until = std::time::Instant::now() + lifetime.saturating_sub(Duration::from_secs(120));
-        *cache = Some((access.clone(), until));
-        Ok(access)
-    }
-
-    /// Whether a token is sent; the token itself never leaves this type.
-    pub fn has_token(&self) -> bool {
-        self.token.is_some()
-    }
-
-    /// Whether this source is a declared REST API rather than an MCP server.
-    pub fn is_rest(&self) -> bool {
-        self.rest.is_some()
+    /// The names of the configured headers; the values never leave this type.
+    pub fn header_names(&self) -> Vec<String> {
+        self.headers.iter().map(|h| h.name.clone()).collect()
     }
 
     /// The tool allowlist, `None` when every tool is allowed.
@@ -406,9 +335,18 @@ impl McpServer {
         }
 
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.clone());
-        if let Some(token) = &self.token {
-            config = config.auth_header(token.clone());
+        let mut custom_headers = HashMap::new();
+        for header in &self.headers {
+            let name = HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| {
+                anyhow::anyhow!("mcp server {}: invalid header {}", self.id, header.name)
+            })?;
+            let mut value = HeaderValue::from_str(&header.value).map_err(|_| {
+                anyhow::anyhow!("mcp server {}: invalid header {}", self.id, header.name)
+            })?;
+            value.set_sensitive(true);
+            custom_headers.insert(name, value);
         }
+        config.custom_headers = custom_headers;
 
         let transport = StreamableHttpClientTransport::from_config(config);
         let service = ()
@@ -457,17 +395,6 @@ impl McpServer {
     }
 
     async fn list_tools_inner(&self) -> anyhow::Result<Vec<McpTool>> {
-        if let Some(rest) = &self.rest {
-            let mut out = rest
-                .api
-                .tools()
-                .into_iter()
-                .filter(|tool| self.allows(&tool.name))
-                .collect::<Vec<_>>();
-            out.sort_by(|a, b| a.name.cmp(&b.name));
-            return Ok(out);
-        }
-
         let tools = self
             .with_session(|peer| async move { peer.list_all_tools().await })
             .await?;
@@ -497,19 +424,6 @@ impl McpServer {
         name: &str,
         args: serde_json::Map<String, serde_json::Value>,
     ) -> anyhow::Result<serde_json::Value> {
-        if let Some(rest) = &self.rest {
-            let token = match &rest.api.auth {
-                crate::rest::AuthScheme::Azure { tenant, client_id } => {
-                    Some(self.azure_access(rest, tenant, client_id).await?)
-                }
-                _ => self.token.clone(),
-            };
-            return rest
-                .api
-                .call(&rest.client, &self.url, token.as_deref(), name, args)
-                .await;
-        }
-
         let params = {
             let mut params = CallToolRequestParams::new(name.to_string());
             params.arguments = Some(args);
@@ -534,7 +448,14 @@ mod tests {
 
     #[test]
     fn registry_lists_file_then_database_servers() {
-        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None, None);
+        let a = McpServer::new(
+            "a".into(),
+            "a".into(),
+            "http://x".into(),
+            Vec::new(),
+            None,
+            None,
+        );
         let registry = Registry::new(vec![a]);
         let ids = |r: &Registry| {
             r.snapshot()
@@ -544,7 +465,14 @@ mod tests {
         };
         assert_eq!(ids(&registry), vec!["a"]);
 
-        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None, None);
+        let b = McpServer::new(
+            "b".into(),
+            "b".into(),
+            "http://x".into(),
+            Vec::new(),
+            None,
+            None,
+        );
         registry.set_db(vec![b]);
         assert_eq!(ids(&registry), vec!["a", "b"]);
 
@@ -560,7 +488,7 @@ mod tests {
             "a".into(),
             "file".into(),
             "http://x".into(),
-            None,
+            Vec::new(),
             None,
             None,
         );
@@ -569,11 +497,18 @@ mod tests {
             "a".into(),
             "other".into(),
             "http://x".into(),
-            None,
+            Vec::new(),
             None,
             None,
         );
-        let c = McpServer::new("c".into(), "c".into(), "http://x".into(), None, None, None);
+        let c = McpServer::new(
+            "c".into(),
+            "c".into(),
+            "http://x".into(),
+            Vec::new(),
+            None,
+            None,
+        );
         registry.set_db(vec![a_other, c]);
         let snapshot = registry.snapshot();
         let ids: Vec<String> = snapshot.iter().map(|s| s.id.clone()).collect();
@@ -583,10 +518,24 @@ mod tests {
 
     #[test]
     fn a_snapshot_survives_a_reload() {
-        let a = McpServer::new("a".into(), "a".into(), "http://x".into(), None, None, None);
+        let a = McpServer::new(
+            "a".into(),
+            "a".into(),
+            "http://x".into(),
+            Vec::new(),
+            None,
+            None,
+        );
         let registry = Registry::new(vec![a]);
         let old = registry.snapshot();
-        let b = McpServer::new("b".into(), "b".into(), "http://x".into(), None, None, None);
+        let b = McpServer::new(
+            "b".into(),
+            "b".into(),
+            "http://x".into(),
+            Vec::new(),
+            None,
+            None,
+        );
         registry.set_db(vec![b]);
         assert_eq!(old.len(), 1);
     }
@@ -628,7 +577,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(servers[0].token.as_deref(), Some("secret"));
+        assert_eq!(servers[0].header_names(), vec!["Authorization"]);
     }
 
     #[test]
@@ -712,18 +661,21 @@ mod tests {
     }
 
     #[test]
-    fn debug_does_not_contain_token() {
+    fn debug_does_not_contain_header_value() {
         let server = McpServer::new(
             "a".into(),
             "A".into(),
             "http://127.0.0.1/mcp".into(),
-            Some("secret".into()),
+            vec![Header {
+                name: "Authorization".into(),
+                value: "secret".into(),
+            }],
             None,
             None,
         );
         let debug = format!("{server:?}");
         assert!(!debug.contains("secret"));
-        assert!(debug.contains("<redacted>"));
+        assert!(debug.contains("Authorization"));
     }
 
     #[tokio::test]
@@ -732,7 +684,7 @@ mod tests {
             "a".into(),
             "A".into(),
             "http://127.0.0.1:9/mcp".into(),
-            None,
+            Vec::new(),
             Some(vec!["allowed".into()]),
             None,
         );
@@ -750,7 +702,7 @@ mod tests {
             "a".into(),
             "A".into(),
             "http://127.0.0.1/mcp".into(),
-            None,
+            Vec::new(),
             None,
             None,
         );
@@ -759,7 +711,7 @@ mod tests {
             "c".into(),
             "C".into(),
             "http://127.0.0.1/mcp".into(),
-            None,
+            Vec::new(),
             None,
             None,
         );
@@ -772,7 +724,7 @@ mod tests {
     #[ignore]
     async fn lists_tools_from_live_server() {
         let url = std::env::var("MCP_TEST_URL").expect("MCP_TEST_URL is set");
-        let server = McpServer::new("live".into(), "Live".into(), url, None, None, None);
+        let server = McpServer::new("live".into(), "Live".into(), url, Vec::new(), None, None);
 
         let tools = server.list_tools().await.unwrap();
         assert!(!tools.is_empty());

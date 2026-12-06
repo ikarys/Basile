@@ -1,6 +1,6 @@
 //! MCP server routes. Every route is `ManagePlatform` on the platform scope. File servers are
-//! listed but read only; database servers are created, edited and deleted here. A server with a
-//! `rest` declaration is a REST source. No response, log line or audit event carries an API key.
+//! listed but read only; database servers are created, edited and deleted here. No response, log
+//! line or audit event carries a header value.
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -8,10 +8,11 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post, put};
 use basile_connectors::mcp::{self, FanOut, McpServer};
-use basile_connectors::rest::RestApi;
+use basile_domain::headers::Header;
 use basile_domain::policy::{Action, Scope};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
-use basile_store::mcp_servers::{self, KeyChange, NewServer, ServerUpdate};
+use basile_store::mcp_servers::{self, HeadersChange, NewServer, ServerUpdate};
+use basile_store::secret_box::SecretBox;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -28,7 +29,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/catalogue", get(catalogue))
 }
 
-/// The shipped read-only connectors; enabling one is a `POST /api/mcp-servers` with its `rest`.
+/// The shipped read-only connectors; enabling one is a `POST /api/mcp-servers` with its URL and
+/// header values.
 async fn catalogue(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -51,9 +53,7 @@ struct ServerForm {
     #[serde(default)]
     fan_out: Option<FanOut>,
     #[serde(default)]
-    rest: Option<RestApi>,
-    #[serde(default)]
-    api_key: Option<String>,
+    headers: Vec<Header>,
 }
 
 #[derive(Deserialize)]
@@ -67,10 +67,9 @@ struct ServerEdit {
     allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     fan_out: Option<FanOut>,
+    /// `None` keeps the stored headers.
     #[serde(default)]
-    rest: Option<RestApi>,
-    #[serde(default)]
-    api_key: Option<String>,
+    headers: Option<Vec<Header>>,
 }
 
 #[derive(Deserialize)]
@@ -81,9 +80,7 @@ struct TestForm {
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
-    rest: Option<RestApi>,
-    #[serde(default)]
-    api_key: Option<String>,
+    headers: Vec<Header>,
 }
 
 fn yes() -> bool {
@@ -96,7 +93,6 @@ fn check(
     url: &str,
     allowed_tools: Option<&[String]>,
     fan_out: Option<&FanOut>,
-    rest: Option<&RestApi>,
 ) -> ApiResult<()> {
     let invalid = || ApiError::BadRequest("invalid_input");
     if !mcp::valid_id(id) {
@@ -120,10 +116,6 @@ fn check(
     if fan_out.is_some_and(|f| mcp::check_fan_out(f).is_err()) {
         return Err(invalid());
     }
-    // SSRF: the operator's paths are the only ones a REST source requests under its URL.
-    if rest.is_some_and(|r| r.check().is_err()) {
-        return Err(invalid());
-    }
     Ok(())
 }
 
@@ -144,20 +136,25 @@ fn check_url(url: &str) -> ApiResult<()> {
     Ok(())
 }
 
-fn check_key(key: &str) -> ApiResult<()> {
-    if key.chars().count() > 4096 || key.chars().any(|c| c.is_ascii_control()) {
-        return Err(ApiError::BadRequest("invalid_input"));
+fn check_headers(headers: &[Header]) -> ApiResult<()> {
+    let invalid = || ApiError::BadRequest("invalid_input");
+    if headers.len() > 16 {
+        return Err(invalid());
     }
-    Ok(())
+    for header in headers {
+        if header.name.chars().count() > 128 || header.value.chars().count() > 4096 {
+            return Err(invalid());
+        }
+    }
+    basile_domain::headers::check(headers).map_err(ApiError::BadRequest)
 }
 
-fn seal(state: &AppState, id: &str, key: &str) -> ApiResult<Vec<u8>> {
-    let secrets = state
+fn secrets(state: &AppState) -> ApiResult<&SecretBox> {
+    state
         .config
         .secrets
         .as_ref()
-        .ok_or(ApiError::BadRequest("secrets_key_missing"))?;
-    Ok(secrets.seal(id, key))
+        .ok_or(ApiError::BadRequest("secrets_key_missing"))
 }
 
 async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<Value>>> {
@@ -179,15 +176,28 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "enabled": true,
             "allowed_tools": server.allowed_tools(),
             "fan_out": server.fan_out(),
-            "api_key_configured": server.has_token(),
-            "kind": if server.is_rest() { "rest" } else { "mcp" },
-            "rest": null,
+            "header_names": server.header_names(),
             "source": "file",
         }));
     }
     for row in rows {
         let allowed_tools = row.allowed_tools.as_ref().map(|j| j.0.clone());
         let fan_out = row.fan_out.as_ref().map(|j| j.0.clone());
+        let (header_names, headers_unreadable) = match (&row.headers, state.config.secrets.as_ref())
+        {
+            (None, _) => (Vec::new(), false),
+            (Some(bytes), Some(secrets)) => {
+                match basile_store::mcp_servers::open_headers(
+                    secrets,
+                    &row.id.to_string(),
+                    &bytes.0,
+                ) {
+                    Ok(headers) => (headers.iter().map(|h| h.name.clone()).collect(), false),
+                    Err(_) => (Vec::new(), true),
+                }
+            }
+            (Some(_), None) => (Vec::new(), true),
+        };
         out.push(json!({
             "id": row.id.to_string(),
             "name": row.name,
@@ -195,9 +205,8 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "enabled": row.enabled.0,
             "allowed_tools": allowed_tools,
             "fan_out": fan_out,
-            "api_key_configured": row.api_key.is_some(),
-            "kind": if row.rest.is_some() { "rest" } else { "mcp" },
-            "rest": row.rest.as_ref().map(|j| j.0.clone()),
+            "header_names": header_names,
+            "headers_unreadable": headers_unreadable,
             "source": "database",
         }));
     }
@@ -218,23 +227,23 @@ async fn create(
         &form.url,
         form.allowed_tools.as_deref(),
         form.fan_out.as_ref(),
-        form.rest.as_ref(),
     )?;
     if state.mcp.is_file(&form.id) {
         return Err(ApiError::Conflict("already_exists"));
     }
-    let key = match form.api_key {
-        Some(ref key) if !key.is_empty() => {
-            check_key(key)?;
-            Some(seal(&state, &form.id, key)?)
-        }
-        _ => None,
+    let headers =
+        basile_domain::headers::merge(&[], &form.headers).map_err(ApiError::BadRequest)?;
+    check_headers(&headers)?;
+    let sealed = if headers.is_empty() {
+        None
+    } else {
+        Some(basile_store::mcp_servers::seal_headers(
+            secrets(&state)?,
+            &form.id,
+            &headers,
+        ))
     };
-    let has_key = key.is_some();
-    let rest = form
-        .rest
-        .as_ref()
-        .map(|rest| serde_json::to_value(rest).expect("RestApi always serializes"));
+    let header_names: Vec<String> = form.headers.iter().map(|h| h.name.clone()).collect();
     let fan_out = form
         .fan_out
         .as_ref()
@@ -249,8 +258,7 @@ async fn create(
             enabled: form.enabled,
             allowed_tools: form.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
-            rest: rest.as_ref(),
-            api_key: key,
+            headers: sealed,
         },
         user.user_id,
     )
@@ -272,8 +280,7 @@ async fn create(
                 "url": form.url,
                 "enabled": form.enabled,
                 "fan_out": fan_out,
-                "kind": if rest.is_some() { "rest" } else { "mcp" },
-                "api_key": if has_key { "set" } else { "none" },
+                "headers": header_names,
             }),
         },
     )
@@ -287,9 +294,7 @@ async fn create(
         "enabled": form.enabled,
         "allowed_tools": form.allowed_tools,
         "fan_out": fan_out,
-        "api_key_configured": has_key,
-        "kind": if rest.is_some() { "rest" } else { "mcp" },
-        "rest": rest,
+        "header_names": header_names,
         "source": "database",
     });
     Ok((StatusCode::CREATED, Json(view)))
@@ -313,25 +318,49 @@ async fn update(
         &body.url,
         body.allowed_tools.as_deref(),
         body.fan_out.as_ref(),
-        body.rest.as_ref(),
     )?;
-    let key_change = match body.api_key {
-        None => KeyChange::Keep,
-        Some(ref key) if key.is_empty() => KeyChange::Remove,
-        Some(key) => {
-            check_key(&key)?;
-            KeyChange::Set(seal(&state, &id, &key)?)
+    // Read the submitted names before the match moves `body.headers` out of the body.
+    let header_names: Vec<String> = body
+        .headers
+        .as_ref()
+        .map(|headers| headers.iter().map(|h| h.name.clone()).collect())
+        .unwrap_or_default();
+    let headers_change = match body.headers {
+        None => HeadersChange::Keep,
+        Some(edit) => {
+            let mut conn = basile_store::acquire(&state.pool).await?;
+            let row = mcp_servers::get(&mut conn, &id)
+                .await?
+                .ok_or(ApiError::NotFound)?;
+            let stored = match (&row.headers, state.config.secrets.as_ref()) {
+                (None, _) => Vec::new(),
+                (Some(bytes), Some(secrets)) => {
+                    basile_store::mcp_servers::open_headers(secrets, &id, &bytes.0)
+                        .map_err(|_| ApiError::BadRequest("headers_unreadable"))?
+                }
+                (Some(_), None) => {
+                    return Err(ApiError::BadRequest("headers_unreadable"));
+                }
+            };
+            let merged =
+                basile_domain::headers::merge(&stored, &edit).map_err(ApiError::BadRequest)?;
+            check_headers(&merged)?;
+            if merged.is_empty() {
+                HeadersChange::Remove
+            } else {
+                HeadersChange::Set(basile_store::mcp_servers::seal_headers(
+                    secrets(&state)?,
+                    &id,
+                    &merged,
+                ))
+            }
         }
     };
-    let key_status = match &key_change {
-        KeyChange::Keep => "kept",
-        KeyChange::Remove => "removed",
-        KeyChange::Set(_) => "replaced",
+    let headers_status = match &headers_change {
+        HeadersChange::Keep => "kept",
+        HeadersChange::Remove => "removed",
+        HeadersChange::Set(_) => "replaced",
     };
-    let rest = body
-        .rest
-        .as_ref()
-        .map(|rest| serde_json::to_value(rest).expect("RestApi always serializes"));
     let fan_out = body
         .fan_out
         .as_ref()
@@ -346,8 +375,7 @@ async fn update(
             enabled: body.enabled,
             allowed_tools: body.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
-            rest: rest.as_ref(),
-            api_key: key_change,
+            headers: headers_change,
         },
     )
     .await?;
@@ -368,8 +396,8 @@ async fn update(
                 "url": body.url,
                 "enabled": body.enabled,
                 "fan_out": fan_out,
-                "kind": if rest.is_some() { "rest" } else { "mcp" },
-                "api_key": key_status,
+                "headers": header_names,
+                "headers_change": headers_status,
             }),
         },
     )
@@ -420,22 +448,15 @@ async fn test(
         .await?;
     let id = form.id.filter(|s| !s.is_empty());
     let url = form.url.filter(|s| !s.is_empty());
-    let key = form.api_key.filter(|s| !s.is_empty());
     let server = match (url, id) {
         (Some(url), _) => {
             check_url(&url)?;
-            if let Some(ref key) = key {
-                check_key(key)?;
-            }
-            let server = McpServer::new("test".into(), "test".into(), url, key, None, None);
-            match form.rest {
-                Some(rest) => server
-                    .with_rest(rest)
-                    .map_err(|_| ApiError::BadRequest("invalid_input"))?,
-                None => server,
-            }
+            let headers =
+                basile_domain::headers::merge(&[], &form.headers).map_err(ApiError::BadRequest)?;
+            check_headers(&headers)?;
+            McpServer::new("test".into(), "test".into(), url, headers, None, None)
         }
-        // A stored key is bound to its stored URL, so a form URL never reuses it.
+        // A stored source's secrets are bound to its stored URL, so a form URL never reuses them.
         (None, Some(id)) => state
             .mcp
             .snapshot()

@@ -39,6 +39,7 @@ pub mod alert;
 pub mod citations;
 pub mod confidence;
 pub mod correlation;
+pub mod headers;
 pub mod investigation;
 pub mod memory;
 pub mod password;

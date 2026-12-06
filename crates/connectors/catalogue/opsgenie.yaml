@@ -1,82 +1,8 @@
+# Source: https://github.com/giantswarm/mcp-opsgenie (README): the server reads OPSGENIE_TOKEN from its
+# environment; no client header is documented.
 id: opsgenie
 name: Opsgenie
-description: Alerts, their activity log and notes, incidents, and who is on call.
+description: Alerts, incidents, schedules and on-call in Opsgenie.
 category: alerting
-account: An Opsgenie API key with only the Read access right (an integration key without Create, Update or Delete).
-url: https://api.opsgenie.com
-rest:
-  auth: geniekey
-  tools:
-    - name: list_alerts
-      description: Alerts matching an Opsgenie search query, newest first.
-      path: /v2/alerts
-      params:
-        - name: query
-          description: 'Opsgenie search query, e.g. status:open AND priority:P1'
-        - name: limit
-          description: Page size, at most 100.
-        - name: offset
-          description: Index of the first alert to return.
-        - name: sort
-          description: Field to sort by, e.g. createdAt.
-        - name: order
-          description: asc or desc.
-    - name: get_alert
-      description: One alert with its details, tags and responders.
-      path: /v2/alerts/{identifier}
-      params:
-        - name: identifier
-          description: The alert id, tiny id or alias.
-          required: true
-        - name: identifierType
-          description: id (default), tiny or alias.
-    - name: alert_logs
-      description: The activity log of one alert (created, acknowledged, escalated, closed).
-      path: /v2/alerts/{identifier}/logs
-      params:
-        - name: identifier
-          description: The alert id, tiny id or alias.
-          required: true
-        - name: identifierType
-          description: id (default), tiny or alias.
-        - name: limit
-          description: Page size, at most 100.
-    - name: alert_notes
-      description: The notes responders added to one alert.
-      path: /v2/alerts/{identifier}/notes
-      params:
-        - name: identifier
-          description: The alert id, tiny id or alias.
-          required: true
-        - name: identifierType
-          description: id (default), tiny or alias.
-    - name: list_incidents
-      description: Incidents matching an Opsgenie search query.
-      path: /v1/incidents
-      params:
-        - name: query
-          description: 'Opsgenie search query, e.g. status:open'
-        - name: limit
-          description: Page size, at most 100.
-    - name: get_incident
-      description: One incident with its impacted services and responders.
-      path: /v1/incidents/{identifier}
-      params:
-        - name: identifier
-          description: The incident id or tiny id.
-          required: true
-        - name: identifierType
-          description: id (default) or tiny.
-    - name: on_calls
-      description: Who is on call for one schedule, now or at a given date.
-      path: /v2/schedules/{identifier}/on-calls
-      params:
-        - name: identifier
-          description: The schedule id or name.
-          required: true
-        - name: scheduleIdentifierType
-          description: id (default) or name.
-        - name: date
-          description: ISO 8601 date-time to look at instead of now.
-        - name: flat
-          description: true to return only the participants' names.
+url: ""
+headers: []

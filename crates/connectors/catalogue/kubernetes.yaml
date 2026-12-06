@@ -1,0 +1,13 @@
+# Source: https://github.com/containers/kubernetes-mcp-server/blob/main/docs/configuration.md: without
+# a client `Authorization` header the server uses its kubeconfig or in-cluster ServiceAccount; with
+# one (passthrough mode) it forwards the bearer token to the API server.
+id: kubernetes
+name: Kubernetes
+description: Pods, events, logs and resources of a Kubernetes cluster.
+category: kubernetes
+url: ""
+headers:
+  - name: Authorization
+    label: Read-only cluster token, if the server does not use its own
+    prefix: "Bearer "
+    optional: true
