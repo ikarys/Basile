@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   CatalogueEntry,
+  McpHeader,
   McpServerForm,
   McpServerTest,
   McpServerView,
   Me,
-  RestApi,
 } from "./api";
 import {
   createMcpServer,
   deleteMcpServer,
-  fetchCatalogue,
   fetchMcpServers,
   testMcpServer,
   updateMcpServer,
@@ -18,7 +17,7 @@ import {
 } from "./api";
 import { useI18n } from "./i18n";
 import { Pager, pageOf } from "./Pager";
-import RestOperations, { type RestTool } from "./RestOperations";
+import HeaderFields, { headersToSend, type HeaderRow } from "./HeaderFields";
 import SourcePolicy, { Switch } from "./SourcePolicy";
 
 // Mirrors basile_connectors::mcp::valid_id: lowercase ASCII, digits and hyphens, 64 at most.
@@ -59,7 +58,6 @@ function isAbortError(error: unknown): boolean {
 }
 
 type FormMode = { mode: "create" } | { mode: "edit"; server: McpServerView };
-type KeyMode = "keep" | "replace" | "remove";
 
 function parseAllowedTools(value: string): string[] | null {
   const lines = value
@@ -67,14 +65,6 @@ function parseAllowedTools(value: string): string[] | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   return lines.length === 0 ? null : lines;
-}
-
-function authFields(
-  auth: RestApi["auth"] | undefined,
-): { scheme: "bearer" | "geniekey" | "azure"; tenant: string; clientId: string } {
-  if (auth === undefined) return { scheme: "bearer", tenant: "", clientId: "" };
-  if (typeof auth === "string") return { scheme: auth, tenant: "", clientId: "" };
-  return { scheme: "azure", tenant: auth.azure.tenant, clientId: auth.azure.client_id };
 }
 
 function ServerCard({
@@ -107,17 +97,19 @@ function ServerCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-medium text-fog">{server.name}</p>
-            <span className="rounded-full bg-white/5 px-2 py-0.5 text-xs text-drift">
-              {server.kind === "rest" ? t.mcpServers.kindRest : t.mcpServers.kindMcp}
-            </span>
             {!server.enabled && (
               <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
                 {t.mcpServers.disabled}
               </span>
             )}
-            {server.api_key_configured && (
+            {server.header_names.length > 0 && (
               <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
-                {t.mcpServers.keyConfigured}
+                {t.mcpServers.headersChip(server.header_names.join(", "))}
+              </span>
+            )}
+            {server.headers_unreadable === true && (
+              <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
+                {t.mcpServers.headersUnreadable}
               </span>
             )}
           </div>
@@ -243,7 +235,6 @@ export default function McpServers({
 }) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
-  const [filterKind, setFilterKind] = useState<"all" | McpServerView["kind"]>("all");
   const [status, setStatus] = useState<"all" | "on" | "off">("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -259,14 +250,7 @@ export default function McpServers({
   const [allowedTools, setAllowedTools] = useState("");
   const [fanOutArgument, setFanOutArgument] = useState("");
   const [fanOutValues, setFanOutValues] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [keyMode, setKeyMode] = useState<KeyMode>("keep");
-  const [kind, setKind] = useState<"mcp" | "rest">("mcp");
-  const [restAuth, setRestAuth] = useState<"bearer" | "geniekey" | "azure">("bearer");
-  const [azureTenant, setAzureTenant] = useState("");
-  const [azureClientId, setAzureClientId] = useState("");
-  const [restTools, setRestTools] = useState<RestTool[]>([]);
-  const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
   const [fromCatalogue, setFromCatalogue] = useState<CatalogueEntry | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -307,14 +291,6 @@ export default function McpServers({
     };
   }, [loadServers]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchCatalogue(controller.signal)
-      .then(setCatalogue)
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, []);
-
   const openCreate = () => {
     setId("");
     setName("");
@@ -323,13 +299,7 @@ export default function McpServers({
     setAllowedTools("");
     setFanOutArgument("");
     setFanOutValues("");
-    setApiKey("");
-    setKeyMode("keep");
-    setKind("mcp");
-    setRestAuth("bearer");
-    setAzureTenant("");
-    setAzureClientId("");
-    setRestTools([]);
+    setHeaderRows([]);
     setFromCatalogue(null);
     setFormError(null);
     setFormTestResult(null);
@@ -344,22 +314,8 @@ export default function McpServers({
     setAllowedTools(server.allowed_tools?.join("\n") ?? "");
     setFanOutArgument(server.fan_out?.argument ?? "");
     setFanOutValues(server.fan_out?.values.join("\n") ?? "");
-    setApiKey("");
-    setKeyMode("keep");
-    setKind(server.kind);
-    const auth = authFields(server.rest?.auth);
-    setRestAuth(auth.scheme);
-    setAzureTenant(auth.tenant);
-    setAzureClientId(auth.clientId);
-    setRestTools(server.rest?.tools ?? []);
-    const serverTools = server.rest?.tools.map((tool) => tool.name) ?? [];
-    setFromCatalogue(
-      server.kind === "rest"
-        ? (catalogue.find((entry) =>
-            entry.rest.tools.every((tool) => serverTools.includes(tool.name)),
-          ) ?? null)
-        : null,
-    );
+    setHeaderRows(server.header_names.map((headerName) => ({ name: headerName, value: "" })));
+    setFromCatalogue(null);
     setFormError(null);
     setFormTestResult(null);
     setForm({ mode: "edit", server });
@@ -370,12 +326,15 @@ export default function McpServers({
     setFromCatalogue(entry);
     setName(entry.name);
     setUrl(entry.url);
-    setKind("rest");
-    setRestTools(entry.rest.tools);
-    const auth = authFields(entry.rest.auth);
-    setRestAuth(auth.scheme);
-    setAzureTenant(auth.tenant);
-    setAzureClientId(auth.clientId);
+    setHeaderRows(
+      entry.headers.map((header) => ({
+        name: header.name,
+        value: "",
+        label: header.label,
+        prefix: header.prefix,
+        optional: header.optional,
+      })),
+    );
   };
 
   useEffect(() => {
@@ -424,7 +383,6 @@ export default function McpServers({
         enabled: on,
         allowed_tools: server.allowed_tools,
         fan_out: server.fan_out,
-        rest: server.rest,
       });
       setServers(
         (current) =>
@@ -435,24 +393,16 @@ export default function McpServers({
     }
   };
 
-  const buildForm = (): McpServerForm | null => {
-    let rest: RestApi | null = null;
+  const storedNames = form?.mode === "edit" ? form.server.header_names : [];
 
-    if (kind === "rest") {
-      if (restTools.length === 0) {
-        setFormError(t.mcpServers.restToolsInvalid);
-        return null;
-      }
-      rest = {
-        auth:
-          restAuth === "azure"
-            ? { azure: { tenant: azureTenant.trim(), client_id: azureClientId.trim() } }
-            : restAuth,
-        tools: restTools,
-      };
+  const buildForm = (): McpServerForm | null => {
+    const headers = headersToSend(headerRows, storedNames);
+    if (headers === "missing") {
+      setFormError(t.mcpServers.headerRequired);
+      return null;
     }
 
-    const payload: McpServerForm = {
+    return {
       name: name.trim(),
       url: url.trim(),
       enabled,
@@ -463,26 +413,8 @@ export default function McpServers({
             values: parseAllowedTools(fanOutValues) ?? [],
           }
         : null,
-      rest,
+      headers,
     };
-
-    if (form && form.mode === "edit" && form.server.api_key_configured) {
-      if (keyMode === "keep") {
-        return payload;
-      }
-      if (keyMode === "remove") {
-        return { ...payload, api_key: "" };
-      }
-      if (apiKey.trim().length > 0) {
-        return { ...payload, api_key: apiKey.trim() };
-      }
-      return payload;
-    }
-
-    if (apiKey.trim().length > 0) {
-      return { ...payload, api_key: apiKey.trim() };
-    }
-    return payload;
   };
 
   const handleSave = async (event: FormEvent<HTMLFormElement>) => {
@@ -526,28 +458,21 @@ export default function McpServers({
     setFormTestResult(null);
     setFormError(null);
 
-    const payload = buildForm();
+    const allEmpty = headerRows.every((row) => row.value.trim().length === 0);
+    const noneRemoved =
+      form.mode === "edit" && headerRows.length === form.server.header_names.length;
+    let target: { id: string } | { url: string; headers: McpHeader[] };
 
-    if (!payload) {
-      setFormTestRunning(false);
-      return;
-    }
-
-    const trimmedUrl = url.trim();
-    const trimmedKey = apiKey.trim();
-    let target:
-      | { id: string; rest?: RestApi | null }
-      | { url: string; api_key?: string; rest?: RestApi | null };
-
-    if (form.mode === "edit" && form.server.api_key_configured && trimmedKey.length === 0) {
-      target =
-        trimmedUrl === form.server.url
-          ? { id: form.server.id, rest: payload.rest }
-          : { url: trimmedUrl, rest: payload.rest };
-    } else if (trimmedKey.length > 0) {
-      target = { url: trimmedUrl, api_key: trimmedKey, rest: payload.rest };
+    if (form.mode === "edit" && allEmpty && noneRemoved) {
+      target = { id: form.server.id };
     } else {
-      target = { url: trimmedUrl, rest: payload.rest };
+      const headers = headersToSend(headerRows, storedNames);
+      if (headers === "missing") {
+        setFormError(t.mcpServers.headerRequired);
+        setFormTestRunning(false);
+        return;
+      }
+      target = { url: url.trim(), headers: headers.filter((header) => header.value.length > 0) };
     }
 
     try {
@@ -565,7 +490,6 @@ export default function McpServers({
   const needle = search.trim().toLowerCase();
   const shown = (servers ?? []).filter(
     (server) =>
-      (filterKind === "all" || server.kind === filterKind) &&
       (status === "all" || server.enabled === (status === "on")) &&
       (needle === "" ||
         server.name.toLowerCase().includes(needle) ||
@@ -622,24 +546,6 @@ export default function McpServers({
               }}
               className={FILTER_INPUT}
             />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="sources-kind" className="text-[13px] text-drift">
-              {t.mcpServers.filter}
-            </label>
-            <select
-              id="sources-kind"
-              value={filterKind}
-              onChange={(event) => {
-                setFilterKind(event.target.value as typeof filterKind);
-                setPage(0);
-              }}
-              className={FILTER_INPUT}
-            >
-              <option value="all">{t.mcpServers.filterAll}</option>
-              <option value="mcp">{t.mcpServers.kindMcp}</option>
-              <option value="rest">{t.mcpServers.kindRest}</option>
-            </select>
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="sources-status" className="text-[13px] text-drift">
@@ -706,27 +612,8 @@ export default function McpServers({
 
             {fromCatalogue && (
               <p className="text-[13px] text-drift sm:col-span-2">
-                {t.mcpServers.catalogueSource(fromCatalogue.name)}{" "}
-                <span className="text-fog">{t.catalogue.account}</span> {fromCatalogue.account}
+                {t.mcpServers.catalogueSource(fromCatalogue.name)}
               </p>
-            )}
-            {!fromCatalogue && (
-              <div className="sm:col-span-2">
-                <label htmlFor="mcp-server-kind" className="text-[13px] text-drift">
-                  {t.mcpServers.kind}
-                </label>
-                <select
-                  id="mcp-server-kind"
-                  name="kind"
-                  value={kind}
-                  onChange={(event) => setKind(event.target.value as "mcp" | "rest")}
-                  disabled={form.mode === "edit"}
-                  className={`mt-1 ${FIELD}`}
-                >
-                  <option value="mcp">{t.mcpServers.kindMcp}</option>
-                  <option value="rest">{t.mcpServers.kindRest}</option>
-                </select>
-              </div>
             )}
 
             <div className="sm:col-span-2">
@@ -744,71 +631,14 @@ export default function McpServers({
               />
             </div>
 
-            {kind === "rest" && (
-              <>
-                {!fromCatalogue && (
-                  <div className="sm:col-span-2">
-                    <label htmlFor="mcp-server-rest-auth" className="text-[13px] text-drift">
-                      {t.mcpServers.restAuth}
-                    </label>
-                    <select
-                      id="mcp-server-rest-auth"
-                      name="rest_auth"
-                      value={restAuth}
-                      onChange={(event) =>
-                        setRestAuth(event.target.value as "bearer" | "geniekey" | "azure")
-                      }
-                      className={`mt-1 ${FIELD}`}
-                    >
-                      <option value="bearer">{t.mcpServers.restAuthBearer}</option>
-                      <option value="geniekey">{t.mcpServers.restAuthGenieKey}</option>
-                      <option value="azure">{t.mcpServers.restAuthAzure}</option>
-                    </select>
-                  </div>
-                )}
-
-                {restAuth === "azure" && (
-                  <>
-                    <div>
-                      <label htmlFor="mcp-server-azure-tenant" className="text-[13px] text-drift">
-                        {t.mcpServers.azureTenant}
-                      </label>
-                      <input
-                        id="mcp-server-azure-tenant"
-                        name="azure_tenant"
-                        value={azureTenant}
-                        onChange={(event) => setAzureTenant(event.target.value)}
-                        required
-                        maxLength={64}
-                        className={`mt-1 ${FIELD}`}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="mcp-server-azure-client-id" className="text-[13px] text-drift">
-                        {t.mcpServers.azureClientId}
-                      </label>
-                      <input
-                        id="mcp-server-azure-client-id"
-                        name="azure_client_id"
-                        value={azureClientId}
-                        onChange={(event) => setAzureClientId(event.target.value)}
-                        required
-                        maxLength={64}
-                        className={`mt-1 ${FIELD}`}
-                      />
-                    </div>
-                  </>
-                )}
-
-                {!fromCatalogue && (
-                  <fieldset className="sm:col-span-2">
-                    <legend className="text-[13px] text-drift">{t.mcpServers.restTools}</legend>
-                    <p className="mb-2 text-[13px] text-drift">{t.mcpServers.restToolsHint}</p>
-                    <RestOperations value={restTools} onChange={setRestTools} />
-                  </fieldset>
-                )}
-              </>
-            )}
+            <div className="sm:col-span-2">
+              <HeaderFields
+                rows={headerRows}
+                onChange={setHeaderRows}
+                fixedNames={fromCatalogue !== null}
+                stored={storedNames}
+              />
+            </div>
 
             <div className="flex items-center gap-3 sm:col-span-2">
               <Switch checked={enabled} label={t.mcpServers.enabled} onChange={setEnabled} />
@@ -871,91 +701,6 @@ export default function McpServers({
                 </div>
               </details>
             )}
-
-            <div className="sm:col-span-2">
-              {form.mode === "edit" && form.server.api_key_configured ? (
-                <div>
-                  <p className="text-[13px] text-drift">{t.mcpServers.keyStored}</p>
-                  <div className="mt-2 space-y-2">
-                    <label className="flex items-center gap-2 text-[13px] text-fog">
-                      <input
-                        type="radio"
-                        name="key_mode"
-                        value="keep"
-                        checked={keyMode === "keep"}
-                        onChange={() => setKeyMode("keep")}
-                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
-                      />
-                      {t.mcpServers.keyKeep}
-                    </label>
-                    <label className="flex items-center gap-2 text-[13px] text-fog">
-                      <input
-                        type="radio"
-                        name="key_mode"
-                        value="replace"
-                        checked={keyMode === "replace"}
-                        onChange={() => setKeyMode("replace")}
-                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
-                      />
-                      {t.mcpServers.keyReplace}
-                    </label>
-                    {keyMode === "replace" && (
-                      <div className="pl-6">
-                        <input
-                          id="mcp-server-api-key"
-                          name="api_key"
-                          type="password"
-                          autoComplete="new-password"
-                          value={apiKey}
-                          onChange={(event) => setApiKey(event.target.value)}
-                          className={FIELD}
-                        />
-                        <p className="mt-1 text-[13px] text-drift">
-                          {kind === "rest" && restAuth === "geniekey"
-                            ? t.mcpServers.apiKeyHintGenieKey
-                            : kind === "rest" && restAuth === "azure"
-                              ? t.mcpServers.apiKeyHintAzure
-                              : t.mcpServers.apiKeyHint}
-                        </p>
-                      </div>
-                    )}
-                    <label className="flex items-center gap-2 text-[13px] text-fog">
-                      <input
-                        type="radio"
-                        name="key_mode"
-                        value="remove"
-                        checked={keyMode === "remove"}
-                        onChange={() => setKeyMode("remove")}
-                        className="h-4 w-4 rounded border-rule bg-harbor text-signal focus-visible:outline focus-visible:outline-2 focus-visible:outline-signal"
-                      />
-                      {t.mcpServers.keyRemove}
-                    </label>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label htmlFor="mcp-server-api-key" className="text-[13px] text-drift">
-                    {t.mcpServers.apiKey}
-                  </label>
-                  <input
-                    id="mcp-server-api-key"
-                    name="api_key"
-                    type="password"
-                    autoComplete="new-password"
-                    value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    className={`mt-1 ${FIELD}`}
-                  />
-                  <p className="mt-1 text-[13px] text-drift">
-                    {kind === "rest" && restAuth === "geniekey"
-                      ? t.mcpServers.apiKeyHintGenieKey
-                      : kind === "rest" && restAuth === "azure"
-                        ? t.mcpServers.apiKeyHintAzure
-                        : t.mcpServers.apiKeyHint}
-                  </p>
-                </div>
-              )}
-            </div>
           </div>
 
           {formError && <div className={`mt-4 ${ERROR_BOX}`}>{formError}</div>}

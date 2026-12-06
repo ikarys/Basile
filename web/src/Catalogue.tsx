@@ -2,7 +2,15 @@ import { useEffect, useState } from "react";
 import { fetchCatalogue, fetchMcpServers, type CatalogueEntry, type McpServerView } from "./api";
 import { useI18n } from "./i18n";
 
-const CATEGORIES = ["alerting", "deployment", "cloud"] as const;
+const CATEGORIES = [
+  "observability",
+  "kubernetes",
+  "deployment",
+  "cloud",
+  "alerting",
+  "code",
+  "docs",
+] as const;
 type Category = (typeof CATEGORIES)[number];
 const FILTER_INPUT =
   "rounded-md border border-rule bg-harbor px-2 py-1 text-[13px] text-fog focus:border-signal";
@@ -33,13 +41,7 @@ export default function Catalogue({ onEnable }: { onEnable: (entry: CatalogueEnt
   }, []);
 
   const isEntryEnabled = (entry: CatalogueEntry) =>
-    servers.some((server) => {
-      if (server.kind !== "rest") return false;
-      const serverTools = server.rest?.tools ?? [];
-      return entry.rest.tools.every((tool) =>
-        serverTools.some((serverTool) => serverTool.name === tool.name)
-      );
-    });
+    servers.some((server) => server.id === entry.id);
 
   const q = query.trim().toLowerCase();
   const visible = entries.filter((entry) => {
@@ -47,7 +49,7 @@ export default function Catalogue({ onEnable }: { onEnable: (entry: CatalogueEnt
       q === "" ||
       entry.name.toLowerCase().includes(q) ||
       entry.description.toLowerCase().includes(q) ||
-      entry.account.toLowerCase().includes(q);
+      entry.category.toLowerCase().includes(q);
     const matchesCategory = category === "all" || entry.category === category;
     return matchesQuery && matchesCategory;
   });
@@ -125,7 +127,9 @@ export default function Catalogue({ onEnable }: { onEnable: (entry: CatalogueEnt
                     <h3 className="text-sm font-medium text-fog">{entry.name}</h3>
                     <p className="mt-0.5 text-[13px] text-drift">{entry.description}</p>
                     <p className="mt-1 text-[12px] text-drift">
-                      <span className="text-fog">{t.catalogue.account}</span> {entry.account}
+                      {entry.headers.length === 0
+                        ? t.catalogue.noSecret
+                        : t.catalogue.asksFor(entry.headers.map((header) => header.label).join(", "))}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

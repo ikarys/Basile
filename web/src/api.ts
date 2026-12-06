@@ -390,15 +390,9 @@ export const putMcpTool = (
 ) =>
   send("PUT", `/api/mcp/${encodeURIComponent(source)}/tools/${encodeURIComponent(name)}`, csrf, body);
 
-export interface RestApi {
-  auth: "bearer" | "geniekey" | { azure: { tenant: string; client_id: string } };
-  tools: {
-    name: string;
-    description?: string;
-    path: string;
-    params?: { name: string; description?: string; required?: boolean }[];
-    fixed_query?: Record<string, string>;
-  }[];
+export interface McpHeader {
+  name: string;
+  value: string;
 }
 
 /** Admin view of an MCP server; `source` determines whether the card is editable. */
@@ -409,21 +403,23 @@ export interface McpServerView {
   enabled: boolean;
   allowed_tools: string[] | null;
   fan_out: { argument: string; values: string[] } | null;
-  api_key_configured: boolean;
-  kind: "mcp" | "rest";
-  rest: RestApi | null;
+  header_names: string[];
+  headers_unreadable?: boolean;
   source: "file" | "database";
 }
 
-/** `api_key` omitted keeps the stored key, `""` removes it, text replaces it. */
+/**
+ * `headers` omitted keeps all stored headers, `headers: []` removes all,
+ * otherwise the list replaces the set and an entry with `value: ""` keeps
+ * the stored value of the header with the same name.
+ */
 export interface McpServerForm {
   name: string;
   url: string;
   enabled: boolean;
   allowed_tools: string[] | null;
   fan_out: { argument: string; values: string[] } | null;
-  api_key?: string;
-  rest?: RestApi | null;
+  headers?: McpHeader[];
 }
 
 /** Connection test result; `tools` is only meaningful when `ok` is true. */
@@ -441,7 +437,7 @@ export const fetchMcpServers = (signal?: AbortSignal) =>
 export const createMcpServer = (csrf: string, form: McpServerForm & { id: string }) =>
   send<McpServerView>("POST", "/api/mcp-servers", csrf, form);
 
-/** Updates a database server; `api_key` follows the form contract. */
+/** Updates a database server; `headers` follows the form contract. */
 export const updateMcpServer = (csrf: string, id: string, form: McpServerForm) =>
   send("PUT", `/api/mcp-servers/${encodeURIComponent(id)}`, csrf, form);
 
@@ -449,24 +445,27 @@ export const updateMcpServer = (csrf: string, id: string, form: McpServerForm) =
 export const deleteMcpServer = (csrf: string, id: string) =>
   send("DELETE", `/api/mcp-servers/${encodeURIComponent(id)}`, csrf);
 
-/** Tests a saved server by `id` or an unsaved form by `url`. */
+/** Tests a saved server by `id` or an unsaved form by `url` and `headers`. */
 export const testMcpServer = (
   csrf: string,
-  target:
-    | { id: string; rest?: RestApi | null }
-    | { url: string; api_key?: string; rest?: RestApi | null },
+  target: { id: string } | { url: string; headers: McpHeader[] },
 ) => send<McpServerTest>("POST", "/api/mcp-servers/test", csrf, target);
 
-/** A read-only connector shipped with Basile; enabling it pre-fills the create form. */
+export interface CatalogueHeader {
+  name: string;
+  label: string;
+  prefix?: string;
+  optional?: boolean;
+}
+
+/** A connector shipped with Basile; enabling it pre-fills the create form. */
 export interface CatalogueEntry {
   id: string;
   name: string;
   description: string;
-  category: "alerting" | "deployment" | "cloud";
-  /** The read-only account the operator must create. */
-  account: string;
+  category: "observability" | "kubernetes" | "deployment" | "cloud" | "alerting" | "code" | "docs";
   url: string;
-  rest: RestApi;
+  headers: CatalogueHeader[];
 }
 
 /** Reads the connector catalogue (platform admin only). */
