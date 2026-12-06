@@ -702,25 +702,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// The stored schemas of the snapshot tools named by an `mcp_tools` call, at most ten.
+    /// The answer to an `mcp_tools` call; see [`prompt::mcp_tools_answer`].
     fn tool_schemas(&self, args: &Value) -> String {
-        let server = args["server"].as_str().unwrap_or_default();
-        let names = args["tools"].as_array().cloned().unwrap_or_default();
-        let found: Vec<Value> = names
-            .iter()
-            .filter_map(Value::as_str)
-            .take(10)
-            .map(|name| {
-                self.toolset
-                    .iter()
-                    .find(|s| !s.source.is_empty() && s.source == server && s.tool == name)
-                    .map_or_else(
-                        || json!({ "name": name, "error": "unknown tool" }),
-                        |s| json!({ "name": s.tool, "description": s.description, "input_schema": s.input_schema }),
-                    )
-            })
-            .collect();
-        Value::Array(found).to_string()
+        prompt::mcp_tools_answer(&self.toolset, args)
     }
 
     async fn handle_call(&mut self, call: Call) -> anyhow::Result<()> {

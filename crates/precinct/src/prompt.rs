@@ -19,6 +19,9 @@ pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do 
 pub const MCP_TOOLS: &str = "mcp_tools";
 pub const MCP_CALL: &str = "mcp_call";
 
+/// A source above this many tools costs more prompt than one `mcp_tools` round trip.
+const FOLD_ABOVE: usize = 20;
+
 /// The tools sent natively to the model: the internal ones, plus the two meta tools when the
 /// snapshot holds a source tool. Source tools reach the model only through [`catalog`].
 pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
@@ -33,7 +36,7 @@ pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
             name: MCP_TOOLS.to_string(),
             source: String::new(),
             tool: MCP_TOOLS.to_string(),
-            description: "Get the full input schemas of source tools from the catalog in the system prompt. Use it when the parameters shown there are not enough."
+            description: "List a source's tools from the catalog in the system prompt (give only `server`), or get the full input schemas of named tools (give `tools`). Use it when the catalog shows a tool count or its parameters are not enough."
                 .to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
@@ -41,7 +44,7 @@ pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
                     "server": {"type": "string"},
                     "tools": {"type": "array", "items": {"type": "string"}, "maxItems": 10}
                 },
-                "required": ["server", "tools"]
+                "required": ["server"]
             }),
             read: false,
         });
@@ -67,7 +70,8 @@ pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
     tools
 }
 
-/// One line per source tool, sorted, for the system prompt. Empty without a source tool.
+/// One line per source tool, sorted, for the system prompt; a source above [`FOLD_ABOVE`] tools
+/// gets one line with its tool count instead. Empty without a source tool.
 pub fn catalog(specs: &[ToolSpec]) -> String {
     let mut source_specs: Vec<&ToolSpec> = specs.iter().filter(|s| !s.source.is_empty()).collect();
     if source_specs.is_empty() {
@@ -77,27 +81,71 @@ pub fn catalog(specs: &[ToolSpec]) -> String {
     source_specs.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.tool.cmp(&b.tool)));
 
     let mut lines = vec![
-        "Source tools. Call them with mcp_call; get a full input schema with mcp_tools. `?` marks an optional parameter."
+        "Source tools. Call them with mcp_call; get a full input schema with mcp_tools. `?` marks an optional parameter. A source shown with a tool count lists its tools through mcp_tools with only `server`."
             .to_string(),
     ];
-    let mut current_source = String::new();
 
-    for spec in source_specs {
-        if spec.source != current_source {
-            lines.push(format!("- {}:", spec.source));
-            current_source = spec.source.clone();
-        }
-
-        let params = catalog_params(&spec.input_schema);
-        let desc = first_sentence(&spec.description);
-        if desc.is_empty() {
-            lines.push(format!("  - {}({})", spec.tool, params));
+    for group in source_specs.chunk_by(|a, b| a.source == b.source) {
+        let source = &group[0].source;
+        if group.len() > FOLD_ABOVE {
+            lines.push(format!(
+                "- {source}: {} tools (call mcp_tools with server only to list them)",
+                group.len()
+            ));
         } else {
-            lines.push(format!("  - {}({}): {}", spec.tool, params, desc));
+            lines.push(format!("- {source}:"));
+            lines.extend(group.iter().map(|spec| tool_line(spec)));
         }
     }
 
     lines.join("\n")
+}
+
+/// The answer to an `mcp_tools` call: the full input schemas of the named tools as a JSON array,
+/// or the catalog lines of the source when no tool is named.
+pub fn mcp_tools_answer(specs: &[ToolSpec], args: &Value) -> String {
+    let server = args["server"].as_str().unwrap_or_default();
+    if let Some(names) = args["tools"].as_array() {
+        let found: Vec<Value> = names
+            .iter()
+            .filter_map(Value::as_str)
+            .take(10)
+            .map(|name| {
+                specs
+                    .iter()
+                    .find(|s| !s.source.is_empty() && s.source == server && s.tool == name)
+                    .map_or_else(
+                        || json!({ "name": name, "error": "unknown tool" }),
+                        |s| json!({ "name": s.tool, "description": s.description, "input_schema": s.input_schema }),
+                    )
+            })
+            .collect();
+        Value::Array(found).to_string()
+    } else {
+        let mut source_specs: Vec<&ToolSpec> = specs
+            .iter()
+            .filter(|s| !s.source.is_empty() && s.source == server)
+            .collect();
+        if source_specs.is_empty() {
+            return "unknown server".to_string();
+        }
+        source_specs.sort_by(|a, b| a.tool.cmp(&b.tool));
+        source_specs
+            .iter()
+            .map(|spec| tool_line(spec))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn tool_line(spec: &ToolSpec) -> String {
+    let params = catalog_params(&spec.input_schema);
+    let desc = first_sentence(&spec.description);
+    if desc.is_empty() {
+        format!("  - {}({})", spec.tool, params)
+    } else {
+        format!("  - {}({}): {}", spec.tool, params, desc)
+    }
 }
 
 fn catalog_params(schema: &Value) -> String {
@@ -505,6 +553,62 @@ mod tests {
             input_schema: json!({ "type": "object" }),
             read: false,
         }
+    }
+
+    fn big_specs(count: usize) -> Vec<ToolSpec> {
+        (0..count)
+            .map(|i| ToolSpec {
+                name: format!("big__t{i:02}"),
+                source: "big".into(),
+                tool: format!("t{i:02}"),
+                description: "d".into(),
+                input_schema: json!({ "type": "object" }),
+                read: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn twenty_tools_stay_listed() {
+        let text = catalog(&big_specs(20));
+        assert!(text.contains("- big:"));
+        assert!(text.contains("  - t00("));
+        assert!(!text.contains("20 tools"));
+    }
+
+    #[test]
+    fn twenty_one_tools_fold_to_one_line() {
+        let text = catalog(&big_specs(21));
+        assert!(text.contains("- big: 21 tools (call mcp_tools with server only to list them)"));
+        assert!(!text.contains("  - t00("));
+    }
+
+    #[test]
+    fn mcp_tools_without_tools_lists_source() {
+        let answer = mcp_tools_answer(&big_specs(21), &json!({ "server": "big" }));
+        let lines: Vec<&str> = answer.lines().collect();
+        assert_eq!(lines.len(), 21);
+        assert!(lines[0].starts_with("  - t00("));
+    }
+
+    #[test]
+    fn mcp_tools_unknown_server_is_an_error_text() {
+        assert_eq!(
+            mcp_tools_answer(&big_specs(21), &json!({ "server": "nope" })),
+            "unknown server"
+        );
+    }
+
+    #[test]
+    fn mcp_tools_with_tools_returns_schemas() {
+        let answer = mcp_tools_answer(
+            &big_specs(21),
+            &json!({ "server": "big", "tools": ["t01", "zz"] }),
+        );
+        let parsed: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(parsed[0]["name"], "t01");
+        assert!(parsed[0]["input_schema"].is_object());
+        assert_eq!(parsed[1]["error"], "unknown tool");
     }
 
     #[test]
