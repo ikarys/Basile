@@ -76,6 +76,7 @@ pub async fn create(
     toolset: Value,
     budget: Value,
     map: &str,
+    chat: bool,
 ) -> Result<(Case, Run)> {
     let mut tx = conn.begin().await.map_err(db)?;
     let case = raw::<_, Case>(
@@ -94,7 +95,7 @@ pub async fn create(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, utc_offset, toolset, budget, map, "", false,
+        &mut tx, case.id.0, question, connectors, utc_offset, toolset, budget, map, "", chat,
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -134,8 +135,8 @@ pub async fn create_discovery(
 }
 
 /// Insert a queued run and its `question` step 0. `map` and `leads` are the rendered environment
-/// map and lead board frozen for this run; each is stored only when non-empty. `evidence_only`
-/// marks a follow-up that must answer from the evidence already gathered.
+/// map and lead board frozen for this run; each is stored only when non-empty. `chat` marks a
+/// chat turn: the tool loop without a plan or a broad fetch.
 #[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 async fn insert_run(
     conn: &mut PgConnection,
@@ -147,7 +148,7 @@ async fn insert_run(
     budget: Value,
     map: &str,
     leads: &str,
-    evidence_only: bool,
+    chat: bool,
 ) -> Result<Run> {
     let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
     let run = raw::<_, Run>(
@@ -172,8 +173,8 @@ async fn insert_run(
     if let Some(offset) = utc_offset {
         payload["utc_offset"] = Value::from(offset);
     }
-    if evidence_only {
-        payload["evidence_only"] = Value::Bool(true);
+    if chat {
+        payload["chat"] = Value::Bool(true);
     }
     if !map.is_empty() {
         payload["map"] = Value::String(map.to_string());
@@ -227,8 +228,8 @@ pub enum AddRun {
 
 /// Queue a follow-up run on a case, inside the caller's transaction so the caller can enqueue
 /// its job and audit atomically. The case row lock serializes concurrent follow-ups: without it
-/// two requests could both see a finished latest run and both insert. `evidence_only` marks a
-/// follow-up that must answer from the evidence already gathered.
+/// two requests could both see a finished latest run and both insert. `chat` marks a chat turn:
+/// the tool loop without a plan or a broad fetch.
 #[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 pub async fn add_run(
     conn: &mut PgConnection,
@@ -240,7 +241,7 @@ pub async fn add_run(
     budget: Value,
     map: &str,
     leads: &str,
-    evidence_only: bool,
+    chat: bool,
 ) -> Result<AddRun> {
     let case = lock(conn, case_id)
         .await?
@@ -256,16 +257,7 @@ pub async fn add_run(
     }
     Ok(AddRun::Added(
         insert_run(
-            conn,
-            case_id,
-            question,
-            connectors,
-            utc_offset,
-            toolset,
-            budget,
-            map,
-            leads,
-            evidence_only,
+            conn, case_id, question, connectors, utc_offset, toolset, budget, map, leads, chat,
         )
         .await?,
     ))

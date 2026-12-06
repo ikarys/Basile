@@ -75,6 +75,9 @@ struct OpenBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
+    /// Run the full analysis (plan, fetch, synthesis); without it the message is a chat turn.
+    #[serde(default)]
+    full: bool,
 }
 
 #[derive(Deserialize)]
@@ -85,10 +88,9 @@ struct FollowUpBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
-    /// Let the agent fetch new data; without it a follow-up answers from the evidence already
-    /// gathered.
+    /// Run the full analysis (plan, fetch, synthesis); without it the message is a chat turn.
     #[serde(default)]
-    dig: bool,
+    full: bool,
 }
 
 /// The asker's UTC offset, if it is one a real clock can show (UTC-14:00 to UTC+14:00).
@@ -182,6 +184,7 @@ async fn open(
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
     let budget = settings::load(&mut tx).await?.budget();
+    let budget = if body.full { budget } else { budget.chat() };
     let (case, run) = cases::create(
         &mut tx,
         body.team_id,
@@ -192,6 +195,7 @@ async fn open(
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
+        !body.full,
     )
     .await?;
     jobs::enqueue(
@@ -263,6 +267,7 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let budget = settings::load(&mut tx).await?.budget();
+    let budget = if body.full { budget } else { budget.chat() };
     let run = match cases::add_run(
         &mut tx,
         id,
@@ -273,7 +278,7 @@ async fn follow_up(
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
         &leads,
-        !body.dig,
+        !body.full,
     )
     .await?
     {

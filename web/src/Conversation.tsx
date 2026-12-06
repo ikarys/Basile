@@ -710,18 +710,18 @@ export default function Conversation({
   const length = Array.from(question.trim()).length;
   const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null && !closed;
 
-  const submit = async (dig = false) => {
+  const submit = async (full = false) => {
     if (!valid || busy) return;
     setBusy(true);
     setError(null);
     const connectors = [...selected].sort();
     try {
       if (id === null) {
-        const opened = await openCase(me.csrf_token, teamId, question.trim(), connectors);
+        const opened = await openCase(me.csrf_token, teamId, question.trim(), connectors, full);
         setQuestion("");
         onOpen(`/cases/${encodeURIComponent(opened.id)}`);
       } else {
-        await followUp(me.csrf_token, id, question.trim(), connectors, dig);
+        await followUp(me.csrf_token, id, question.trim(), connectors, full);
         setQuestion("");
         await refresh();
       }
@@ -920,17 +920,15 @@ export default function Conversation({
                   </button>
                 ) : (
                   <div className="flex items-center gap-2">
-                    {id !== null && (
-                      <button
-                        type="button"
-                        onClick={() => void submit(true)}
-                        disabled={!valid || busy}
-                        title={t.ask.digHint}
-                        className="rounded-md border border-rule px-4 py-1.5 text-sm text-fog hover:bg-deck disabled:opacity-50"
-                      >
-                        {t.ask.dig}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => void submit(true)}
+                      disabled={!valid || busy}
+                      title={t.ask.fullHint}
+                      className="rounded-md border border-rule px-4 py-1.5 text-sm text-fog hover:bg-deck disabled:opacity-50"
+                    >
+                      {t.ask.full}
+                    </button>
                     <button
                       type="submit"
                       disabled={!valid || busy}

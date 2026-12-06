@@ -404,9 +404,9 @@ export const fr: Messages = {
     sending: "Envoi…",
     stop: "Arrêter",
     stopping: "Arrêt…",
-    dig: "Creuser",
-    digHint:
-      "Laisse l'agent interroger à nouveau les sources pour cette relance. Envoyer répond à partir des preuves déjà récoltées.",
+    full: "Analyse complète",
+    fullHint:
+      "Planifie, interroge toutes les sources utiles et rédige un rapport. Plus long. Envoyer répond vite, avec au plus quelques requêtes ciblées.",
     viewerOnly: "Les opérateurs posent les questions. Demandez à un opérateur de l'équipe de le faire ; vous pouvez lire les conversations de l'équipe dans l'historique.",
   },
   caseView: {

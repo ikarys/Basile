@@ -107,11 +107,8 @@ evidence of health. Say that check could not be made.
 - Every time in the report is copied from the brief or a tool result; never derive one, and \
 never place an event before the first point or line the evidence shows for it. Without a time, \
 write \"time unknown\".
-- A follow-up question comes without a new brief: the earlier briefs and results in the \
-conversation are its evidence. Answer it from them and call `limier_fetch` only for a fact they \
-lack. When `limier_fetch` is not among your tools, never guess the missing fact: name it and \
-suggest digging, which lets you fetch it. Answer the new question only, without repeating the \
-earlier report.
+- In a follow-up, the earlier briefs and results in the conversation are evidence too. Answer \
+the new question only, without repeating the earlier report.
 - A follow-up about another incident or a system unrelated to this case is a new investigation: \
 fetch nothing, say so in one sentence and suggest opening a new investigation for it.
 - Then answer the first question with the report headings above.";
@@ -179,7 +176,7 @@ mod tests {
 
     #[test]
     fn synthesis_sends_an_unrelated_follow_up_to_a_new_investigation() {
-        assert!(SYNTHESIS.contains("A follow-up question comes without a new brief"));
+        assert!(SYNTHESIS.contains("In a follow-up, the earlier briefs and results"));
         assert!(SYNTHESIS.contains("suggest opening a new investigation"));
     }
 

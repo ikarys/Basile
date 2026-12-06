@@ -222,6 +222,7 @@ async fn open_with(fx: &Fx, toolset: &[basile_precinct::toolset::ToolSpec]) -> U
         serde_json::to_value(toolset).expect("toolset json"),
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
+        false,
     )
     .await
     .expect("create case");
@@ -1355,19 +1356,18 @@ async fn follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
     add_turn(fx, run_id, false, false).await
 }
 
-/// Add a follow-up turn that keeps the sources and toolset of `run_id`, as a user who leaves the
+/// Add a chat follow-up that keeps the sources and toolset of `run_id`, as a user who leaves the
 /// connectors unchanged; the system prompt, which lists the source tools, then stays identical.
 async fn follow_up_same_sources(fx: &Fx, run_id: Uuid) -> Uuid {
-    add_turn(fx, run_id, true, false).await
-}
-
-/// Add a follow-up turn that keeps the sources and toolset of `run_id` and answers from the
-/// evidence already gathered; it must not fetch new data.
-async fn follow_up_from_evidence(fx: &Fx, run_id: Uuid) -> Uuid {
     add_turn(fx, run_id, true, true).await
 }
 
-async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool, evidence_only: bool) -> Uuid {
+/// Add a full-analysis follow-up that keeps the sources and toolset of `run_id`.
+async fn full_follow_up(fx: &Fx, run_id: Uuid) -> Uuid {
+    add_turn(fx, run_id, true, false).await
+}
+
+async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool, chat: bool) -> Uuid {
     let run = get_run(fx, run_id).await;
     let (connectors, toolset) = if keep_sources {
         (vec![fx.source.clone()], run.toolset.0.clone())
@@ -1385,7 +1385,7 @@ async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool, evidence_only: bool
         serde_json::to_value(Budget::DEFAULT).expect("budget json"),
         "",
         "",
-        evidence_only,
+        chat,
     )
     .await
     .expect("add run")
@@ -4187,7 +4187,48 @@ async fn pipeline_answers_from_a_brief() {
 }
 
 #[tokio::test]
-async fn pipeline_follow_up_reuses_the_plan_without_fetching() {
+async fn pipeline_full_follow_up_plans_again() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("Kopia snapshots failed: disk full."),
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            say("The disk filled before the first failure."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let first = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), first)
+        .await
+        .expect("turn one");
+    let second = full_follow_up(&fx, first).await;
+    run::execute(&fx.state.precinct(), second)
+        .await
+        .expect("turn two");
+
+    assert_eq!(&*get_run(&fx, second).await.status, "succeeded");
+    let kinds: Vec<String> = steps(&fx, second)
+        .await
+        .into_iter()
+        .map(|(_, kind, _)| kind)
+        .collect();
+    for planned in ["plan", "fetch"] {
+        assert!(kinds.iter().any(|k| k == planned), "{kinds:?}");
+    }
+    let sent = requests(&fx);
+    assert_eq!(sent.len(), 4, "plan and synthesis per turn");
+    let replayed = sent[3]["messages"].as_array().expect("messages");
+    assert!(
+        replayed.iter().any(|m| m["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Kopia snapshots failed"))),
+        "the first turn's answer is replayed"
+    );
+}
+
+#[tokio::test]
+async fn chat_follow_up_stays_on_the_tool_loop() {
     let fx = logs_fx(|src| {
         vec![
             say(&plan_json(src, &["kopia"], &["activity", "errors"])),
@@ -4222,91 +4263,60 @@ async fn pipeline_follow_up_reuses_the_plan_without_fetching() {
     assert_eq!(
         sent.len(),
         3,
-        "plan and synthesis, then the follow-up's synthesis only"
+        "plan and synthesis, then the chat turn's reply"
     );
-    assert!(tool_names(&sent[2]).contains(&"limier_fetch".to_string()));
-    let replayed = sent[2]["messages"].as_array().expect("messages");
-    assert!(
-        replayed.iter().any(|m| m["content"]
-            .as_str()
-            .is_some_and(|c| c.contains("Kopia snapshots failed"))),
-        "the first turn's answer is replayed"
-    );
+    let tools = tool_names(&sent[2]);
+    assert!(tools.contains(&"mcp_call".to_string()), "{tools:?}");
+    assert!(!tools.contains(&"limier_fetch".to_string()), "{tools:?}");
+    let prompt = sent[2]["messages"][0]["content"]
+        .as_str()
+        .expect("system prompt");
+    assert!(prompt.contains("Chat turn:"), "{prompt}");
 }
 
 #[tokio::test]
-async fn pipeline_follow_up_from_evidence_offers_no_fetch() {
-    let fx = logs_fx(|src| {
-        vec![
-            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
-            say("Kopia snapshots failed: disk full."),
-            say("The disk filled before the first failure."),
-        ]
-    })
+async fn http_open_is_a_chat_turn_unless_full() {
+    let fx = logs_fx(|_| vec![say("Which application?")]).await;
+    let opened = post_as_operator(
+        &fx,
+        "/api/cases",
+        json!({
+            "team_id": fx.team,
+            "question": "why?",
+            "connectors": [fx.source],
+        }),
+    )
     .await;
-    let toolset = snapshot(&fx).await;
-    let first = open_with(&fx, &toolset).await;
-    run::execute(&fx.state.precinct(), first)
+    let chat = run_of_case(&fx, opened["id"].as_str().expect("case id")).await;
+    let budget = get_run(&fx, chat).await.budget.0;
+    assert_eq!(budget["max_tool_calls"].as_u64(), Some(8));
+    assert_eq!(budget["max_seconds"].as_u64(), Some(120));
+    run::execute(&fx.state.precinct(), chat)
         .await
-        .expect("turn one");
-    let fetched = fx.mcp_calls.load(Ordering::SeqCst);
-
-    let second = follow_up_from_evidence(&fx, first).await;
-    run::execute(&fx.state.precinct(), second)
-        .await
-        .expect("turn two");
-
-    assert_eq!(&*get_run(&fx, second).await.status, "succeeded");
-    let kinds: Vec<String> = steps(&fx, second)
+        .expect("chat turn");
+    assert_eq!(&*get_run(&fx, chat).await.status, "succeeded");
+    let kinds: Vec<String> = steps(&fx, chat)
         .await
         .into_iter()
         .map(|(_, kind, _)| kind)
         .collect();
-    for skipped in ["plan", "fetch", "brief"] {
-        assert!(!kinds.iter().any(|k| k == skipped), "{kinds:?}");
-    }
-    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), fetched);
-    let sent = requests(&fx);
-    assert_eq!(
-        sent.len(),
-        3,
-        "plan and synthesis, then the follow-up's synthesis only"
-    );
-    assert!(!tool_names(&sent[2]).contains(&"limier_fetch".to_string()));
-}
+    assert!(!kinds.iter().any(|k| k == "plan"), "{kinds:?}");
+    assert!(tool_names(&requests(&fx)[0]).contains(&"mcp_call".to_string()));
 
-#[tokio::test]
-async fn evidence_only_follow_up_rejects_limier_fetch() {
-    let fx = logs_fx(|src| {
-        vec![
-            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
-            say("Kopia snapshots failed: disk full."),
-            calls(vec![call("c1", "limier_fetch", json!({}))]),
-            say("Not in the evidence: the day before was not fetched."),
-        ]
-    })
+    let full = post_as_operator(
+        &fx,
+        "/api/cases",
+        json!({
+            "team_id": fx.team,
+            "question": "why?",
+            "connectors": [fx.source],
+            "full": true,
+        }),
+    )
     .await;
-    let toolset = snapshot(&fx).await;
-    let first = open_with(&fx, &toolset).await;
-    run::execute(&fx.state.precinct(), first)
-        .await
-        .expect("turn one");
-    let fetched = fx.mcp_calls.load(Ordering::SeqCst);
-
-    let second = follow_up_from_evidence(&fx, first).await;
-    run::execute(&fx.state.precinct(), second)
-        .await
-        .expect("turn two");
-
-    assert_eq!(&*get_run(&fx, second).await.status, "succeeded");
-    let step_list = steps(&fx, second).await;
-    assert!(of_kind(&step_list, "fetch").is_empty());
-    let rejected = of_kind(&step_list, "rejected")
-        .into_iter()
-        .find(|step| step["name"] == "limier_fetch")
-        .expect("limier_fetch rejected");
-    assert_eq!(rejected["call_id"], "c1");
-    assert_eq!(fx.mcp_calls.load(Ordering::SeqCst), fetched);
+    let full_run = run_of_case(&fx, full["id"].as_str().expect("case id")).await;
+    let full_budget = get_run(&fx, full_run).await.budget.0;
+    assert_eq!(full_budget["max_tool_calls"].as_u64(), Some(40));
 }
 
 #[tokio::test]

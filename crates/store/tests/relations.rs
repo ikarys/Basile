@@ -26,6 +26,7 @@ async fn fresh_case(conn: &mut PgConnection) -> (Uuid, Uuid, cases::Case, cases:
         json!([]),
         json!({"max_steps": 30}),
         "",
+        false,
     )
     .await
     .unwrap();

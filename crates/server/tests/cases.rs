@@ -86,6 +86,7 @@ async fn seed(state: &AppState, team: Uuid, owner: &Session) -> (Uuid, Uuid, i64
         json!([]),
         serde_json::to_value(Budget::DEFAULT).expect("budget"),
         "",
+        false,
     )
     .await
     .expect("case");

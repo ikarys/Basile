@@ -15,6 +15,19 @@ use crate::toolset::ToolSpec;
 /// Stored as a `notice` step when a run hits its budget; see [`earlier_turn`].
 pub const BUDGET_NOTICE: &str = "The budget for this investigation is spent. Do not call tools. Give your best answer from the evidence collected so far, and list under `Limits` what you could not check.";
 
+/// Appended after the catalog in a chat turn, so the cached prefix stays the tool loop's.
+pub const CHAT: &str = "\
+Chat turn: the operator is talking with you; no plan was made and no source was swept.
+- Answer in a few lines, without the report headings, unless the operator asks for a report.
+- When a fact you need is missing (the application, the resource, the time, the error message), \
+ask the operator for it in one short question instead of guessing; a reply without a tool call \
+ends your turn.
+- Otherwise prefer one or two targeted source calls through the catalog, then answer. Never \
+sweep every source.
+- When the problem needs a broad sweep of several sources, or your budget is spent, answer with \
+what you have and suggest that the operator runs the full analysis; you cannot start it \
+yourself.";
+
 /// The two meta tools that stand for every source tool; see [`native_tools`].
 pub const MCP_TOOLS: &str = "mcp_tools";
 pub const MCP_CALL: &str = "mcp_call";

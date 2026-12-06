@@ -45,12 +45,12 @@ fn searches(steps: &[(String, Value)]) -> usize {
         .count()
 }
 
-/// True when the question step marks this turn as answering from the evidence already gathered.
-fn evidence_only(steps: &[(String, Value)]) -> bool {
+/// True when the question step marks this turn as a chat turn: the tool loop, no plan, no fetch.
+fn chat(steps: &[(String, Value)]) -> bool {
     steps
         .iter()
         .find(|(kind, _)| kind == "question")
-        .is_some_and(|(_, payload)| payload["evidence_only"].as_bool() == Some(true))
+        .is_some_and(|(_, payload)| payload["chat"].as_bool() == Some(true))
 }
 
 /// The run's sources that have an adapter, in `sources_of` order, read from their snapshot tool names.
@@ -324,11 +324,16 @@ struct Hit {
 }
 
 impl Ctx<'_> {
-    /// Before the loop: enter pipeline mode, plan and run the first round when the run is new,
-    /// or read the mode back from the log on resume. `Some` ends the run with that outcome.
+    /// Before the loop: a chat turn stays on the tool loop; otherwise enter pipeline mode, plan and
+    /// run the first round when the run is new, or read the mode back from the log on resume.
+    /// `Some` ends the run with that outcome.
     pub(super) async fn prepare(&mut self) -> anyhow::Result<Option<anyhow::Result<()>>> {
         let mut steps = self.steps().await?;
         if steps.iter().any(|(kind, _)| kind == "fallback") {
+            return Ok(None);
+        }
+        if chat(&steps) {
+            self.system = format!("{}\n\n{}", self.system, prompt::CHAT);
             return Ok(None);
         }
         if let Some((_, payload)) = steps
@@ -337,7 +342,7 @@ impl Ctx<'_> {
             .find(|(kind, payload)| kind == "plan" && payload["plan"].is_object())
         {
             let plan: Plan = serde_json::from_value(payload["plan"].clone())?;
-            self.enter(plan.clone(), true);
+            self.enter(plan.clone());
             let has_brief = steps
                 .iter()
                 .any(|(kind, payload)| kind == "brief" && payload["call_id"].is_null());
@@ -347,19 +352,6 @@ impl Ctx<'_> {
             return Ok(None);
         }
         let allowed = allowed_sources(&self.toolset, &self.recipes);
-        // A follow-up answers from the earlier briefs in the conversation. An evidence-only one
-        // keeps the plan for context but never fetches; a digging one keeps it so `limier_fetch`
-        // can read its defaults.
-        if self.pipeline.is_some()
-            && let Some(mut plan) = self.earlier_plan.clone()
-        {
-            let answer_only = evidence_only(&steps);
-            plan.sources.retain(|source| allowed.contains(source));
-            if answer_only || !plan.sources.is_empty() {
-                self.enter(plan, !answer_only);
-                return Ok(None);
-            }
-        }
         if steps.iter().any(|(kind, _)| kind == "assistant") {
             return Ok(None);
         }
@@ -411,7 +403,7 @@ impl Ctx<'_> {
                 Ok(plan) => {
                     self.step("plan", json!({ "plan": plan, "refused": null }))
                         .await?;
-                    self.enter(plan.clone(), true);
+                    self.enter(plan.clone());
                     self.round(&plan, None).await?;
                     return Ok(None);
                 }
@@ -485,9 +477,8 @@ impl Ctx<'_> {
         .await
     }
 
-    /// Pipeline mode from now on: no catalog, the kit's internal tools, and `limier_fetch` when
-    /// `fetch` is true.
-    fn enter(&mut self, plan: Plan, fetch: bool) {
+    /// Pipeline mode from now on: no catalog, the kit's internal tools and `limier_fetch`.
+    fn enter(&mut self, plan: Plan) {
         // The shared prompt comes first so the cached prefix is the tool loop's.
         self.system = match self.pipeline {
             Some(pipeline) => format!("{}\n\n{}", self.system_prompt, pipeline.synthesis),
@@ -499,9 +490,7 @@ impl Ctx<'_> {
             .filter(|s| s.source.is_empty())
             .cloned()
             .collect::<Vec<_>>();
-        if fetch {
-            tools.push(fetch_tool());
-        }
+        tools.push(fetch_tool());
         self.tools = prompt::tools_json(&tools);
         self.plan = Some(plan);
     }
@@ -542,20 +531,6 @@ impl Ctx<'_> {
 
     async fn limier_fetch(&mut self, call: Call) -> anyhow::Result<()> {
         let steps = self.steps().await?;
-        if evidence_only(&steps) {
-            let reason =
-                "this turn answers from the evidence already gathered; the user can ask to dig";
-            return self
-                .step(
-                    "rejected",
-                    json!({
-                        "call_id": call.id,
-                        "name": call.name,
-                        "reason": reason,
-                    }),
-                )
-                .await;
-        }
         let follow_ups = steps
             .iter()
             .filter(|(kind, payload)| kind == "brief" && payload["call_id"].is_string())

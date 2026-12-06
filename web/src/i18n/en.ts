@@ -396,9 +396,9 @@ export const en = {
     sending: "Sending…",
     stop: "Stop",
     stopping: "Stopping…",
-    dig: "Dig deeper",
-    digHint:
-      "Let the agent query the sources again for this follow-up. Send answers from the evidence already gathered.",
+    full: "Full analysis",
+    fullHint:
+      "Plans, queries every relevant source and writes a report. Slower. Send answers quickly, with a few targeted queries at most.",
     viewerOnly: "Operators ask questions. Ask a team operator to run this for you; you can read the team's conversations in History.",
   },
   caseView: {

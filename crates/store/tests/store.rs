@@ -747,6 +747,7 @@ async fn fresh_case(
         json!([]),
         json!({"max_steps": 30}),
         "",
+        false,
     )
     .await
     .unwrap();
@@ -1136,6 +1137,7 @@ async fn local_account_delete_cascades_and_keeps_case_authors() {
         json!([]),
         json!({}),
         "",
+        false,
     )
     .await
     .unwrap();
@@ -1369,6 +1371,7 @@ async fn step_zero_carries_the_frozen_map() {
         json!([]),
         json!({}),
         "MAP",
+        false,
     )
     .await
     .unwrap();
