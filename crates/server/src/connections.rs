@@ -10,6 +10,7 @@ use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::{Duration, Instant};
+use time::OffsetDateTime;
 
 use crate::{
     AppState, ai,
@@ -63,7 +64,8 @@ pub(crate) struct UsageQuery {
 #[derive(Serialize)]
 pub(crate) struct UsageResponse {
     days: i64,
-    since: String,
+    #[serde(with = "time::serde::rfc3339")]
+    since: OffsetDateTime,
     totals: Vec<basile_store::usage::UsageTotal>,
     prompt_tokens: i64,
     completion_tokens: i64,
@@ -235,7 +237,7 @@ pub(crate) async fn usage(
         .await?;
 
     let days = query.days.unwrap_or(7).clamp(1, 90);
-    let since = chrono::Utc::now() - chrono::Duration::days(days);
+    let since = OffsetDateTime::now_utc() - time::Duration::days(days);
 
     let mut conn = basile_store::acquire(&state.pool).await?;
     let totals = basile_store::usage::totals_since(&mut conn, since).await?;
@@ -246,7 +248,7 @@ pub(crate) async fn usage(
 
     Ok(Json(UsageResponse {
         days,
-        since: since.to_rfc3339(),
+        since,
         totals,
         prompt_tokens,
         completion_tokens,

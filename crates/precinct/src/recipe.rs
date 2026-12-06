@@ -5,9 +5,9 @@ use std::sync::LazyLock;
 
 use basile_domain::plan::{Signal, TimeFields, Window, regex_literal};
 use basile_store::recipes::StoredRecipe;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 
 const PLACEHOLDERS: [&str; 8] = [
     "name", "query", "start", "end", "step", "limit", "field", "value",
@@ -236,15 +236,15 @@ impl Template {
 
 /// Step in whole seconds so the window holds at most `buckets` steps, formatted "<n>s".
 pub fn step(window: &Window, buckets: i64) -> String {
-    let secs = (window.end - window.start).num_seconds();
+    let secs = (window.end - window.start).whole_seconds();
     if secs <= 0 || buckets <= 0 {
         return "1s".to_string();
     }
     format!("{}s", (secs + buckets - 1) / buckets)
 }
 
-fn ts(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn ts(dt: OffsetDateTime) -> String {
+    basile_domain::rfc3339_secs(dt)
 }
 
 fn pointer(key: &str) -> String {
@@ -434,6 +434,7 @@ pub fn active(rows: &[StoredRecipe]) -> Vec<Recipe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::macros::datetime;
 
     #[test]
     fn builtins_parse() {
@@ -563,12 +564,8 @@ request:
 
     #[test]
     fn render_fills_window_values_and_time_pointers() {
-        let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let end = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let start = datetime!(2026-01-01 00:00:00 UTC);
+        let end = datetime!(2026-01-01 01:00:00 UTC);
         let window = Window { start, end };
 
         let template = Template {
@@ -609,10 +606,8 @@ request:
 
     #[test]
     fn step_uses_whole_seconds() {
-        let start = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let end = start + chrono::Duration::seconds(3600);
+        let start = datetime!(2026-01-01 00:00:00 UTC);
+        let end = start + time::Duration::seconds(3600);
         let window = Window { start, end };
 
         assert_eq!(step(&window, 300), "12s");

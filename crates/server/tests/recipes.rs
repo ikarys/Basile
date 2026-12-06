@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const HOUR: chrono::Duration = chrono::Duration::hours(1);
+const HOUR: time::Duration = time::Duration::hours(1);
 
 fn admin() -> Access {
     Access {

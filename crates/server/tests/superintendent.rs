@@ -9,7 +9,7 @@ use basile_store::teams;
 use serde_json::Value;
 use uuid::Uuid;
 
-const HOUR: chrono::Duration = chrono::Duration::hours(1);
+const HOUR: time::Duration = time::Duration::hours(1);
 
 /// A learned alias with the given counts on a fresh entity and source.
 async fn seed_alias(state: &AppState, status: &str, hits: i64, misses_in_a_row: i64) -> i64 {

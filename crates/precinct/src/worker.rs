@@ -75,7 +75,7 @@ async fn purge_cache(p: &Precinct) -> anyhow::Result<()> {
 
 async fn requeue(p: &Precinct) -> anyhow::Result<()> {
     let mut conn = basile_store::acquire(&p.pool).await?;
-    jobs::requeue_stale(&mut conn, chrono::Duration::from_std(LEASE)?).await?;
+    jobs::requeue_stale(&mut conn, time::Duration::try_from(LEASE)?).await?;
     Ok(())
 }
 
@@ -204,7 +204,7 @@ async fn retry_later(
         job_id,
         worker_id,
         "run error",
-        Some(chrono::Duration::from_std(RETRY_DELAY)?),
+        Some(time::Duration::try_from(RETRY_DELAY)?),
     )
     .await?;
     Ok(())

@@ -78,7 +78,7 @@ async fn chat_handler() -> axum::response::Response {
 #[tokio::test]
 async fn connections_requires_admin() {
     let state = state_with_llm_mcp(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["operator"], time::Duration::hours(1)).await;
 
     let response = request(
         state.clone(),
@@ -114,7 +114,7 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
     .expect("parse MCP servers");
 
     let state = state_with_llm_mcp(llm, mcp).await;
-    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state.clone(),
@@ -138,7 +138,7 @@ async fn connections_reports_llm_up_and_dead_mcp_down() {
 #[tokio::test]
 async fn connections_without_llm_reports_null() {
     let state = state_with_llm_mcp(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state,
@@ -156,7 +156,7 @@ async fn connections_without_llm_reports_null() {
 #[tokio::test]
 async fn llm_test_requires_csrf() {
     let state = state_with_llm_mcp(None, Vec::new()).await;
-    let (_, cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, cookie, _) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state,
@@ -180,7 +180,7 @@ async fn llm_test_records_usage_and_audit() {
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
-    let (subject, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state.clone(),
@@ -235,7 +235,7 @@ async fn llm_test_records_usage_and_audit() {
 #[tokio::test]
 async fn llm_not_configured_code() {
     let state = state_with_llm_mcp(None, Vec::new()).await;
-    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state,
@@ -263,7 +263,7 @@ async fn operator_cannot_test_llm_and_no_usage_is_written() {
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
-    let (subject, cookie, csrf) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login(&state, &["operator"], time::Duration::hours(1)).await;
 
     let response = request(
         state.clone(),
@@ -297,7 +297,7 @@ async fn llm_test_writes_usage_and_audit_together() {
     });
 
     let state = state_with_llm_mcp(llm, Vec::new()).await;
-    let (subject, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let response = request(
         state.clone(),

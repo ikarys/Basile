@@ -36,7 +36,7 @@ async fn review_files_a_justified_setting_change_that_approval_applies() {
         platform_admin: true,
         memberships: vec![],
     };
-    let (subject, cookie, csrf) = login_with(&state, &admin, chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login_with(&state, &admin, time::Duration::hours(1)).await;
     let mut conn = state.pool.acquire().await.expect("connection");
     let user: Uuid = sqlx::query_scalar("SELECT id FROM app_user WHERE subject = $1")
         .bind(&subject)

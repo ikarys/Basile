@@ -1,6 +1,6 @@
-use chrono::{DateTime, Duration, Utc};
 use rango::prelude::*;
 use sqlx::{Connection, PgConnection};
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::db;
@@ -104,7 +104,7 @@ pub async fn create(
     .bind(username)
     .bind(platform_admin)
     .bind(hash_token(&token))
-    .bind(Utc::now() + SET_TOKEN_TTL)
+    .bind(OffsetDateTime::now_utc() + SET_TOKEN_TTL)
     .execute(&mut *tx)
     .await
     .map_err(db)?;
@@ -123,7 +123,7 @@ pub async fn reset_link(conn: &mut PgConnection, user_id: Uuid) -> Result<String
     )
     .bind(user_id)
     .bind(hash_token(&token))
-    .bind(Utc::now() + SET_TOKEN_TTL)
+    .bind(OffsetDateTime::now_utc() + SET_TOKEN_TTL)
     .execute(&mut *conn)
     .await
     .map_err(db)?;
@@ -192,7 +192,7 @@ pub async fn admit_attempt(
     conn: &mut PgConnection,
     user_key: &str,
     ip_key: &str,
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
     max_user: i64,
     max_ip: i64,
 ) -> Result<Option<i64>> {
@@ -247,7 +247,7 @@ pub async fn record_failure(conn: &mut PgConnection, key: &str) -> Result<()> {
 pub async fn recent_failures(
     conn: &mut PgConnection,
     key: &str,
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
 ) -> Result<i64> {
     sqlx::query_scalar("SELECT count(*) FROM login_failure WHERE key = $1 AND failed_at >= $2")
         .bind(key)
@@ -268,7 +268,7 @@ pub async fn clear_failures(conn: &mut PgConnection, key: &str) -> Result<()> {
 }
 
 /// Delete failures recorded before `cutoff`; returns how many rows went.
-pub async fn purge_failures(conn: &mut PgConnection, cutoff: DateTime<Utc>) -> Result<u64> {
+pub async fn purge_failures(conn: &mut PgConnection, cutoff: OffsetDateTime) -> Result<u64> {
     let done = sqlx::query("DELETE FROM login_failure WHERE failed_at < $1")
         .bind(cutoff)
         .execute(&mut *conn)

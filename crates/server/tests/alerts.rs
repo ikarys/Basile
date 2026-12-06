@@ -6,13 +6,15 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use basile_connectors::llm::LlmConfig;
+use basile_domain::rfc3339_secs;
 use basile_domain::{Access, Membership, TeamRole};
 use basile_server::AppState;
 use basile_store::teams;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-const HOUR: chrono::Duration = chrono::Duration::hours(1);
+const HOUR: time::Duration = time::Duration::hours(1);
 
 fn llm() -> Option<LlmConfig> {
     Some(LlmConfig {
@@ -492,10 +494,9 @@ async fn recurrence_of_the_rules_reaches_the_question_as_evidence() {
     let team = new_team(&state).await;
     let token = admin_token(&state, team).await;
     let fingerprint = || Uuid::new_v4().simple().to_string()[..16].to_string();
-    let rfc3339 =
-        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let rfc3339 = rfc3339_secs;
 
-    let started = chrono::Utc::now() - chrono::Duration::days(2);
+    let started = OffsetDateTime::now_utc() - time::Duration::days(2);
     let mut flapped: Value = serde_json::from_str(&notification(
         &format!("g-{}", Uuid::new_v4().simple()),
         &rfc3339(started),
@@ -503,7 +504,7 @@ async fn recurrence_of_the_rules_reaches_the_question_as_evidence() {
         "resolved",
     ))
     .expect("json");
-    flapped["alerts"][0]["endsAt"] = json!(rfc3339(started + chrono::Duration::minutes(2)));
+    flapped["alerts"][0]["endsAt"] = json!(rfc3339(started + time::Duration::minutes(2)));
     let resp = request(
         state.clone(),
         alerts_post(Some(&token), &flapped.to_string()),
@@ -514,7 +515,7 @@ async fn recurrence_of_the_rules_reaches_the_question_as_evidence() {
     let group = format!("g-{}", Uuid::new_v4().simple());
     let body = notification(
         &group,
-        &rfc3339(chrono::Utc::now()),
+        &rfc3339(OffsetDateTime::now_utc()),
         &fingerprint(),
         "firing",
     );
@@ -557,7 +558,7 @@ async fn correlation_is_platform_admin_only_and_reaches_the_alert_evidence() {
     let team = new_team(&state).await;
 
     for k in 0..5 {
-        let t = chrono::Utc::now() - chrono::Duration::days(20 - k);
+        let t = OffsetDateTime::now_utc() - time::Duration::days(20 - k);
         let fingerprint = Uuid::new_v4().simple().to_string()[..16].to_string();
         sqlx::query(
             "INSERT INTO alert (team_id, fingerprint, alertname, status, labels, annotations, starts_at, ends_at) \
@@ -579,7 +580,7 @@ async fn correlation_is_platform_admin_only_and_reaches_the_alert_evidence() {
         .bind(team)
         .bind(&backup_fingerprint)
         .bind("BackupFailed")
-        .bind(t + chrono::Duration::minutes(3))
+        .bind(t + time::Duration::minutes(3))
         .execute(&state.pool)
         .await
         .expect("query");
@@ -633,7 +634,7 @@ async fn correlation_is_platform_admin_only_and_reaches_the_alert_evidence() {
 
     let token = admin_token(&state, team).await;
     let group = format!("g-{}", Uuid::new_v4().simple());
-    let starts_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let starts_at = rfc3339_secs(OffsetDateTime::now_utc());
     let fingerprint = Uuid::new_v4().simple().to_string()[..16].to_string();
     let body = notification(&group, &starts_at, &fingerprint, "firing");
     let resp = request(state.clone(), alerts_post(Some(&token), &body)).await;

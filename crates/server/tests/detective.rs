@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use basile_connectors::llm::LlmConfig;
 use basile_domain::investigation::{CaseStatus, LeadStatus, Stance, Strength};
 use basile_domain::memory::Refusal;
+use basile_domain::rfc3339_secs;
 use basile_domain::run::Budget;
 use basile_domain::tools::{Layer, Switches, ToolCategory};
 use basile_precinct::Precinct;
@@ -19,6 +20,7 @@ use basile_store::{jobs, source_cache, teams, tool_policy, users};
 use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 struct Fx {
@@ -648,7 +650,7 @@ async fn secrets_in_tool_results_never_reach_the_model_or_the_store() {
         &fx.source,
         "search",
         &json!({ "q": "cfg" }),
-        chrono::Utc::now(),
+        OffsetDateTime::now_utc(),
     );
     let cached = source_cache::get(&mut conn, &key)
         .await
@@ -1548,7 +1550,7 @@ async fn post_as_operator(fx: &Fx, path: &str, body: Value) -> Value {
             role: basile_domain::TeamRole::Operator,
         }],
     };
-    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
     let request = axum::http::Request::builder()
         .method("POST")
         .uri(path)
@@ -2875,7 +2877,7 @@ async fn follow_up_on_closed_case_is_409() {
             role: basile_domain::TeamRole::Operator,
         }],
     };
-    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
     let request = axum::http::Request::builder()
         .method("POST")
         .uri(format!("/api/cases/{case}/runs"))
@@ -3758,7 +3760,7 @@ async fn get_as_operator(fx: &Fx, path: &str) -> Value {
             role: basile_domain::TeamRole::Operator,
         }],
     };
-    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
     let request = axum::http::Request::builder()
         .method("GET")
         .uri(path)
@@ -4044,9 +4046,9 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
 }
 
 fn plan_json(src: &str, entities: &[&str], signals: &[&str]) -> String {
-    let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::hours(3)).to_rfc3339();
-    let end = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let now = OffsetDateTime::now_utc();
+    let start = rfc3339_secs(now - time::Duration::hours(3));
+    let end = rfc3339_secs(now - time::Duration::hours(1));
     let entity_values: Vec<Value> = entities
         .iter()
         .map(|name| json!({"name": name, "kind": "app"}))
@@ -4857,7 +4859,7 @@ async fn archived_case_refuses_reopen_and_writes() {
         platform_admin: true,
         memberships: vec![],
     };
-    let (_, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
 
     let mut conn = fx.state.pool.acquire().await.expect("connection");
     basile_store::cases::set_status(
@@ -4996,7 +4998,7 @@ async fn archives_search_finds_only_archived_cases_of_visible_teams() {
             role: basile_domain::TeamRole::Operator,
         }],
     };
-    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, _) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
 
     let request = axum::http::Request::builder()
         .method("GET")
@@ -5042,7 +5044,7 @@ async fn archives_search_finds_only_archived_cases_of_visible_teams() {
         platform_admin: false,
         memberships: vec![],
     };
-    let (_, cookie, _) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, _) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
 
     let request = axum::http::Request::builder()
         .method("GET")
@@ -5088,7 +5090,7 @@ async fn retention_archives_only_cases_closed_long_ago() {
     // A cutoff in the past leaves the cases other tests close right now alone.
     let archived = basile_store::cases::archive_stale(
         &mut conn,
-        chrono::Utc::now() - chrono::Duration::days(30),
+        OffsetDateTime::now_utc() - time::Duration::days(30),
     )
     .await
     .expect("archive");

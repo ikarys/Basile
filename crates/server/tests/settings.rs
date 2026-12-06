@@ -40,7 +40,7 @@ async fn state(mcp: Vec<basile_connectors::mcp::McpServer>) -> AppState {
 }
 
 async fn who(state: &AppState, access: Access) -> Who {
-    let (subject, cookie, csrf) = login_with(state, &access, chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login_with(state, &access, time::Duration::hours(1)).await;
     Who {
         subject,
         cookie,

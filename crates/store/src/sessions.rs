@@ -1,9 +1,9 @@
 use basile_domain::Access;
-use chrono::Utc;
 use rand::RngCore;
 use rango::prelude::*;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::models::Session;
@@ -26,12 +26,12 @@ pub async fn create(
     conn: &mut PgConnection,
     user_id: Uuid,
     access: &Access,
-    ttl: chrono::Duration,
+    ttl: time::Duration,
 ) -> Result<(String, Session)> {
     let token = random_hex(32);
     let csrf_token = random_hex(32);
     let token_hash = hash_token(&token);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
 
     let session = Session {
         id: FieldUuid::from(Uuid::new_v4()),

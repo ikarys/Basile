@@ -1,6 +1,6 @@
-use chrono::Utc;
 use rango::prelude::*;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 
 use crate::models::AuditEvent;
 
@@ -127,7 +127,7 @@ impl Outcome {
 pub async fn record(conn: &mut PgConnection, event: NewAuditEvent<'_>) -> Result<AuditEvent> {
     let row = AuditEvent {
         id: FieldAutoBigInt::default(),
-        at: FieldDateTime::from(Utc::now()),
+        at: FieldDateTime::from(OffsetDateTime::now_utc()),
         actor: FieldText::from(event.actor.to_string()),
         actor_name: FieldText::from(event.actor_name.to_string()),
         action: FieldVarchar::new(event.action.as_str())?,

@@ -53,7 +53,7 @@ async fn api_me_with_viewer_session_returns_memberships() {
             role: TeamRole::Viewer,
         }],
     };
-    let (_, cookie, _csrf) = login_with(&state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, _csrf) = login_with(&state, &access, time::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/me", &cookie)).await;
 
@@ -73,7 +73,7 @@ async fn api_me_with_viewer_session_returns_memberships() {
 #[tokio::test]
 async fn api_me_with_expired_session_returns_401() {
     let state = state().await;
-    let (_, cookie, _csrf) = login(&state, &["viewer"], chrono::Duration::minutes(-1)).await;
+    let (_, cookie, _csrf) = login(&state, &["viewer"], time::Duration::minutes(-1)).await;
 
     let response = request(state, get_with_cookie("/api/me", &cookie)).await;
 
@@ -83,7 +83,7 @@ async fn api_me_with_expired_session_returns_401() {
 #[tokio::test]
 async fn api_me_with_empty_roles_returns_403() {
     let state = state().await;
-    let (_, cookie, _csrf) = login(&state, &[], chrono::Duration::hours(1)).await;
+    let (_, cookie, _csrf) = login(&state, &[], time::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/me", &cookie)).await;
 
@@ -93,7 +93,7 @@ async fn api_me_with_empty_roles_returns_403() {
 #[tokio::test]
 async fn logout_requires_csrf_and_records_audit() {
     let state = state().await;
-    let (_, cookie, csrf) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["admin"], time::Duration::hours(1)).await;
     let token = cookie.strip_prefix("as_session=").expect("session cookie");
 
     let mut conn = state.pool.acquire().await.expect("acquire connection");
@@ -293,7 +293,7 @@ async fn every_api_route_requires_a_session() {
 #[tokio::test]
 async fn forbidden_body_is_a_code() {
     let state = state().await;
-    let (_, cookie, _csrf) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (_, cookie, _csrf) = login(&state, &["viewer"], time::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/audit", &cookie)).await;
 
@@ -307,7 +307,7 @@ async fn forbidden_body_is_a_code() {
 #[tokio::test]
 async fn locale_round_trip() {
     let state = state().await;
-    let (_, cookie, csrf) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login(&state, &["viewer"], time::Duration::hours(1)).await;
     let path = "/api/me/locale";
 
     let response = request(

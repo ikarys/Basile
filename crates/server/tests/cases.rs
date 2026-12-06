@@ -19,7 +19,7 @@ use common::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const HOUR: chrono::Duration = chrono::Duration::hours(1);
+const HOUR: time::Duration = time::Duration::hours(1);
 const MARKER: &str = "RAW-ONLY-MARKER-7731";
 
 struct Session {

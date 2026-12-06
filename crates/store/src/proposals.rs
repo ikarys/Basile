@@ -1,11 +1,11 @@
 //! Approval queue: proposals a human approves or rejects. Every dynamic value is bound.
 
 use basile_domain::proposal::{ProposalKind, ProposalStatus};
-use chrono::{DateTime, Utc};
 use rango::Result;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::db;
@@ -56,8 +56,10 @@ pub struct Proposal {
     pub status: String,
     /// Subject of the human who decided.
     pub decided_by: Option<String>,
-    pub decided_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub decided_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 /// Input for `propose`; `fingerprint` comes from the kind's domain type.

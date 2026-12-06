@@ -3,10 +3,11 @@
 use basile_connectors::mcp::FanOut;
 use basile_domain::memory::has_data;
 use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal, ToolCall, ToolSchema};
+use basile_domain::rfc3339_secs;
 use basile_forensics::{Fetched, Limits, brief, cap};
 use basile_store::{map, relations};
-use chrono::Utc;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use super::{Call, Ctx, Outcome, sources_of};
 use crate::limier;
@@ -393,9 +394,12 @@ impl Ctx<'_> {
                 let generic_specs = generic(&self.toolset, &self.recipes);
                 let tool_schemas = schemas(&generic_specs);
                 match basile_connectors::llm::extract_json(&text) {
-                    Some(value) => {
-                        plan::check(&value.to_string(), Utc::now(), &allowed, &tool_schemas)
-                    }
+                    Some(value) => plan::check(
+                        &value.to_string(),
+                        OffsetDateTime::now_utc(),
+                        &allowed,
+                        &tool_schemas,
+                    ),
                     None => Err(PlanRefusal::NotAnObject),
                 }
             };
@@ -593,7 +597,12 @@ impl Ctx<'_> {
         let checked = {
             let generic_specs = generic(&self.toolset, &self.recipes);
             let tool_schemas = schemas(&generic_specs);
-            plan::check(&args.to_string(), Utc::now(), &allowed, &tool_schemas)
+            plan::check(
+                &args.to_string(),
+                OffsetDateTime::now_utc(),
+                &allowed,
+                &tool_schemas,
+            )
         };
         let checked = match checked {
             Ok(checked) => checked,
@@ -755,8 +764,8 @@ impl Ctx<'_> {
             let sources = plan.sources.join(", ");
             let mut sentence = format!(
                 "{entities} over {} to {}, signals {}, sources {}",
-                plan.window.start.to_rfc3339(),
-                plan.window.end.to_rfc3339(),
+                rfc3339_secs(plan.window.start),
+                rfc3339_secs(plan.window.end),
                 signals,
                 sources
             );
@@ -1026,8 +1035,8 @@ impl Ctx<'_> {
                 .map(|signal| signal.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            plan.window.start.to_rfc3339(),
-            plan.window.end.to_rfc3339()
+            rfc3339_secs(plan.window.start),
+            rfc3339_secs(plan.window.end)
         ));
         content.push_str(&format!("\n\n{}", generic_tools_section(&generic_specs)));
         content.push_str("\n\nListings:");
@@ -1579,8 +1588,8 @@ mod tests {
                 kind: EntityKind::Service,
             }],
             window: Window {
-                start: Utc::now(),
-                end: Utc::now(),
+                start: OffsetDateTime::now_utc(),
+                end: OffsetDateTime::now_utc(),
             },
             signals: vec![Signal::Activity],
             sources: vec!["vl".to_string()],

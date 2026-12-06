@@ -33,7 +33,7 @@ async fn tools_hides_cards_above_role() {
 
     let state = state_with_tools(registry, None).await;
 
-    let (_, viewer_cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (_, viewer_cookie, _) = login(&state, &["viewer"], time::Duration::hours(1)).await;
     let response = request(state.clone(), get_with_cookie("/api/tools", &viewer_cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
@@ -43,7 +43,7 @@ async fn tools_hides_cards_above_role() {
     assert_eq!(tools[0]["id"], "viewer-tool");
     assert_eq!(tools[0]["health"], "unknown");
 
-    let (_, admin_cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, admin_cookie, _) = login(&state, &["admin"], time::Duration::hours(1)).await;
     let response = request(state.clone(), get_with_cookie("/api/tools", &admin_cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
 
@@ -72,7 +72,7 @@ async fn tools_unreachable_is_down_not_error() {
     .expect("create registry");
 
     let state = state_with_tools(registry, None).await;
-    let (_, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (_, cookie, _) = login(&state, &["viewer"], time::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/tools", &cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -110,7 +110,7 @@ async fn tools_reachable_is_up() {
     .expect("create registry");
 
     let state = state_with_tools(registry, None).await;
-    let (_, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (_, cookie, _) = login(&state, &["viewer"], time::Duration::hours(1)).await;
 
     let response = request(state, get_with_cookie("/api/tools", &cookie)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -124,7 +124,7 @@ async fn tools_reachable_is_up() {
 async fn audit_requires_admin() {
     let state = state().await;
 
-    let (_, operator_cookie, _) = login(&state, &["operator"], chrono::Duration::hours(1)).await;
+    let (_, operator_cookie, _) = login(&state, &["operator"], time::Duration::hours(1)).await;
     let response = request(
         state.clone(),
         get_with_cookie("/api/audit", &operator_cookie),
@@ -139,7 +139,7 @@ async fn audit_requires_admin() {
 #[tokio::test]
 async fn audit_lists_and_filters_for_admin() {
     let state = state().await;
-    let (_, admin_cookie, _) = login(&state, &["admin"], chrono::Duration::hours(1)).await;
+    let (_, admin_cookie, _) = login(&state, &["admin"], time::Duration::hours(1)).await;
 
     let actor = format!("audit-test-{}", uuid::Uuid::new_v4());
     let mut conn = state.pool.acquire().await.expect("acquire connection");
@@ -264,7 +264,7 @@ async fn unknown_api_path_is_404_even_with_web_dir() {
 #[tokio::test]
 async fn viewer_denied_audit_is_recorded() {
     let state = state().await;
-    let (subject, cookie, _) = login(&state, &["viewer"], chrono::Duration::hours(1)).await;
+    let (subject, cookie, _) = login(&state, &["viewer"], time::Duration::hours(1)).await;
 
     let response = request(state.clone(), get_with_cookie("/api/audit", &cookie)).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);

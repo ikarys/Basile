@@ -4,8 +4,8 @@ use basile_domain::proposal::{AliasReview, ProposalKind};
 use basile_domain::settings::{DEFS, SettingDef};
 use basile_store::proposals::NewProposal;
 use basile_store::{cases, settings, usage};
-use chrono::{Duration, Utc};
 use serde_json::json;
+use time::{Duration, OffsetDateTime};
 
 use crate::AppState;
 
@@ -80,11 +80,14 @@ pub async fn review_platform(state: &AppState) -> anyhow::Result<usize> {
     // ponytail: replicas can pass this check in the same minute; the extra call costs one
     // completion and files nothing new, since fingerprints are unique.
     let last = usage::last_at(&mut conn, SUPERINTENDENT).await?;
-    if last.is_some_and(|at| at > Utc::now() - Duration::hours(hours.into())) {
+    if last.is_some_and(|at| at > OffsetDateTime::now_utc() - Duration::hours(hours.into())) {
         return Ok(0);
     }
-    let stats =
-        cases::component_stats(&mut conn, Utc::now() - Duration::days(WINDOW_DAYS.into())).await?;
+    let stats = cases::component_stats(
+        &mut conn,
+        OffsetDateTime::now_utc() - Duration::days(WINDOW_DAYS.into()),
+    )
+    .await?;
     if stats.iter().map(|s| s.runs).sum::<i64>() < MIN_RUNS {
         return Ok(0);
     }

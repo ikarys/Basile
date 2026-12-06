@@ -1,7 +1,18 @@
 //! Pure domain types and rules for basile (no IO).
 
 use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
+
+/// `2026-01-02T03:04:05Z`: UTC, whole seconds, the form shown to the model and the user.
+pub fn rfc3339_secs(at: OffsetDateTime) -> String {
+    at.to_offset(UtcOffset::UTC)
+        .replace_nanosecond(0)
+        .expect("0 is a valid nanosecond")
+        .format(&Rfc3339)
+        .expect("a UTC instant formats as RFC 3339")
+}
 
 /// A `Copy` enum with a stable string form for storage and JSON.
 macro_rules! string_enum {

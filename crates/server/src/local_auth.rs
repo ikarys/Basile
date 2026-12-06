@@ -15,9 +15,9 @@ use axum_extra::extract::cookie::CookieJar;
 use basile_domain::password::{self, PasswordError};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::{Error as StoreError, PgPool, local_accounts, sessions, users};
-use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::json;
+use time::{Duration, OffsetDateTime};
 
 use crate::AppState;
 use crate::auth::{Login, start_session};
@@ -145,7 +145,7 @@ async fn login(
         &mut tx,
         &user_key,
         &ip_key,
-        Utc::now() - FAILURE_WINDOW,
+        OffsetDateTime::now_utc() - FAILURE_WINDOW,
         MAX_FAILURES_PER_USER,
         MAX_FAILURES_PER_IP,
     )

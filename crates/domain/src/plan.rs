@@ -1,8 +1,10 @@
 //! The model's reading of a question: entities, window, signals, sources. Checked here before any query is built from it (no IO).
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use crate::rfc3339_secs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::memory::EntityKind;
 
@@ -116,9 +118,11 @@ pub struct PlanEntity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
     /// Window start instant.
-    pub start: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
     /// Window end instant.
-    pub end: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
 }
 
 impl Window {
@@ -222,7 +226,7 @@ impl PlanRefusal {
 /// fields are ignored; `unknown` and `calls` may be absent.
 pub fn check(
     text: &str,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
     sources: &[String],
     tools: &[ToolSchema<'_>],
 ) -> Result<Plan, PlanRefusal> {
@@ -377,19 +381,19 @@ pub fn at_window(arguments: &Value, time: &TimeFields, window: &Window) -> Value
     out
 }
 
-fn window_bound(original: &Value, instant: DateTime<Utc>) -> Value {
+fn window_bound(original: &Value, instant: OffsetDateTime) -> Value {
     if original.is_number() {
         // Epoch milliseconds are recognizable by magnitude; smaller numbers are seconds.
         let millis = original
             .as_f64()
             .is_some_and(|n| n.abs() >= 100_000_000_000.0);
         if millis {
-            Value::from(instant.timestamp_millis())
+            Value::from((instant.unix_timestamp_nanos() / 1_000_000) as i64)
         } else {
-            Value::from(instant.timestamp())
+            Value::from(instant.unix_timestamp())
         }
     } else {
-        Value::String(instant.to_rfc3339_opts(SecondsFormat::Secs, true))
+        Value::String(rfc3339_secs(instant))
     }
 }
 
@@ -659,7 +663,7 @@ fn entities_of(v: Option<&Value>) -> Result<Vec<PlanEntity>, PlanRefusal> {
     Ok(out)
 }
 
-fn window_of(v: Option<&Value>, now: DateTime<Utc>) -> Result<Window, PlanRefusal> {
+fn window_of(v: Option<&Value>, now: OffsetDateTime) -> Result<Window, PlanRefusal> {
     let Some(Value::Object(fields)) = v else {
         return Err(PlanRefusal::Window);
     };
@@ -673,11 +677,11 @@ fn window_of(v: Option<&Value>, now: DateTime<Utc>) -> Result<Window, PlanRefusa
     if start >= end {
         return Err(PlanRefusal::Window);
     }
-    if end - start > TimeDelta::days(WINDOW_MAX_DAYS) {
+    if end - start > Duration::days(WINDOW_MAX_DAYS) {
         return Err(PlanRefusal::WindowTooLong);
     }
 
-    let Some(min_end) = now.checked_sub_signed(TimeDelta::days(WINDOW_LOOKBACK_DAYS)) else {
+    let Some(min_end) = now.checked_sub(Duration::days(WINDOW_LOOKBACK_DAYS)) else {
         return Err(PlanRefusal::WindowOutOfRange);
     };
     let end = if end > now { now } else { end };
@@ -751,10 +755,10 @@ fn unknown_of(v: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-fn timestamp(v: Option<&Value>) -> Option<DateTime<Utc>> {
+fn timestamp(v: Option<&Value>) -> Option<OffsetDateTime> {
     v.and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
+        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+        .map(|dt| dt.to_offset(UtcOffset::UTC))
 }
 
 fn strings_of(v: &Value) -> Option<Vec<String>> {
@@ -777,10 +781,10 @@ fn plain(s: &str, min: usize, max: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use time::macros::datetime;
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap()
+    fn now() -> OffsetDateTime {
+        datetime!(2026-11-13 12:00:00 UTC)
     }
 
     fn sources() -> Vec<String> {
@@ -1042,14 +1046,8 @@ mod tests {
             "end": "2026-11-13T14:00:00Z"
         });
         let plan = check_with(v).unwrap();
-        assert_eq!(
-            plan.window.start,
-            Utc.with_ymd_and_hms(2026, 11, 13, 10, 0, 0).unwrap()
-        );
-        assert_eq!(
-            plan.window.end,
-            Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap()
-        );
+        assert_eq!(plan.window.start, datetime!(2026-11-13 10:00:00 UTC));
+        assert_eq!(plan.window.end, datetime!(2026-11-13 12:00:00 UTC));
 
         let mut v = valid();
         v["window"] = json!({
@@ -1078,10 +1076,7 @@ mod tests {
             "end": "2026-11-13T06:00:00Z"
         });
         let plan = check_with(v).unwrap();
-        assert_eq!(
-            plan.window.start,
-            Utc.with_ymd_and_hms(2026, 11, 12, 20, 0, 0).unwrap()
-        );
+        assert_eq!(plan.window.start, datetime!(2026-11-12 20:00:00 UTC));
     }
 
     #[test]
@@ -1089,14 +1084,8 @@ mod tests {
         let plan = check_with(valid()).unwrap();
         let baseline = plan.window.baseline();
 
-        assert_eq!(
-            baseline.start,
-            Utc.with_ymd_and_hms(2026, 11, 12, 10, 0, 0).unwrap()
-        );
-        assert_eq!(
-            baseline.end,
-            Utc.with_ymd_and_hms(2026, 11, 12, 20, 0, 0).unwrap()
-        );
+        assert_eq!(baseline.start, datetime!(2026-11-12 10:00:00 UTC));
+        assert_eq!(baseline.end, datetime!(2026-11-12 20:00:00 UTC));
     }
 
     #[test]
@@ -1257,8 +1246,8 @@ mod tests {
     #[test]
     fn epoch_fields_keep_their_unit() {
         let window = Window {
-            start: Utc.with_ymd_and_hms(2026, 11, 12, 20, 0, 0).unwrap(),
-            end: Utc.with_ymd_and_hms(2026, 11, 13, 6, 0, 0).unwrap(),
+            start: datetime!(2026-11-12 20:00:00 UTC),
+            end: datetime!(2026-11-13 06:00:00 UTC),
         };
         let time = TimeFields {
             start: "/from".to_owned(),
@@ -1270,8 +1259,11 @@ mod tests {
         });
 
         let out = at_window(&args, &time, &window);
-        assert_eq!(out["from"], json!(window.start.timestamp_millis()));
-        assert_eq!(out["to"], json!(window.end.timestamp()));
+        assert_eq!(
+            out["from"],
+            json!((window.start.unix_timestamp_nanos() / 1_000_000) as i64)
+        );
+        assert_eq!(out["to"], json!(window.end.unix_timestamp()));
     }
 
     #[test]

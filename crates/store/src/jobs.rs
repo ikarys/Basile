@@ -1,6 +1,6 @@
-use chrono::Utc;
 use rango::prelude::*;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::models::Job;
@@ -17,7 +17,7 @@ pub async fn enqueue(
     payload: serde_json::Value,
     created_by: &str,
 ) -> Result<Job> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let row = Job {
         id: FieldUuid::from(Uuid::new_v4()),
         kind: FieldVarchar::new(kind)?,
@@ -94,7 +94,7 @@ pub async fn fail(
     id: Uuid,
     worker: &str,
     error: &str,
-    retry_in: Option<chrono::Duration>,
+    retry_in: Option<time::Duration>,
 ) -> Result<()> {
     match retry_in {
         Some(delay) => {
@@ -104,7 +104,7 @@ pub async fn fail(
                  locked_by = NULL, error = $2, updated_at = now() \
                  WHERE id = $3 AND status = 'running' AND locked_by = $4",
                 vec![
-                    SqlValue::DateTime(Utc::now() + delay),
+                    SqlValue::DateTime(OffsetDateTime::now_utc() + delay),
                     SqlValue::Text(error.to_string()),
                     SqlValue::Uuid(id),
                     SqlValue::Text(worker.to_string()),
@@ -131,7 +131,7 @@ pub async fn fail(
 }
 
 /// Requeue stale running jobs.
-pub async fn requeue_stale(conn: &mut PgConnection, older_than: chrono::Duration) -> Result<u64> {
+pub async fn requeue_stale(conn: &mut PgConnection, older_than: time::Duration) -> Result<u64> {
     raw_execute(
         conn,
         "UPDATE job SET status = 'queued', locked_at = NULL, locked_by = NULL, \
@@ -139,7 +139,7 @@ pub async fn requeue_stale(conn: &mut PgConnection, older_than: chrono::Duration
          WHERE status = 'running' AND locked_at < now() - make_interval(secs => $1)",
         // The DB clock on both sides: `locked_at` is written by the DB, so app clock skew must not count.
         vec![SqlValue::Double(
-            older_than.num_milliseconds() as f64 / 1000.0,
+            older_than.whole_milliseconds() as f64 / 1000.0,
         )],
     )
     .await

@@ -312,8 +312,9 @@ fn valid_field_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::recipe::{Kind, builtins, step};
-    use chrono::{DateTime, Duration, Utc};
     use serde_json::json;
+    use time::Duration;
+    use time::macros::datetime;
 
     fn vm() -> &'static Recipe {
         &builtins()[0]
@@ -335,12 +336,8 @@ mod tests {
     }
 
     fn window() -> Window {
-        let start = DateTime::parse_from_rfc3339("2026-11-11T20:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let end = DateTime::parse_from_rfc3339("2026-11-12T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let start = datetime!(2026-11-11 20:00:00 UTC);
+        let end = datetime!(2026-11-12 12:00:00 UTC);
         Window { start, end }
     }
 

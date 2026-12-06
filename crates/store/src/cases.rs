@@ -2,11 +2,11 @@
 
 use basile_domain::investigation::CaseStatus;
 use basile_domain::run::{RunStatus, Used};
-use chrono::{DateTime, Utc};
 use rango::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::db;
@@ -20,7 +20,8 @@ pub struct CaseSummary {
     pub team_id: Option<Uuid>,
     pub question: String,
     pub status: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     pub run_status: Option<String>,
 }
 
@@ -165,7 +166,7 @@ async fn insert_run(
     .into_iter()
     .next()
     .ok_or_else(|| Error::abort("run insert returned no row"))?;
-    let asked_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let asked_at = basile_domain::rfc3339_secs(OffsetDateTime::now_utc());
     let mut payload =
         serde_json::json!({ "text": question, "connectors": connectors, "asked_at": asked_at });
     if let Some(offset) = utc_offset {
@@ -386,7 +387,7 @@ type SummaryRow = (
     Option<Uuid>,
     String,
     String,
-    DateTime<Utc>,
+    OffsetDateTime,
     Option<String>,
 );
 
@@ -603,7 +604,8 @@ pub struct EvidenceSummary {
     pub source: String,
     pub tool: String,
     pub arguments: Value,
-    pub collected_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub collected_at: OffsetDateTime,
     pub raw_chars: i64,
     pub truncated: bool,
     pub compact: String,
@@ -621,7 +623,7 @@ pub async fn evidence_summaries_for_case(
         String,
         String,
         Value,
-        DateTime<Utc>,
+        OffsetDateTime,
         i64,
         bool,
         String,
@@ -731,7 +733,8 @@ pub struct ArchivedCase {
     pub id: Uuid,
     pub team_id: Uuid,
     pub question: String,
-    pub closed_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub closed_at: Option<OffsetDateTime>,
     pub retained_lead: Option<String>,
 }
 
@@ -740,14 +743,14 @@ pub async fn search_archived(
     conn: &mut PgConnection,
     team_ids: &[Uuid],
     query: &str,
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
+    since: Option<OffsetDateTime>,
+    until: Option<OffsetDateTime>,
     limit: i64,
 ) -> Result<Vec<ArchivedCase>> {
     let trimmed = query.trim();
     let pattern = (!trimmed.is_empty()).then(|| crate::map::like_escape(trimmed));
 
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<DateTime<Utc>>, Option<String>)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, Option<OffsetDateTime>, Option<String>)>(
         r#"
             SELECT c.id, c.team_id, c.question, c.closed_at,
                    (SELECT l.title FROM lead l WHERE l.case_id = c.id AND l.id = c.retained_lead_id)
@@ -796,7 +799,7 @@ pub async fn search_archived(
 /// Archive closed team cases older than `closed_before`, preserving their closing record.
 pub async fn archive_stale(
     conn: &mut PgConnection,
-    closed_before: DateTime<Utc>,
+    closed_before: OffsetDateTime,
 ) -> Result<Vec<Uuid>> {
     let rows = sqlx::query_as::<_, (Uuid,)>(
         r#"
@@ -921,7 +924,7 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
 /// Aggregates of the runs created since `since`, per driving component; counts only, no content.
 pub async fn component_stats(
     conn: &mut PgConnection,
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
 ) -> Result<Vec<basile_domain::stats::ComponentStats>> {
     type Row = (String, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
     let rows: Vec<Row> = sqlx::query_as(

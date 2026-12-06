@@ -4,10 +4,10 @@
 //! dynamic value is bound, never spliced into SQL.
 
 use basile_domain::memory::{EVICT_AFTER_MISSES, EntityKind, RelationKind, Signal};
-use chrono::{DateTime, Utc};
 use rango::{Error, Result};
 use serde::Serialize;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 
 use crate::db;
 
@@ -43,7 +43,8 @@ pub struct Relation {
     /// Consecutive misses; eviction happens at the domain threshold.
     pub misses_in_a_row: i64,
     /// Last time the relation was observed.
-    pub last_seen_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_seen_at: OffsetDateTime,
 }
 
 /// Input for recording a relation.

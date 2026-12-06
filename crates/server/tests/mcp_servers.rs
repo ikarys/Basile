@@ -23,7 +23,7 @@ async fn state() -> AppState {
 }
 
 async fn who(state: &AppState, access: Access) -> Who {
-    let (_, cookie, csrf) = login_with(state, &access, chrono::Duration::hours(1)).await;
+    let (_, cookie, csrf) = login_with(state, &access, time::Duration::hours(1)).await;
     Who { cookie, csrf }
 }
 

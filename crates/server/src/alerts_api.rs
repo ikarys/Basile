@@ -21,9 +21,9 @@ use basile_store::jobs;
 use basile_store::settings;
 use basile_store::teams;
 use basile_store::{PgConnection, acquire, begin, commit};
-use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 
 use uuid::Uuid;
 
@@ -282,7 +282,7 @@ async fn add_recurrence(
     names.sort();
     names.dedup();
 
-    let since = Utc::now() - Duration::days(RECURRENCE_DAYS);
+    let since = OffsetDateTime::now_utc() - Duration::days(RECURRENCE_DAYS);
     let stats = alerts::rule_stats(conn, team_id, &names, since).await?;
     let pairs = alerts::co_firing_for(conn, team_id, &names, CORRELATION_MAX_PAIRS).await?;
     let text = [
@@ -333,7 +333,7 @@ async fn add_recurrence(
 async fn correlate(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Value>> {
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let since = now - Duration::days(CORRELATION_DAYS);
     let window = Duration::minutes(CORRELATION_WINDOW_MINUTES);
     let mut tx = begin(&state.pool).await?;

@@ -5,6 +5,7 @@ use axum::response::Json;
 use basile_domain::policy::{Action, Scope};
 use basile_store::audit;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::AppState;
 use crate::auth::CurrentUser;
@@ -29,7 +30,8 @@ fn default_audit_limit() -> i64 {
 #[derive(Serialize)]
 struct AuditEventResponse {
     id: i64,
-    at: String,
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
     actor: String,
     actor_name: String,
     action: String,
@@ -71,7 +73,7 @@ pub(crate) async fn audit_handler(
         .iter()
         .map(|event| AuditEventResponse {
             id: event.id.0.unwrap_or_default(),
-            at: event.at.0.to_rfc3339(),
+            at: event.at.0,
             actor: event.actor.0.clone(),
             actor_name: event.actor_name.0.clone(),
             action: event.action.to_string(),

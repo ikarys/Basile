@@ -23,7 +23,7 @@ pub fn test_config(database_url: String) -> Config {
         bind_addr: "127.0.0.1:0".to_string(),
         metrics_addr: None,
         public_url: "http://localhost".to_string(),
-        session_ttl: chrono::Duration::hours(1),
+        session_ttl: time::Duration::hours(1),
         cookie_secure: false,
         oidc: None,
         platform_admin_groups: Vec::new(),
@@ -101,7 +101,7 @@ pub async fn state_with_llm_mcp(llm: Option<LlmConfig>, mcp: Vec<McpServer>) -> 
 pub async fn login(
     state: &AppState,
     roles: &[&str],
-    ttl: chrono::Duration,
+    ttl: time::Duration,
 ) -> (String, String, String) {
     let access = Access {
         platform_admin: roles.contains(&"admin"),
@@ -121,7 +121,7 @@ pub async fn login(
 pub async fn login_with(
     state: &AppState,
     access: &Access,
-    ttl: chrono::Duration,
+    ttl: time::Duration,
 ) -> (String, String, String) {
     let subject = format!("test-{}", uuid::Uuid::new_v4());
     let mut conn = state.pool.acquire().await.expect("acquire connection");

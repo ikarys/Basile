@@ -5,6 +5,7 @@ use basile_server::oidc::Oidc;
 use basile_server::tools::Registry;
 use basile_server::{AppState, app};
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -166,7 +167,7 @@ async fn purge_rows(pool: &basile_store::PgPool) -> Result<(u64, u64), basile_st
     let sessions = basile_store::sessions::purge_expired(&mut conn).await?;
     let failures = basile_store::local_accounts::purge_failures(
         &mut conn,
-        chrono::Utc::now() - FAILURE_WINDOW,
+        OffsetDateTime::now_utc() - FAILURE_WINDOW,
     )
     .await?;
     Ok((sessions, failures))
@@ -180,7 +181,7 @@ async fn archive_stale(pool: &basile_store::PgPool) -> Result<usize, basile_stor
     drop(conn);
 
     let cutoff =
-        chrono::Utc::now() - chrono::Duration::days(i64::from(settings.archive_after_days));
+        OffsetDateTime::now_utc() - time::Duration::days(i64::from(settings.archive_after_days));
     let mut tx = basile_store::begin(pool).await?;
     let archived = basile_store::cases::archive_stale(&mut tx, cutoff).await?;
 

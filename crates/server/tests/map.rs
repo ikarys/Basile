@@ -107,7 +107,7 @@ struct Who {
 }
 
 async fn who(fx: &Fx, access: Access) -> Who {
-    let (subject, cookie, csrf) = login_with(&fx.state, &access, chrono::Duration::hours(1)).await;
+    let (subject, cookie, csrf) = login_with(&fx.state, &access, time::Duration::hours(1)).await;
     Who {
         subject,
         cookie,

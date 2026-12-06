@@ -1,9 +1,10 @@
 //! Cache key and time-window classification for read-tool results. Pure: no IO, no clock.
 
 use basile_domain::settings::Settings;
-use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime, UtcOffset};
 
 /// Relative instants are floored to this many seconds so that "the last 15 minutes" asked a few
 /// seconds apart shares one entry. Absolute instants are keyed exactly.
@@ -28,12 +29,12 @@ pub enum Window {
 /// Argument order does not matter; time arguments are resolved against `now` (relative ones are
 /// bucketed, absolute ones kept exact), so an argument that cannot be parsed stays raw in the key
 /// and makes the call `Open`.
-pub fn key(source: &str, tool: &str, args: &Value, now: DateTime<Utc>) -> (String, Window) {
+pub fn key(source: &str, tool: &str, args: &Value, now: OffsetDateTime) -> (String, Window) {
     let mut norm = args.clone();
     let mut any_time = false;
     let mut all_absolute = true;
-    let mut latest_end: Option<DateTime<Utc>> = None;
-    let mut latest: Option<DateTime<Utc>> = None;
+    let mut latest_end: Option<OffsetDateTime> = None;
+    let mut latest: Option<OffsetDateTime> = None;
     if let Value::Object(map) = &mut norm {
         for (k, v) in map.iter_mut() {
             let lk = k.to_ascii_lowercase();
@@ -44,12 +45,17 @@ pub fn key(source: &str, tool: &str, args: &Value, now: DateTime<Utc>) -> (Strin
             match parse_time(v, now) {
                 Some((t, absolute)) => {
                     let t = if absolute { t } else { floor(t) };
+                    // Years before 0 cannot be written as RFC 3339; keep the raw value then.
+                    let Ok(text) = t.format(&Rfc3339) else {
+                        all_absolute = false;
+                        continue;
+                    };
                     all_absolute &= absolute;
                     latest = latest.max(Some(t));
                     if END_ARGS.contains(&lk.as_str()) {
                         latest_end = latest_end.max(Some(t));
                     }
-                    *v = Value::String(t.to_rfc3339());
+                    *v = Value::String(text);
                 }
                 None => all_absolute = false,
             }
@@ -89,20 +95,20 @@ pub fn ttl(window: Window, settings: &Settings) -> Duration {
     Duration::seconds(secs as i64)
 }
 
-fn floor(t: DateTime<Utc>) -> DateTime<Utc> {
-    let s = t.timestamp();
-    DateTime::from_timestamp(s - s.rem_euclid(BUCKET), 0).unwrap_or(t)
+fn floor(t: OffsetDateTime) -> OffsetDateTime {
+    let s = t.unix_timestamp();
+    OffsetDateTime::from_unix_timestamp(s - s.rem_euclid(BUCKET)).unwrap_or(t)
 }
 
 /// The instant a time argument denotes and whether it was absolute. Total over any JSON value:
 /// overflow or an unknown shape is `None`.
-fn parse_time(v: &Value, now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
+fn parse_time(v: &Value, now: OffsetDateTime) -> Option<(OffsetDateTime, bool)> {
     match v {
         Value::Number(n) => epoch(n.as_i64()?).map(|t| (t, true)),
         Value::String(s) => {
             let s = s.trim();
-            if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-                return Some((t.with_timezone(&Utc), true));
+            if let Ok(t) = OffsetDateTime::parse(s, &Rfc3339) {
+                return Some((t.to_offset(UtcOffset::UTC), true));
             }
             if let Ok(n) = s.parse::<i64>() {
                 return epoch(n).map(|t| (t, true));
@@ -115,18 +121,18 @@ fn parse_time(v: &Value, now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
 
 /// Unix seconds below 10^11 (year 5138), milliseconds above. Numbers before 2001 are not times:
 /// `from`/`to` are also pagination names, so `0` or `10` must stay raw in the key.
-fn epoch(n: i64) -> Option<DateTime<Utc>> {
+fn epoch(n: i64) -> Option<OffsetDateTime> {
     if n < 1_000_000_000 {
         None
     } else if n < 100_000_000_000 {
-        DateTime::from_timestamp(n, 0)
+        OffsetDateTime::from_unix_timestamp(n).ok()
     } else {
-        DateTime::from_timestamp_millis(n)
+        OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000).ok()
     }
 }
 
 /// `now`, `now-<n><u>`, `-<n><u>` or `<n><u>`: `n` units before `now`.
-fn relative(s: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn relative(s: &str, now: OffsetDateTime) -> Option<OffsetDateTime> {
     let rest = s.strip_prefix("now").unwrap_or(s);
     if rest.is_empty() {
         return s.starts_with("now").then_some(now);
@@ -146,7 +152,7 @@ fn relative(s: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         _ => return None,
     };
     let secs = digits.parse::<i64>().ok()?.checked_mul(factor)?;
-    now.checked_sub_signed(Duration::try_seconds(secs)?)
+    now.checked_sub(Duration::seconds(secs))
 }
 
 /// JSON with object keys sorted at every depth, so equal values serialise identically.
@@ -185,10 +191,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn at(s: &str) -> DateTime<Utc> {
-        s.parse().unwrap()
+    fn at(s: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(s, &Rfc3339).unwrap()
     }
-    fn now() -> DateTime<Utc> {
+    fn now() -> OffsetDateTime {
         at("2026-11-12T10:03:27Z")
     }
     fn k(tool: &str, args: Value) -> (String, Window) {

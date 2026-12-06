@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use rango::prelude::*;
 use serde::Serialize;
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 
 use crate::models::UsageRecord;
 
@@ -17,7 +17,7 @@ pub async fn record(
 ) -> Result<UsageRecord> {
     let row = UsageRecord {
         id: FieldAutoBigInt::default(),
-        at: FieldDateTime::from(Utc::now()),
+        at: FieldDateTime::from(OffsetDateTime::now_utc()),
         actor: FieldText::from(actor.to_string()),
         tool: FieldVarchar::new(tool)?,
         model: FieldText::from(model.to_string()),
@@ -42,7 +42,7 @@ pub struct UsageTotal {
 /// Usage totals per actor and tool since a point in time, most tokens first.
 pub async fn totals_since(
     conn: &mut PgConnection,
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
 ) -> crate::Result<Vec<UsageTotal>> {
     let rows = sqlx::query_as::<_, (String, String, i64, i64, i64)>(
         "SELECT actor, tool, COUNT(*)::bigint, COALESCE(SUM(prompt_tokens), 0)::bigint, COALESCE(SUM(completion_tokens), 0)::bigint \
@@ -74,7 +74,7 @@ pub async fn totals_since(
 }
 
 /// When `tool` last recorded usage, if ever.
-pub async fn last_at(conn: &mut PgConnection, tool: &str) -> crate::Result<Option<DateTime<Utc>>> {
+pub async fn last_at(conn: &mut PgConnection, tool: &str) -> crate::Result<Option<OffsetDateTime>> {
     sqlx::query_scalar("SELECT MAX(at) FROM usage_record WHERE tool = $1")
         .bind(tool)
         .fetch_one(&mut *conn)

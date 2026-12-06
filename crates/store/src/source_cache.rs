@@ -1,9 +1,9 @@
 //! Shared cache of read-tool answers, keyed by the call (see `basile_precinct::cache::key`).
 //! The key says nothing about who may call a tool: callers check access first, then look up.
 
-use chrono::{DateTime, Duration, Utc};
 use rango::prelude::*;
 use sqlx::PgConnection;
+use time::{Duration, OffsetDateTime};
 
 use crate::db;
 
@@ -14,7 +14,7 @@ pub struct Cached {
     /// Length before the cap.
     pub raw_chars: i64,
     pub truncated: bool,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: OffsetDateTime,
 }
 
 /// The entry under `key`, unless it has expired.
@@ -53,7 +53,7 @@ pub async fn put(
     .bind(c.raw_chars)
     .bind(c.truncated)
     .bind(c.fetched_at)
-    .bind(ttl.num_seconds() as f64)
+    .bind(ttl.whole_seconds() as f64)
     .execute(&mut *conn)
     .await
     .map(|_| ())

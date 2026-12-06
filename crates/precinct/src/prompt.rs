@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::toolset::ToolSpec;
 
@@ -182,12 +184,14 @@ pub fn asked_local(payload: &Value) -> Option<String> {
     payload["utc_offset"]
         .as_i64()
         .filter(|m| (-840..=840).contains(m))
-        .and_then(|m| chrono::FixedOffset::east_opt(m as i32 * 60))
+        .and_then(|m| UtcOffset::from_whole_seconds(m as i32 * 60).ok())
         .and_then(|offset| {
-            chrono::DateTime::parse_from_rfc3339(at).ok().map(|dt| {
-                dt.with_timezone(&offset)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            })
+            let dt = OffsetDateTime::parse(at, &Rfc3339).ok()?;
+            dt.to_offset(offset)
+                .replace_nanosecond(0)
+                .ok()?
+                .format(&Rfc3339)
+                .ok()
         })
 }
 

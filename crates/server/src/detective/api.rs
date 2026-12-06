@@ -24,6 +24,7 @@ use basile_store::{PgConnection, jobs, settings, teams};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::{Date, OffsetDateTime};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -335,12 +336,16 @@ async fn list(
 /// Longest archive search text accepted.
 const ARCHIVE_QUERY_MAX_CHARS: usize = 200;
 
+time::serde::format_description!(iso_date, Date, "[year]-[month]-[day]");
+
 #[derive(Deserialize)]
 struct ArchiveQuery {
     #[serde(default)]
     q: String,
-    since: Option<chrono::NaiveDate>,
-    until: Option<chrono::NaiveDate>,
+    #[serde(default, with = "iso_date::option")]
+    since: Option<Date>,
+    #[serde(default, with = "iso_date::option")]
+    until: Option<Date>,
 }
 
 #[derive(Serialize)]
@@ -372,14 +377,12 @@ async fn archives(
         .collect();
     let ids: Vec<Uuid> = visible.keys().copied().collect();
 
-    let since = query
-        .since
-        .map(|day| day.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
+    let since = query.since.map(|day| day.midnight().assume_utc());
 
     // `until` is a date, so the exclusive bound is the next midnight.
-    let until = query.until.map(|day| {
-        day.and_hms_opt(0, 0, 0).expect("midnight").and_utc() + chrono::Duration::days(1)
-    });
+    let until = query
+        .until
+        .map(|day| day.midnight().assume_utc() + time::Duration::days(1));
 
     let cases =
         cases::search_archived(&mut conn, &ids, query.q.trim(), since, until, LIST_LIMIT).await?;
@@ -467,7 +470,7 @@ fn step_view(step: &Step) -> Value {
     }
     view.insert("seq".into(), json!(step.seq.0));
     view.insert("kind".into(), json!(&*step.kind));
-    view.insert("created_at".into(), json!(step.created_at.0));
+    view.insert("created_at".into(), json!(step.created_at));
     Value::Object(view)
 }
 
@@ -478,7 +481,8 @@ struct EvidenceView {
     source: String,
     tool: String,
     arguments: Value,
-    collected_at: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    collected_at: OffsetDateTime,
     raw_chars: i64,
     truncated: bool,
     compact: String,
@@ -520,7 +524,7 @@ async fn run_view(conn: &mut PgConnection, run: &Run) -> ApiResult<Value> {
         "budget": run.budget.0,
         "conclusion": run.conclusion.as_ref().map(|c| &c.0),
         "unsupported_citations": run.unsupported_citations.as_ref().map(|u| &u.0),
-        "created_at": run.created_at.0,
+        "created_at": run.created_at,
         "steps": steps,
     }))
 }
@@ -603,9 +607,9 @@ async fn detail(
             "kind": &*case.kind,
             "question": case.question.0,
             "status": &*case.status,
-            "created_at": case.created_at.0,
+            "created_at": case.created_at,
             "retained_lead_id": case.retained_lead_id.as_ref().map(|r| r.0),
-            "closed_at": case.closed_at.as_ref().map(|t| t.0),
+            "closed_at": case.closed_at,
         },
         "runs": runs,
         "evidence": evidence,

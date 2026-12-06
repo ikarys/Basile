@@ -1,13 +1,13 @@
 //! Which alert rules fire together, computed from the alert history without IO.
 
-use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, BTreeSet};
+use time::{Duration, OffsetDateTime};
 
 /// One alert start as the store keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Firing {
     pub alertname: String,
-    pub starts_at: DateTime<Utc>,
+    pub starts_at: OffsetDateTime,
 }
 
 /// `follower` started within the window after `leader` in `together` of `leader_episodes`.
@@ -35,7 +35,7 @@ pub const MIN_LIFT: f64 = 3.0;
 /// episode. Only pairs passing the three thresholds are returned, sorted by
 /// lift descending, then leader, then follower.
 pub fn co_firing(firings: &[Firing], window: Duration) -> Vec<CoFiring> {
-    if window <= Duration::zero() || firings.len() < 2 {
+    if window <= Duration::ZERO || firings.len() < 2 {
         return Vec::new();
     }
 
@@ -46,8 +46,8 @@ pub fn co_firing(firings: &[Firing], window: Duration) -> Vec<CoFiring> {
             .then_with(|| a.alertname.cmp(&b.alertname))
     });
 
-    let mut last_starts: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
-    let mut episode_starts: Vec<(DateTime<Utc>, String)> = Vec::new();
+    let mut last_starts: BTreeMap<String, OffsetDateTime> = BTreeMap::new();
+    let mut episode_starts: Vec<(OffsetDateTime, String)> = Vec::new();
     for firing in &sorted {
         let new_episode = match last_starts.get(&firing.alertname) {
             None => true,
@@ -66,8 +66,8 @@ pub fn co_firing(firings: &[Firing], window: Duration) -> Vec<CoFiring> {
         return Vec::new();
     };
     let span = last.starts_at - first.starts_at + window;
-    let window_secs = (window.num_seconds() as f64).max(1.0);
-    let span_secs = (span.num_seconds() as f64).max(window_secs).max(1.0);
+    let window_secs = (window.whole_seconds() as f64).max(1.0);
+    let span_secs = (span.whole_seconds() as f64).max(window_secs).max(1.0);
 
     let mut episodes_per_rule: BTreeMap<String, i64> = BTreeMap::new();
     for (_, rule) in &episode_starts {
@@ -164,7 +164,7 @@ pub fn render(pairs: &[CoFiring], alertnames: &[String], window: Duration) -> St
         return String::new();
     }
 
-    let minutes = window.num_minutes();
+    let minutes = window.whole_minutes();
     let mut lines = vec![
         "Alert rules that usually fire together, counted by the platform over its alert history:"
             .to_string(),
@@ -186,11 +186,10 @@ pub fn render(pairs: &[CoFiring], alertnames: &[String], window: Duration) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::macros::datetime;
 
     fn at(minute: i64, name: &str) -> Firing {
-        let base = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let base = datetime!(2026-01-01 00:00:00 UTC);
         Firing {
             alertname: name.to_string(),
             starts_at: base + Duration::minutes(minute),
@@ -277,7 +276,7 @@ mod tests {
     fn zero_window_is_empty() {
         let firings = vec![at(0, "A"), at(1, "B")];
 
-        assert!(co_firing(&firings, Duration::zero()).is_empty());
+        assert!(co_firing(&firings, Duration::ZERO).is_empty());
     }
 
     #[test]

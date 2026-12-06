@@ -366,7 +366,7 @@ pub(crate) async fn start_session(
 
     basile_store::commit(tx).await?;
 
-    let ttl_seconds = state.config.session_ttl.num_seconds().max(0);
+    let ttl_seconds = state.config.session_ttl.whole_seconds().max(0);
     let max_age = CookieDuration::seconds(ttl_seconds);
 
     let mut cookie = Cookie::new(SESSION_COOKIE, token);

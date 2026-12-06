@@ -294,9 +294,9 @@ dependencies = [
 name = "basile-domain"
 version = "0.0.0"
 dependencies = [
- "chrono",
  "serde",
  "serde_json",
+ "time",
  "uuid",
 ]
 
@@ -325,12 +325,12 @@ dependencies = [
  "basile-domain",
  "basile-forensics",
  "basile-store",
- "chrono",
  "metrics",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -385,7 +385,6 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "basile-domain",
- "chrono",
  "hex",
  "rand 0.9.5",
  "rango-orm",
@@ -393,6 +392,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -2373,6 +2373,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "pgvector"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3673cba5b9a124916096a423b806a9f29620972c6c97b08db5f2053e9428b481"
+dependencies = [
+ "sqlx",
+]
+
+[[package]]
 name = "phc"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2721,9 +2730,9 @@ dependencies = [
 
 [[package]]
 name = "rango-orm"
-version = "0.2.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d4894d551f4a9ab345ce6122ad10fbe9f2a50df44539fcf7b5ddc24666f50ec"
+checksum = "c8a2a03e9661feeff49d249b17d4954a4e416b9b73662ac9a8baf0d373c52dbf"
 dependencies = [
  "rango-orm-core",
  "rango-orm-derive",
@@ -2732,23 +2741,23 @@ dependencies = [
 
 [[package]]
 name = "rango-orm-core"
-version = "0.2.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40a090632fbb5abc1014f97f4e9762df3c2361c880a4ce5626648a082f81f7ca"
+checksum = "5f208278aab7e294028e82a949f9c8ca8d51ad7811e941d335477d11e362ed9d"
 dependencies = [
  "argon2",
- "chrono",
  "rust_decimal",
  "serde",
  "serde_json",
+ "time",
  "uuid",
 ]
 
 [[package]]
 name = "rango-orm-derive"
-version = "0.2.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b4085935cd313db2afd5f935a593a9dbf06128e308aa0b5a54db2aa472a9d1b"
+checksum = "36d25314b879798ad484938e633d7c9f59b227a39267194e97d5d02c02b0b1c2"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2759,15 +2768,17 @@ dependencies = [
 
 [[package]]
 name = "rango-orm-postgres"
-version = "0.2.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3afd120a9056af4bc7e8e80c36e2f8f80eabf2579baa88e10a6ea384601e554"
+checksum = "1c21b3faf8bb5096c61209373ca6b6c1bf1f1d346f6b0243dd614f3bd764279d"
 dependencies = [
- "chrono",
+ "futures-core",
  "log",
+ "pgvector",
  "rango-orm-core",
  "serde_json",
  "sqlx",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -3575,7 +3586,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -3597,6 +3607,7 @@ dependencies = [
  "sha2 0.11.3",
  "smallvec",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -3653,7 +3664,6 @@ dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -3669,6 +3679,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "uuid",
 ]
@@ -3683,7 +3694,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -3706,6 +3716,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -3718,7 +3729,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -3732,6 +3742,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "url",
  "uuid",

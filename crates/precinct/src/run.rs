@@ -27,9 +27,10 @@ use basile_store::proposals::{self, NewProposal};
 use basile_store::relations::{self, NewRelation, Recorded};
 use basile_store::source_cache::{self, Cached};
 use basile_store::{PgConnection, settings, usage, users};
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use crate::Precinct;
@@ -93,7 +94,7 @@ enum Outcome {
         raw: String,
         raw_chars: i64,
         truncated: bool,
-        cached_at: Option<DateTime<Utc>>,
+        cached_at: Option<OffsetDateTime>,
     },
     /// No evidence. `by_source` is true when the source answered with `isError` (it refused the
     /// arguments), false when it could not be reached. `message` never holds source text other
@@ -806,7 +807,7 @@ impl Ctx<'_> {
                     "truncated": truncated,
                 });
                 if let Some(at) = cached_at {
-                    payload["cached_at"] = json!(at.to_rfc3339());
+                    payload["cached_at"] = json!(at.format(&Rfc3339).unwrap_or_default());
                 }
                 if !hints.is_empty() {
                     payload["cooccur"] = json!(hints);
@@ -843,10 +844,15 @@ impl Ctx<'_> {
     /// already checked the toolset snapshot and `refusal`, and counts the request itself.
     /// A timestamp argument later than now is sent as now.
     async fn gateway(&mut self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
-        let arguments = &clamp_future(arguments, Utc::now());
-        let cache_key = spec
-            .read
-            .then(|| cache::key(&spec.source, &spec.tool, arguments, Utc::now()));
+        let arguments = &clamp_future(arguments, OffsetDateTime::now_utc());
+        let cache_key = spec.read.then(|| {
+            cache::key(
+                &spec.source,
+                &spec.tool,
+                arguments,
+                OffsetDateTime::now_utc(),
+            )
+        });
         if let Some((key, _)) = &cache_key
             && let Some(hit) = self.cached(key, &spec.source).await
         {
@@ -899,7 +905,7 @@ impl Ctx<'_> {
             raw: raw.clone(),
             raw_chars,
             truncated,
-            fetched_at: Utc::now(),
+            fetched_at: OffsetDateTime::now_utc(),
         };
         self.cache_put(cache_key.as_ref(), spec, &fetched).await;
         let evidence_id = self
@@ -1895,7 +1901,7 @@ fn write_of(spec: &ToolSpec) -> Option<Write> {
 
 /// The confidence goes at the end of the `## Retained lead` section, where the reader looks for
 /// it; appended after the last section it reads as part of the commands block.
-fn clamp_future(v: &Value, now: DateTime<Utc>) -> Value {
+fn clamp_future(v: &Value, now: OffsetDateTime) -> Value {
     // ponytail: only RFC 3339 strings are recognised; epoch-second arguments pass through,
     // parse them too if a source takes epochs.
     match v {
@@ -1908,10 +1914,10 @@ fn clamp_future(v: &Value, now: DateTime<Utc>) -> Value {
             Value::Array(items.iter().map(|item| clamp_future(item, now)).collect())
         }
         Value::String(s) => {
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s)
-                && dt.with_timezone(&Utc) > now
+            if let Ok(dt) = OffsetDateTime::parse(s, &Rfc3339)
+                && dt > now
             {
-                return Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+                return Value::String(basile_domain::rfc3339_secs(now));
             }
             Value::String(s.clone())
         }
@@ -1945,7 +1951,7 @@ mod tests {
 
     #[test]
     fn clamp_future_rewrites_only_later_rfc3339_strings() {
-        let now = "2026-11-15T21:47:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = OffsetDateTime::parse("2026-11-15T21:47:00Z", &Rfc3339).unwrap();
         let v = json!({
             "end": "2026-11-15T23:00:00Z",
             "start": "2026-11-15T20:00:00Z",
@@ -1964,7 +1970,7 @@ mod tests {
 
     #[test]
     fn clamp_future_uses_now_for_a_later_offset_timestamp() {
-        let now = "2026-11-15T21:47:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = OffsetDateTime::parse("2026-11-15T21:47:00Z", &Rfc3339).unwrap();
         let v = json!({"end": "2026-11-15T23:30:00+01:00"});
         assert_eq!(clamp_future(&v, now)["end"], "2026-11-15T21:47:00Z");
     }

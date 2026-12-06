@@ -26,7 +26,7 @@ argon2 = "0.6.0"
 axum.workspace = true
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.22"
-chrono = "0.4"
+time = { version = "0.3.55", features = ["serde-well-known", "macros"] }
 futures-util = { version = "0.3.34", default-features = false }
 openidconnect = "4.1.0"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
@@ -35,7 +35,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
 sha2 = "0.10"
-time = "0.3"
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs", "set-header", "trace"] }
 tracing.workspace = true
@@ -52,7 +51,9 @@ serde_urlencoded = "0.7"
 # 0.9, not 0.10: the version openidconnect already pulls in, so no second RSA stack is compiled
 rsa = { version = "0.9", features = ["getrandom"] }
 # tests count rows directly; production code reaches the database only through store
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "time"] }
+# openidconnect's IdTokenClaims::new takes chrono instants; only the fake identity provider in tests/oidc.rs builds them
+chrono = "0.4"
 
 [lints]
 workspace = true

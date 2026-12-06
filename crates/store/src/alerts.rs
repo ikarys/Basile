@@ -5,11 +5,11 @@ use crate::db;
 use crate::sessions::{hash_token, random_hex};
 use basile_domain::alert::{Alert, RuleStats};
 use basile_domain::correlation::{CoFiring, Firing};
-use chrono::{DateTime, Utc};
 use rango::Result;
 use serde::Serialize;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// The team an alert webhook token belongs to, and the admin who created it.
@@ -22,7 +22,8 @@ pub struct Webhook {
 /// What a team admin sees about the team's webhook; the token is never stored nor shown again.
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct WebhookInfo {
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     pub created_by_name: String,
 }
 
@@ -168,7 +169,7 @@ pub async fn rule_stats(
     conn: &mut PgConnection,
     team_id: Uuid,
     alertnames: &[String],
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
 ) -> Result<Vec<RuleStats>> {
     let rows = sqlx::query_as::<_, (String, i64, i64, i64, Option<f64>, i64)>(
         "SELECT
@@ -224,7 +225,10 @@ fn scrubbed_json(map: &BTreeMap<String, String>) -> String {
 }
 
 /// Teams with at least one alert that started since `since`.
-pub async fn teams_with_alerts(conn: &mut PgConnection, since: DateTime<Utc>) -> Result<Vec<Uuid>> {
+pub async fn teams_with_alerts(
+    conn: &mut PgConnection,
+    since: OffsetDateTime,
+) -> Result<Vec<Uuid>> {
     sqlx::query_scalar::<_, Uuid>(
         "SELECT DISTINCT team_id FROM alert WHERE starts_at >= $1 ORDER BY team_id",
     )
@@ -238,9 +242,9 @@ pub async fn teams_with_alerts(conn: &mut PgConnection, since: DateTime<Utc>) ->
 pub async fn firings(
     conn: &mut PgConnection,
     team_id: Uuid,
-    since: DateTime<Utc>,
+    since: OffsetDateTime,
 ) -> Result<Vec<Firing>> {
-    let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<(String, OffsetDateTime)> = sqlx::query_as(
         "SELECT alertname, starts_at FROM alert WHERE team_id = $1 AND starts_at >= $2 ORDER BY starts_at",
     )
     .bind(team_id)
@@ -264,7 +268,7 @@ pub async fn replace_co_firing(
     conn: &mut PgConnection,
     team_id: Uuid,
     pairs: &[CoFiring],
-    computed_at: DateTime<Utc>,
+    computed_at: OffsetDateTime,
 ) -> Result<()> {
     sqlx::query("DELETE FROM alert_co_firing WHERE team_id = $1")
         .bind(team_id)

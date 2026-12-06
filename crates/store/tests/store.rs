@@ -6,9 +6,10 @@ use basile_store::{
     PgPool, audit, cases, connect, jobs, local_accounts, map, sessions, settings, teams,
     tool_policy, users,
 };
-use chrono::Duration;
 use rango::prelude::*;
 use serde_json::json;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 async fn pool() -> PgPool {
@@ -544,7 +545,7 @@ async fn recent_failures_counts_window() {
         .await
         .unwrap();
 
-    let since = chrono::Utc::now() - Duration::hours(1);
+    let since = OffsetDateTime::now_utc() - Duration::hours(1);
     assert_eq!(
         local_accounts::recent_failures(&mut conn, &key, since)
             .await
@@ -710,13 +711,15 @@ async fn purge_failures_drops_only_rows_before_the_cutoff() {
         .await
         .unwrap();
 
-    let purged =
-        local_accounts::purge_failures(&mut conn, chrono::Utc::now() - Duration::minutes(15))
-            .await
-            .unwrap();
+    let purged = local_accounts::purge_failures(
+        &mut conn,
+        OffsetDateTime::now_utc() - Duration::minutes(15),
+    )
+    .await
+    .unwrap();
 
     assert!(purged >= 1);
-    let since = chrono::Utc::now() - Duration::hours(2);
+    let since = OffsetDateTime::now_utc() - Duration::hours(2);
     assert_eq!(
         local_accounts::recent_failures(&mut conn, &key, since)
             .await
@@ -1218,7 +1221,7 @@ async fn follow_up_run_is_refused_while_the_latest_run_is_active() {
     assert!(
         asked_at
             .as_str()
-            .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok())
+            .is_some_and(|at| OffsetDateTime::parse(at, &Rfc3339).is_ok())
     );
     assert_eq!(
         payload,

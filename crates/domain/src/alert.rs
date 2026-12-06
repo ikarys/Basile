@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, Utc};
+use crate::rfc3339_secs;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 /// Most alerts in one notification.
 pub const MAX_ALERTS: usize = 200;
@@ -35,16 +36,17 @@ pub struct Alert {
     #[serde(default)]
     pub annotations: BTreeMap<String, String>,
     #[serde(rename = "startsAt")]
-    pub starts_at: DateTime<Utc>,
-    #[serde(rename = "endsAt", default)]
-    pub ends_at: Option<DateTime<Utc>>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub starts_at: OffsetDateTime,
+    #[serde(rename = "endsAt", default, with = "time::serde::rfc3339::option")]
+    pub ends_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub fingerprint: String,
 }
 
 impl Alert {
     /// End time, or None while firing (Alertmanager sends year 1 then).
-    pub fn ended_at(&self) -> Option<DateTime<Utc>> {
+    pub fn ended_at(&self) -> Option<OffsetDateTime> {
         self.ends_at.filter(|ends_at| ends_at.year() >= 1970)
     }
 
@@ -178,14 +180,12 @@ fn alert_line(alert: &Alert) -> String {
         "- [{}] {} since {}",
         alert.status,
         alert.alertname(),
-        alert
-            .starts_at
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        rfc3339_secs(alert.starts_at)
     );
 
     if let Some(ends_at) = alert.ended_at() {
         line.push_str(" until ");
-        line.push_str(&ends_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        line.push_str(&rfc3339_secs(ends_at));
     }
 
     line.push_str(": labels ");
@@ -337,6 +337,7 @@ pub fn recurrence(stats: &[RuleStats], window_days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::macros::datetime;
 
     fn valid_alert() -> Alert {
         Alert {
@@ -348,9 +349,7 @@ mod tests {
                 labels
             },
             annotations: BTreeMap::new(),
-            starts_at: DateTime::parse_from_rfc3339("2024-01-02T03:04:05Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            starts_at: datetime!(2024-01-02 03:04:05 UTC),
             ends_at: None,
             fingerprint: "abc123".to_string(),
         }
@@ -520,5 +519,17 @@ Find the cause of these alerts and say whether they need action.";
     #[test]
     fn recurrence_empty_input_is_empty() {
         assert_eq!(recurrence(&[], 30), "");
+    }
+
+    #[test]
+    fn timestamps_read_rfc3339_with_offsets_and_write_it_back() {
+        let alert: Alert = serde_json::from_str(
+            r#"{"status":"firing","startsAt":"2024-01-02T04:04:05+01:00","endsAt":"2024-01-02T03:05:00.123456Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(alert.starts_at, datetime!(2024-01-02 03:04:05 UTC));
+        let json = serde_json::to_value(&alert).unwrap();
+        assert_eq!(json["endsAt"], "2024-01-02T03:05:00.123456Z");
+        assert_eq!(json["startsAt"], "2024-01-02T04:04:05+01:00");
     }
 }

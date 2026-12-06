@@ -7,9 +7,10 @@ use basile_server::AppState;
 use basile_store::{local_accounts, teams};
 use common::*;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-const HOUR: chrono::Duration = chrono::Duration::hours(1);
+const HOUR: time::Duration = time::Duration::hours(1);
 
 struct Session {
     subject: String,
@@ -695,7 +696,7 @@ async fn set_password_clears_failures_and_sessions() {
     let left = local_accounts::recent_failures(
         &mut conn,
         &key,
-        chrono::Utc::now() - chrono::Duration::hours(1),
+        OffsetDateTime::now_utc() - time::Duration::hours(1),
     )
     .await
     .expect("count");
