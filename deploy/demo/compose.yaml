@@ -1,0 +1,47 @@
+# Try Basile on one machine: Postgres, migrations and the server, built from this checkout.
+# Not for production (see deploy/helm) and not for development (see the justfile).
+# From this directory:
+#   echo "SECRETS_KEY=$(openssl rand -base64 32)" > .env   # git-ignored; compose reads it
+#   docker compose up -d --build
+#   docker compose run --rm basile create-admin admin
+# Then open http://localhost:8080, sign in, and connect a model on the page Basile opens.
+name: basile-demo
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: basile
+      POSTGRES_DB: basile
+      # The database is reachable only on this compose network, never published on the host.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "basile"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: ../..
+    entrypoint: ["/app/rango", "migrate", "-d", "postgres://basile@db:5432/basile?sslmode=disable", "-m", "/app/migrations"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  basile:
+    build: ../..
+    environment:
+      DATABASE_URL: postgres://basile@db:5432/basile?sslmode=disable
+      PUBLIC_URL: http://localhost:8080
+      AUTH_SOURCES: local
+      # Seals the stored model key and source headers; losing it means entering them again.
+      SECRETS_KEY: ${SECRETS_KEY:?set SECRETS_KEY to 32 random bytes in base64, see the top of compose.yaml}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  db:

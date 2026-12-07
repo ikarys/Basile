@@ -14,6 +14,10 @@ Basile only reads. Its infrastructure credentials are read-only, and every chang
 
 Status: rewrite in progress (Rust). The previous Python prototype is in the git history before this branch.
 
+## Try it
+
+Docker is all you need: [`deploy/demo/compose.yaml`](deploy/demo/compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. The three commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
+
 ## Planned tools
 
 | Tool | What it saves time on |

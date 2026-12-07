@@ -13,11 +13,12 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - `LLM_BASE_URL` in the environment still wins (the page is then read-only).
   - Tests: `crates/server/tests/model.rs`. Checked by hand in headless Chromium (redirect, save, failed test message).
 
+- Demo: `deploy/demo/compose.yaml` (Postgres, migrations, server built from the checkout, local sign-in). Checked end to end: build, `create-admin`, sign-in, redirect to the model page.
+
 ## Next, in order
 
-1. **Demo `docker compose`**: Postgres, server and web in one command, no `LLM_*` variables, so a first start lands on the model page.
-2. **Put map proposal validation forward**: a counter in the nav, and validation grouped per source on the map proposals page.
-3. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
+1. **Put map proposal validation forward**: a counter in the nav, and validation grouped per source on the map proposals page.
+2. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
 
 ## Loose ends
 
