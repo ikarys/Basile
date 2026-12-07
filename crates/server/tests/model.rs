@@ -128,11 +128,12 @@ async fn put_then_get_never_exposes_the_key() {
             .windows(key.len())
             .any(|window| window == key.as_bytes())
     );
-    let details: Vec<String> =
-        sqlx::query_scalar("SELECT details::text FROM audit_event WHERE action = 'model.set'")
-            .fetch_all(&state.pool)
-            .await
-            .expect("audit");
+    let details: Vec<String> = sqlx::query_scalar(
+        "SELECT details::text FROM audit_event WHERE action = 'model.set' ORDER BY id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit");
     assert!(!details.is_empty());
     assert!(!details.iter().any(|d| d.contains(&key)));
     let last: Value = serde_json::from_str(details.last().unwrap()).expect("details");
