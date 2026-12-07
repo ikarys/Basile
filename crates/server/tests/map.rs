@@ -1118,3 +1118,140 @@ async fn label_proposal_must_appear_in_its_evidence() {
 
     assert!(proposals.is_empty(), "{proposals:?}");
 }
+
+async fn seed_alias(fx: &Fx, source: &str, status: &str, selector: &str) -> i64 {
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    let entity = format!("e-{}", Uuid::new_v4().simple());
+    map::store_alias(
+        &mut conn,
+        &entity,
+        "service",
+        source,
+        selector,
+        "discovered",
+        status,
+        None,
+    )
+    .await
+    .expect("alias")
+    .alias_id
+}
+
+async fn status_of(fx: &Fx, id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM entity_alias WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fx.state.pool)
+        .await
+        .expect("status")
+}
+
+#[tokio::test]
+async fn pending_counts_proposed_entries_per_source() {
+    let (fx, down) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    seed_alias(&fx, &fx.source, "proposed", "app=a1").await;
+    seed_alias(&fx, &fx.source, "proposed", "app=a2").await;
+    seed_alias(&fx, &fx.source, "confirmed", "app=a3").await;
+    seed_alias(&fx, &fx.source, "rejected", "app=a4").await;
+    let mut conn = fx.state.pool.acquire().await.expect("connection");
+    map::propose_note(&mut conn, &fx.source, "use labels")
+        .await
+        .expect("note");
+    drop(conn);
+    let (status, body) = send(&fx, &admin, Method::GET, "/api/map/pending", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = body["sources"].as_array().expect("sources");
+    let own = listed
+        .iter()
+        .find(|s| s["source"] == fx.source.as_str())
+        .expect("own source");
+    assert_eq!(own["aliases"], 2);
+    assert_eq!(own["note"], true);
+    assert_eq!(own["name"], "Up");
+    assert!(listed.iter().all(|s| s["source"] != down.as_str()));
+    let sum: i64 = listed
+        .iter()
+        .map(|s| s["aliases"].as_i64().unwrap() + i64::from(s["note"].as_bool().unwrap()))
+        .sum();
+    assert_eq!(
+        body["total"].as_i64().unwrap(),
+        sum + body["relations"].as_i64().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn bulk_confirm_touches_only_proposed_aliases_of_the_source() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let other = format!("s{}", Uuid::new_v4().simple());
+    let one = seed_alias(&fx, &fx.source, "proposed", "app=b1").await;
+    let two = seed_alias(&fx, &fx.source, "proposed", "app=b2").await;
+    let rejected = seed_alias(&fx, &fx.source, "rejected", "app=b3").await;
+    let foreign = seed_alias(&fx, &other, "proposed", "app=b4").await;
+    let (status, body) = send(
+        &fx,
+        &admin,
+        Method::POST,
+        "/api/map/aliases/confirm",
+        Some(json!({ "source": fx.source, "ids": [one, rejected, foreign, 0] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "confirmed": 1 }));
+    assert_eq!(status_of(&fx, one).await, "confirmed");
+    assert_eq!(status_of(&fx, two).await, "proposed");
+    assert_eq!(status_of(&fx, rejected).await, "rejected");
+    assert_eq!(status_of(&fx, foreign).await, "proposed");
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM audit_event WHERE action = 'map.alias_updated' AND target = $1",
+    )
+    .bind(&fx.source)
+    .fetch_one(&fx.state.pool)
+    .await
+    .expect("audit row");
+    assert_eq!(
+        details,
+        json!({ "source": fx.source, "action": "confirm_many", "count": 1 })
+    );
+}
+
+#[tokio::test]
+async fn bulk_confirm_refuses_bad_batches() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let admin = admin(&fx).await;
+    let too_many: Vec<i64> = (1..=501).collect();
+    for body in [
+        json!({ "source": fx.source, "ids": [] }),
+        json!({ "source": fx.source, "ids": too_many }),
+        json!({ "source": fx.source, "ids": ["x"] }),
+        json!({ "source": "unknown-source", "ids": [1] }),
+        json!({ "ids": [1] }),
+    ] {
+        let (status, _) = send(
+            &fx,
+            &admin,
+            Method::POST,
+            "/api/map/aliases/confirm",
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn pending_and_bulk_confirm_need_manage_platform() {
+    let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
+    let (user, _) = member(&fx, TeamRole::Operator).await;
+    let (status, _) = send(&fx, &user, Method::GET, "/api/map/pending", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(
+        &fx,
+        &user,
+        Method::POST,
+        "/api/map/aliases/confirm",
+        Some(json!({ "source": fx.source, "ids": [1] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

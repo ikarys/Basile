@@ -4,8 +4,10 @@ import {
   ENTITY_KINDS,
   ORIGINS,
   addAlias,
+  confirmAliases,
   fetchDiscoveries,
   fetchMap,
+  fetchMapPending,
   runAlertCorrelation,
   startDiscovery,
   updateAlias,
@@ -14,6 +16,7 @@ import {
   type DiscoverySummary,
   type MapAlias,
   type MapOverview,
+  type MapPending,
   type MapRelation,
   type Me,
 } from "./api";
@@ -314,7 +317,7 @@ function NoteRow({
   );
 }
 
-export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string) => void }) {
+export default function MapPage({ me, onOpen, onChange }: { me: Me; onOpen: (path: string) => void; onChange: () => void }) {
   const { t, errorMessage } = useI18n();
   const m = t.map;
   const [filter, setFilter] = useState({ source: "", origin: "", status: "", q: "" });
@@ -324,6 +327,7 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
   const [add, setAdd] = useState({ entity: "", kind: "service", source: "", selector: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<MapPending | null>(null);
   const [correlation, setCorrelation] = useState<{ teams: number; pairs: number } | null>(null);
 
   const load = useCallback(
@@ -340,6 +344,25 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
     // errorMessage and the strings change with the locale only; refetching then would be noise.
     [filter],
   );
+
+  // The nav count lives in App: tell it after every load of the counts.
+  const loadPending = useCallback(
+    () =>
+      fetchMapPending().then(
+        (next) => {
+          setPending(next);
+          onChange();
+        },
+        () => {
+          // The review block is a hint; the table below reports a failed load.
+        },
+      ),
+    [onChange],
+  );
+
+  useEffect(() => {
+    void loadPending();
+  }, [loadPending]);
 
   // The search box refetches on every keystroke, so wait for a pause in typing.
   useEffect(() => {
@@ -366,7 +389,7 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
     setBusy(true);
     try {
       await action();
-      await load();
+      await Promise.all([load(), loadPending()]);
       return true;
     } catch (failure) {
       setError(errorMessage(failure));
@@ -427,6 +450,13 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
     </div>
   );
 
+  const review = (source: string) => {
+    setFilter({ ...filter, source, status: "proposed" });
+    document.getElementById("map-aliases")?.scrollIntoView({ behavior: "smooth" });
+  };
+  const bulkIds =
+    filter.source !== "" && filter.status === "proposed" && overview ? overview.aliases.map((a) => a.id) : [];
+
   const sourceOptions: [string, string][] = sources.map((s) => [s.id, s.name]);
 
   return (
@@ -442,6 +472,42 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
 
       {overview && sources.length === 0 && (
         <p className="mt-6 rounded-xl border border-dashed border-rule p-6 text-sm text-fog">{m.noSources}</p>
+      )}
+
+      {pending && pending.total > 0 && (
+        <section aria-labelledby="map-review" className="mt-8">
+          <h2 id="map-review" className="mb-2 font-display text-lg">
+            {m.reviewTitle}
+          </h2>
+          <ul className="divide-y divide-rule rounded-xl border border-rule bg-deck/40">
+            {pending.sources
+              .filter((s) => s.aliases > 0 || s.note)
+              .map((s) => (
+                <li key={s.source} className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm">
+                  <span className="font-medium text-fog">{s.name}</span>
+                  {s.aliases > 0 && <span className="text-drift">{m.reviewAliases(s.aliases)}</span>}
+                  {s.note && <span className="text-drift">{m.reviewNote}</span>}
+                  {s.aliases > 0 && (
+                    <button type="button" onClick={() => review(s.source)} className={`${BUTTON} ml-auto`}>
+                      {m.reviewOpen}
+                    </button>
+                  )}
+                </li>
+              ))}
+            {pending.relations > 0 && (
+              <li className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm">
+                <span className="text-drift">{m.reviewRelations(pending.relations)}</span>
+                <button
+                  type="button"
+                  onClick={() => document.getElementById("map-relations")?.scrollIntoView({ behavior: "smooth" })}
+                  className={`${BUTTON} ml-auto`}
+                >
+                  {m.reviewOpen}
+                </button>
+              </li>
+            )}
+          </ul>
+        </section>
       )}
 
       <h2 className="mb-2 mt-8 font-display text-lg">{m.correlationTitle}</h2>
@@ -508,7 +574,9 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
             ))}
           </ul>
 
-          <h2 className="mb-2 mt-8 font-display text-lg">{m.aliasesTitle}</h2>
+          <h2 id="map-aliases" className="mb-2 mt-8 scroll-mt-4 font-display text-lg">
+            {m.aliasesTitle}
+          </h2>
           <div className="flex flex-wrap gap-4">
             {filterSelect("source", m.filterSource, sourceOptions)}
             {filterSelect(
@@ -536,6 +604,20 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
               />
             </div>
           </div>
+
+          {bulkIds.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-sm text-drift">
+              <span>{m.bulkHint(bulkIds.length)}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void mutate(() => confirmAliases(me.csrf_token, filter.source, bulkIds))}
+                className={PRIMARY}
+              >
+                {m.bulkConfirm(bulkIds.length)}
+              </button>
+            </div>
+          )}
 
           <div className="mt-4 overflow-x-auto rounded-xl border border-rule">
             <table className="w-full text-left text-sm">
@@ -623,7 +705,9 @@ export default function MapPage({ me, onOpen }: { me: Me; onOpen: (path: string)
             </button>
           </form>
 
-          <h2 className="mb-2 mt-8 font-display text-lg">{m.relationsTitle}</h2>
+          <h2 id="map-relations" className="mb-2 mt-8 scroll-mt-4 font-display text-lg">
+            {m.relationsTitle}
+          </h2>
           <div className="mt-4 overflow-x-auto rounded-xl border border-rule">
             <table className="w-full text-left text-sm">
               <thead className="bg-deck/40 text-[13px] text-drift">

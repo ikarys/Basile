@@ -313,6 +313,40 @@ pub async fn set_status(conn: &mut PgConnection, id: i64, status: &str) -> Resul
     Ok(changed > 0)
 }
 
+/// Confirm the `proposed` aliases of `source` among `ids`; one that was rejected, corrected or
+/// belongs to another source is left alone. Returns how many changed.
+pub async fn confirm_proposed(conn: &mut PgConnection, source: &str, ids: &[i64]) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE entity_alias SET status = 'confirmed', updated_at = now(), misses_in_a_row = 0 \
+         WHERE id = ANY($1) AND source = $2 AND status = 'proposed'",
+    )
+    .bind(ids)
+    .bind(source)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?
+    .rows_affected())
+}
+
+/// Proposed aliases per source, sources with none left out.
+pub async fn pending_aliases(conn: &mut PgConnection) -> Result<Vec<(String, i64)>> {
+    sqlx::query_as(
+        "SELECT source, count(*) FROM entity_alias WHERE status = 'proposed' \
+         GROUP BY source ORDER BY source",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// Sources whose note is still `proposed`.
+pub async fn pending_notes(conn: &mut PgConnection) -> Result<Vec<String>> {
+    sqlx::query_scalar("SELECT source FROM source_note WHERE status = 'proposed' ORDER BY source")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)
+}
+
 /// Replace an alias selector by hand: confirmed, manual, miss streak cleared. A selector that
 /// the entity already has for that source is a unique violation.
 pub async fn correct(conn: &mut PgConnection, id: i64, selector: &str) -> Result<bool> {

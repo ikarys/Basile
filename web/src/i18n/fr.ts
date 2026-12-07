@@ -409,6 +409,17 @@ export const fr: Messages = {
     relationKinds: { runs_in: "Tourne dans", named_by: "Porte le nom de", ships_to: "Envoie vers", targets: "Porte sur" },
     relationSignals: { content: "Vues ensemble dans les données", name: "Nom similaire", human: "Déclarée par un humain" },
     confirm: "Confirmer",
+    reviewTitle: "À revoir",
+    reviewAliases: (n: number) => plural("fr", n, { one: "{n} alias proposé", other: "{n} alias proposés" }),
+    reviewNote: "note proposée",
+    reviewRelations: (n: number) => plural("fr", n, { one: "{n} relation proposée", other: "{n} relations proposées" }),
+    reviewOpen: "Revoir",
+    bulkHint: (n: number) =>
+      plural("fr", n, {
+        one: "Rejetez ce qui est faux, puis confirmez l'alias affiché.",
+        other: "Rejetez ce qui est faux, puis confirmez les {n} alias affichés.",
+      }),
+    bulkConfirm: (n: number) => plural("fr", n, { one: "Confirmer l'alias affiché", other: "Confirmer les {n} affichés" }),
   },
   ask: {
     title: "Interroger le détective",

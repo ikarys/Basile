@@ -14,11 +14,15 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - Tests: `crates/server/tests/model.rs`. Checked by hand in headless Chromium (redirect, save, failed test message).
 
 - Demo: `deploy/demo/compose.yaml` (Postgres, migrations, server built from the checkout, local sign-in). Checked end to end: build, `create-admin`, sign-in, redirect to the model page.
+- Map review put forward:
+  - the Map nav item shows the count of proposed entries (aliases, relations, notes) of configured sources;
+  - a "To review" block at the top of the map page lists them per source; "Review" filters the aliases on that source and status;
+  - with one source and "proposed" selected, "Confirm the N shown" confirms exactly the ids on screen that are still proposed (`POST /api/map/aliases/confirm`, 1 to 500 ids, audited once). No blind "confirm all": proposed aliases are already used by agents, so the admin rejects what is wrong first.
+  - Tests: `crates/server/tests/map.rs` (`pending_*`, `bulk_confirm_*`). Checked by hand in headless Chromium (count, block, filter, bulk bar), without confirming dev data.
 
 ## Next, in order
 
-1. **Put map proposal validation forward**: a counter in the nav, and validation grouped per source on the map proposals page.
-2. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
+1. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
 
 ## Loose ends
 

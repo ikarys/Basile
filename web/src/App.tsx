@@ -5,7 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { fetchMe, fetchModel, logout, isAdmin, HttpError, type CatalogueEntry, type Me } from "./api";
+import { fetchMapPending, fetchMe, fetchModel, logout, isAdmin, HttpError, type CatalogueEntry, type Me } from "./api";
 import { LocaleProvider, useI18n } from "./i18n";
 import SignIn from "./SignIn";
 import Audit from "./Audit";
@@ -278,6 +278,8 @@ function Shell({
   onNavigate,
   noModel,
   onModelSaved,
+  mapPending,
+  onMapChange,
   userButtonRef,
   menuRef,
 }: {
@@ -290,6 +292,8 @@ function Shell({
   onNavigate: (to: string) => void;
   noModel: boolean;
   onModelSaved: () => void;
+  mapPending: number;
+  onMapChange: () => void;
   userButtonRef: RefObject<HTMLButtonElement | null>;
   menuRef: RefObject<HTMLDivElement | null>;
 }) {
@@ -383,7 +387,7 @@ function Shell({
             { label: t.nav.model, href: "/admin/model", icon: <WrenchIcon /> },
             { label: t.nav.mcpServers, href: "/admin/mcp-servers", icon: <PlugIcon /> },
             { label: t.nav.catalogue, href: "/admin/catalogue", icon: <GridIcon /> },
-            { label: t.nav.map, href: "/admin/map", icon: <GridIcon /> },
+            { label: t.nav.map, href: "/admin/map", icon: <GridIcon />, count: mapPending },
             { label: t.nav.recipes, href: "/admin/recipes", icon: <ListIcon /> },
             { label: t.nav.advanced, href: "/admin/advanced", icon: <WrenchIcon /> },
             { label: t.nav.teams, href: "/admin/teams", icon: <PeopleIcon /> },
@@ -479,7 +483,7 @@ function Shell({
   };
 
   const navLink = (
-    item: { label: string; href: string; icon: React.ReactNode },
+    item: { label: string; href: string; icon: React.ReactNode; count?: number },
     mobile: boolean,
   ) => {
       const active =
@@ -507,6 +511,7 @@ function Shell({
         >
           {item.icon}
           <span>{item.label}</span>
+          {item.count ? <span className="ml-auto text-xs tabular-nums text-drift">{item.count}</span> : null}
         </a>
       );
   };
@@ -558,7 +563,7 @@ function Shell({
       )
     ) : current === "/admin/map" ? (
       admin ? (
-        <MapPage me={me} onOpen={onNavigate} />
+        <MapPage me={me} onOpen={onNavigate} onChange={onMapChange} />
       ) : (
         <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
           {t.nav.mapAdminOnly}
@@ -751,6 +756,7 @@ export default function App() {
   const [path, setPath] = useState(() => window.location.pathname);
   const [menuOpen, setMenuOpen] = useState(false);
   const [noModel, setNoModel] = useState(false);
+  const [mapPending, setMapPending] = useState(0);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const online = useBackendOnline();
@@ -817,6 +823,21 @@ export default function App() {
     return () => controller.abort();
   }, [me, navigate]);
 
+  const refreshMapPending = useCallback(() => {
+    if (!me || !isAdmin(me)) {
+      setMapPending(0);
+      return;
+    }
+    fetchMapPending().then(
+      (pending) => setMapPending(pending.total),
+      () => {
+        // A hint in the nav; the Map page reports a failed load itself.
+      },
+    );
+  }, [me]);
+
+  useEffect(refreshMapPending, [refreshMapPending]);
+
   const handleSignOut = useCallback(async () => {
     if (!me) return;
 
@@ -877,6 +898,8 @@ export default function App() {
         onNavigate={navigate}
         noModel={noModel}
         onModelSaved={() => setNoModel(false)}
+        mapPending={mapPending}
+        onMapChange={refreshMapPending}
         userButtonRef={userButtonRef}
         menuRef={menuRef}
       />

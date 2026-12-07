@@ -34,7 +34,9 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/map/discoveries", get(list).post(start))
         .route("/api/map", get(overview))
+        .route("/api/map/pending", get(pending))
         .route("/api/map/aliases", post(add_alias))
+        .route("/api/map/aliases/confirm", post(confirm_aliases))
         .route("/api/map/aliases/{id}", put(update_alias))
         .route("/api/map/relations/{id}", put(update_relation))
         .route("/api/map/notes/{source}", put(update_note))
@@ -252,6 +254,76 @@ async fn overview(
     Ok(Json(
         json!({ "aliases": aliases, "notes": notes, "relations": relations, "sources": sources }),
     ))
+}
+
+/// What waits for review, counting `proposed` entries only. A source no longer configured
+/// still shows, under its id, so its leftovers can be reached.
+async fn pending(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Value>> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let mut conn = basile_store::acquire(&state.pool).await?;
+    let aliases = map::pending_aliases(&mut conn).await?;
+    let notes = map::pending_notes(&mut conn).await?;
+    let relations = relations::count_proposed(&mut conn).await?;
+    let servers = state.mcp.snapshot();
+    // A source removed from the configuration is no longer used by any agent and its aliases
+    // cannot be filtered or confirmed, so it is not counted as work to review.
+    let sources: Vec<Value> = servers
+        .iter()
+        .filter_map(|server| {
+            let count = aliases
+                .iter()
+                .find(|(s, _)| *s == server.id)
+                .map_or(0, |(_, n)| *n);
+            let note = notes.contains(&server.id);
+            (count > 0 || note).then(|| {
+                json!({ "source": server.id, "name": server.name, "aliases": count, "note": note })
+            })
+        })
+        .collect();
+    let total = relations
+        + sources
+            .iter()
+            .map(|s| s["aliases"].as_i64().unwrap_or(0) + i64::from(s["note"] == true))
+            .sum::<i64>();
+    Ok(Json(
+        json!({ "total": total, "sources": sources, "relations": relations }),
+    ))
+}
+
+/// Largest batch of one bulk confirmation.
+const CONFIRM_MAX: usize = 500;
+
+/// Confirm the listed aliases of one source that are still proposed.
+async fn confirm_aliases(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    user.require(&state, Action::ManagePlatform, Scope::Platform)
+        .await?;
+    let invalid = || ApiError::BadRequest("invalid_input");
+    let source = body["source"].as_str().ok_or_else(invalid)?;
+    let ids: Vec<i64> = body["ids"]
+        .as_array()
+        .filter(|a| (1..=CONFIRM_MAX).contains(&a.len()))
+        .and_then(|a| a.iter().map(Value::as_i64).collect())
+        .ok_or_else(invalid)?;
+    if !state.mcp.snapshot().iter().any(|s| s.id == source) {
+        return Err(invalid());
+    }
+    let mut tx = basile_store::begin(&state.pool).await?;
+    let confirmed = map::confirm_proposed(&mut tx, source, &ids).await?;
+    audit_change(
+        &mut tx,
+        &user,
+        AuditAction::MapAliasUpdated,
+        source,
+        json!({ "source": source, "action": "confirm_many", "count": confirmed }),
+    )
+    .await?;
+    basile_store::commit(tx).await?;
+    Ok(Json(json!({ "confirmed": confirmed })))
 }
 
 /// A trimmed, NUL-free, redacted copy of a text field; `None` when empty, past `max` chars

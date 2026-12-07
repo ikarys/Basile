@@ -401,6 +401,17 @@ export const en = {
     relationKinds: { runs_in: "Runs in", named_by: "Named by", ships_to: "Ships to", targets: "Targets" },
     relationSignals: { content: "Seen together in data", name: "Similar name", human: "Declared by a human" },
     confirm: "Confirm",
+    reviewTitle: "To review",
+    reviewAliases: (n: number) => plural("en", n, { one: "{n} proposed alias", other: "{n} proposed aliases" }),
+    reviewNote: "proposed note",
+    reviewRelations: (n: number) => plural("en", n, { one: "{n} proposed relation", other: "{n} proposed relations" }),
+    reviewOpen: "Review",
+    bulkHint: (n: number) =>
+      plural("en", n, {
+        one: "Reject what is wrong, then confirm the {n} alias shown.",
+        other: "Reject what is wrong, then confirm the {n} aliases shown.",
+      }),
+    bulkConfirm: (n: number) => plural("en", n, { one: "Confirm the {n} shown", other: "Confirm the {n} shown" }),
   },
   ask: {
     title: "Ask the detective",

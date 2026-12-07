@@ -228,6 +228,14 @@ pub async fn forget(
     }
 }
 
+/// Relations still `proposed`.
+pub async fn count_proposed(conn: &mut PgConnection) -> Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM entity_relation WHERE status = 'proposed'")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db)
+}
+
 /// Change a relation's status; confirming clears misses.
 pub async fn set_status(conn: &mut PgConnection, id: i64, status: &str) -> Result<bool> {
     let changed = sqlx::query(

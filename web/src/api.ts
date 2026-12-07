@@ -808,6 +808,14 @@ export const updateNote = (
   source: string,
   body: { body: string } | { status: "confirmed" | "rejected" },
 ) => send("PUT", `/api/map/notes/${encodeURIComponent(source)}`, csrf, body);
+export interface MapPending {
+  total: number;
+  sources: { source: string; name: string; aliases: number; note: boolean }[];
+  relations: number;
+}
+export const fetchMapPending = (signal?: AbortSignal) => getJson<MapPending>("/api/map/pending", signal);
+export const confirmAliases = (csrf: string, source: string, ids: number[]) =>
+  send<{ confirmed: number }>("POST", "/api/map/aliases/confirm", csrf, { source, ids });
 export const startDiscovery = (csrf: string, connectors: string[]) =>
   send<{ case_id: string; run_id: string }>("POST", "/api/map/discoveries", csrf, { connectors });
 export const runAlertCorrelation = (csrf: string) =>
