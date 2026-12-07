@@ -48,6 +48,7 @@ Enquête reliability. Judge every change on correct conclusions against a known 
 ## Loose ends
 
 - Source editing (Sources page: add, edit, OAuth, headers, notes) is hard to use and needs a UX redesign.
+- An existing account cannot be made or unmade platform admin: only `create-admin` sets the flag, at creation. Needs a toggle on the Users page, audited. A first admin also starts with no team to work in.
 - `POST /api/connections/llm-test` answers a generic 500 when the model is unreachable. The page shows it as "saved, but the model did not answer: server problem". A precise reason (connection refused, 401, timeout) would help.
 - The "no model" notice is not shown on the chat pages (fixed-height layout); the chat error text points to Configuration > Model instead.
 - The team page's add-member form still defaults to the Reader role; the new team form defaults to Operator.
