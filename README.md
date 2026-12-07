@@ -16,7 +16,7 @@ Status: rewrite in progress (Rust). The previous Python prototype is in the git 
 
 ## Try it
 
-Docker is all you need: [`deploy/demo/compose.yaml`](deploy/demo/compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. The three commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
+Docker is all you need: [`compose.yaml`](compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. The three commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
 
 ## Planned tools
 
@@ -125,7 +125,7 @@ In production the server also serves the built UI when `WEB_DIR` points at `web/
 
 ## Deployment
 
-A container image (`Dockerfile`) and a Helm chart (`deploy/helm/basile`). The chart takes an existing Secret for credentials and runs the database migrations in a pre-install/pre-upgrade Job; see `deploy/helm/basile/values.yaml`.
+A container image (`Dockerfile`) and a Helm chart (`deploy/helm/basile`); `compose.yaml` runs it on one machine without Kubernetes. The chart takes an existing Secret for credentials and runs the database migrations in a pre-install/pre-upgrade Job; see `deploy/helm/basile/values.yaml`.
 
 ## How it is built and verified
 

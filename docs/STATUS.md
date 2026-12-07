@@ -13,7 +13,7 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - `LLM_BASE_URL` in the environment still wins (the page is then read-only).
   - Tests: `crates/server/tests/model.rs`. Checked by hand in headless Chromium (redirect, save, failed test message).
 
-- Demo: `deploy/demo/compose.yaml` (Postgres, migrations, server built from the checkout, local sign-in). Checked end to end: build, `create-admin`, sign-in, redirect to the model page.
+- Docker Compose run: `compose.yaml` at the root, `just compose-up` (Postgres, migrations, server built from the checkout, local sign-in). Checked end to end: build, `create-admin`, sign-in, redirect to the model page.
 - Map review put forward:
   - the Map nav item shows the count of proposed entries (aliases, relations, notes) of configured sources;
   - a "To review" block at the top of the map page lists them per source; "Review" filters the aliases on that source and status;

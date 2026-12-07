@@ -1,11 +1,11 @@
-# Try Basile on one machine: Postgres, migrations and the server, built from this checkout.
-# Not for production (see deploy/helm) and not for development (see the justfile).
-# From this directory:
-#   echo "SECRETS_KEY=$(openssl rand -base64 32)" > .env   # git-ignored; compose reads it
+# Run Basile locally with Docker only: Postgres, migrations and the server, built from this checkout.
+# Kubernetes uses deploy/helm; hot-reload development uses `just dev`.
+# `just compose-up` and `just compose-admin admin`, or by hand from the repository root:
+#   grep -q SECRETS_KEY .env || echo "SECRETS_KEY=$(openssl rand -base64 32)" >> .env   # git-ignored; compose reads it
 #   docker compose up -d --build
 #   docker compose run --rm basile create-admin admin
 # Then open http://localhost:8080, sign in, and connect a model on the page Basile opens.
-name: basile-demo
+name: basile
 
 services:
   db:
@@ -23,14 +23,14 @@ services:
       retries: 30
 
   migrate:
-    build: ../..
+    build: .
     entrypoint: ["/app/rango", "migrate", "-d", "postgres://basile@db:5432/basile?sslmode=disable", "-m", "/app/migrations"]
     depends_on:
       db:
         condition: service_healthy
 
   basile:
-    build: ../..
+    build: .
     environment:
       DATABASE_URL: postgres://basile@db:5432/basile?sslmode=disable
       PUBLIC_URL: http://localhost:8080
