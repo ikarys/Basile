@@ -53,6 +53,25 @@ sim-up:
 sim-down:
   docker compose -f dev/compose.yaml down
 
+# run Basile with Docker only (compose.yaml): Postgres, migrations and the server on http://localhost:8080
+compose-up:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  # Persisted in .env, shared with `just dev`: the key seals the stored model key and source headers.
+  if [ -z "${SECRETS_KEY:-}" ]; then
+    export SECRETS_KEY="$(openssl rand -base64 32)"
+    echo "SECRETS_KEY=$SECRETS_KEY" >> .env
+  fi
+  docker compose up -d --build
+
+# create a local platform admin in the compose run, e.g. `just compose-admin admin` (prompts for the password)
+compose-admin name:
+  docker compose run --rm basile create-admin {{name}}
+
+# stop the compose run (its database volume is kept)
+compose-down:
+  docker compose down
+
 # load ~400 log indices with a planted incident into the local Elasticsearch (after sim-up)
 sim-seed *args:
   python3 dev/elasticsearch/seed.py {{args}}

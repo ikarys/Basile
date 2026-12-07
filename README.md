@@ -16,7 +16,7 @@ Status: rewrite in progress (Rust). The previous Python prototype is in the git 
 
 ## Try it
 
-Docker is all you need: [`compose.yaml`](compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. The three commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
+Docker is all you need: [`compose.yaml`](compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. Run `just compose-up`, then `just compose-admin admin` (it asks for a password), and `just compose-down` to stop; without `just`, the commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
 
 ## Planned tools
 
