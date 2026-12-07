@@ -1,17 +1,17 @@
 name: convention
 
-# The Vibecoding Convention's evidence, regenerated on main only: coverage,
-# advisories and duplication, then vibecheck writes audit/status.json (README badge).
+# The Vibecoding Convention's evidence on each pull request: coverage, advisories and
+# duplication, then vibecheck. Read-only: main is protected and its history carries only
+# its author, so audit/status.json (README badge) is refreshed by hand in a pull request.
 on:
-  push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -54,11 +54,4 @@ jobs:
       - name: vibecheck
         run: |
           cargo install --locked --git https://github.com/ikarys/vibecoding-convention --rev 4c21db113ffa3ff0149cb0f72cd0c0a0a0b743db vibecheck
-          vibecheck . --write-status
-      - name: Commit the status
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add audit/status.json audit/evidence
-          git diff --cached --quiet || git commit -m "chore: refresh the Vibecoding Convention status [skip ci]"
-          git push
+          vibecheck .
