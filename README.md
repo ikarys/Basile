@@ -12,22 +12,26 @@ Over time it learns your environment: it spots recurring failures and systemic w
 
 Basile only reads. Its infrastructure credentials are read-only, and every change it suggests is applied by a human.
 
-Status: rewrite in progress (Rust). The previous Python prototype is in the git history before this branch.
+Status: under active development; see [docs/STATUS.md](docs/STATUS.md).
 
 ## Try it
 
 Docker is all you need: [`compose.yaml`](compose.yaml) builds Basile from this checkout and runs it with its own Postgres on http://localhost:8080. Run `just compose-up`, then `just compose-admin admin` (it asks for a password), and `just compose-down` to stop; without `just`, the commands are at the top of that file. On first sign-in Basile asks for the model to use (any OpenAI-compatible endpoint).
 
-## Planned tools
+## Tools
 
-| Tool | What it saves time on |
-|---|---|
-| Incidents | Troubleshooting: report with cited evidence, remediation, prevention, confidence level |
-| Alert hygiene | Finding which alerts are useful, noisy, mistuned, or should be turned off |
-| Jira RUN tickets | Sorting tickets and pre-analysing the important ones, posted as a Jira comment |
-| Knowledge assistant | Answers from Confluence runbooks and TAD, with links to the source |
+| Tool | Status | What it saves time on |
+|---|---|---|
+| Incidents | Available | Troubleshooting: report with cited evidence, remediation, prevention, confidence level |
+| Alert hygiene | Available | Finding which alerts are useful, noisy, mistuned, or should be turned off |
+| Jira RUN tickets | Planned | Sorting tickets and pre-analysing the important ones, posted as a Jira comment |
+| Knowledge assistant | Planned | Answers from Confluence runbooks and TAD, with links to the source |
 
 Tools developed in other repositories can be listed in the portal as external tools.
+
+## Investigate
+
+A platform admin creates a team in one form, with its people, local accounts and sources. A message in a case runs a chat turn: the model asks for a missing fact, makes one or two targeted source calls (at most 8 tool calls and 120 s), or suggests the full analysis. **Full analysis**, available on any turn, plans the investigation, fetches the evidence and writes the cited report.
 
 ## Connect Alertmanager
 
@@ -45,7 +49,7 @@ receivers:
             credentials: <token>
 ```
 
-Each Alertmanager group opens one case, investigated by the alert analyst when an LLM is configured. A new alert in a group whose case is still open adds a turn to that case, or is only recorded while a turn is running. When the analysis ends with leads still open and none supported, the investigator takes a follow-up turn on the same case to confirm or refute them, once per alert batch. Every alert, firing or resolved, is kept in the team's alert history. The analyst also reads how often each rule fired over the last 30 days, and can suggest a rule change (threshold, duration, grouping, labels, removal) on the Proposals page for a team admin to decide.
+Each Alertmanager group opens one case, investigated by the alert analyst when an LLM is configured. A new alert in a group whose case is still open adds a turn to that case, or is only recorded while a turn is running. When the analysis ends with leads still open and none supported, the investigator takes a follow-up turn on the same case to confirm or refute them, once per alert batch. Every alert, firing or resolved, is kept in the team's alert history. The analyst also reads how often each rule fired over the last 30 days and which rules usually fire with it (last 90 days), and can suggest a rule change (threshold, duration, grouping, labels, removal) on the Proposals page for a team admin to decide.
 
 A platform admin can schedule discovery in the platform settings (`discovery_interval_hours`, off by default): Basile then maps every source again once no discovery has started within that many hours, on behalf of the admin who set the interval.
 
@@ -57,13 +61,14 @@ Investigations query any enabled MCP server through a plan the model writes and 
 
 - Runs as a container on Kubernetes, SSO login required, every action audited.
 - Read-only on infrastructure, enforced by credentials. The only write is an opt-in, audited Jira comment.
-- Models and MCP servers are reached through an OpenAI-compatible gateway (LiteLLM today), switchable by configuration.
+- Models are reached through any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI), switchable by configuration; sources are MCP servers, called directly.
 
 ## Development
 
 ```sh
-just sim-up # optional: local Grafana (:3300), Prometheus (:9090), Elasticsearch (:9200) and MCP servers (:8790, :8791)
+just sim-up # optional: local Grafana (:3300), Prometheus (:9090), Elasticsearch (:9200), VictoriaMetrics (:18428), VictoriaLogs (:19428) and their MCP servers
 just sim-seed # optional: ~400 Elasticsearch log indices with a planted incident
+just sim-scenario seed kopia-timeout # optional: a scenario in VictoriaMetrics/VictoriaLogs; `run` and `score` grade an investigation
 just dev    # API on 127.0.0.1:8080 and the UI on http://127.0.0.1:5180 (dev login); PORT=n moves both to n and n+1
 just test
 just lint
@@ -92,10 +97,24 @@ The database check is skipped when the `docker` command is absent; migrations st
 - `SECRETS_KEY`: 32 random bytes in base64 (`openssl rand -base64 32`), from a Secret. It encrypts the header values (tokens, API keys) of servers added in the app and the API key of a model set in the app; without it, saving either is refused. `just dev` generates one into `.env` on first run.
 - `TOOLS_FILE`: external tools shown in the portal (`config/tools.example.yaml`), each one can be turned on or off.
 
+Server:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | required | PostgreSQL connection URL. |
+| `PUBLIC_URL` | required | URL users reach Basile at; an `https://` URL makes the session cookie secure. |
+| `BIND_ADDR` | `0.0.0.0:8080` | HTTP listen address. |
+| `SESSION_TTL_HOURS` | `8` | Session lifetime. |
+
 Sign-in and access:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `OIDC_ISSUER_URL` | unset | SSO issuer; without it, `just dev` signs in a fixed dev admin. |
+| `OIDC_CLIENT_ID` | required with OIDC | Client registered at the IdP. |
+| `OIDC_CLIENT_SECRET` | unset | Client secret, from a Secret; leave unset for a public client. |
+| `OIDC_SCOPES` | `openid email profile` | Space-separated scopes. |
+| `OIDC_GROUPS_CLAIM` | `groups` | ID token claim holding the user's groups. |
 | `AUTH_SOURCES` | `oidc` | Comma list of `oidc`, `local`. At least one; the local routes are absent unless `local` is listed. |
 | `PLATFORM_ADMIN_GROUPS` | empty | Comma list of IdP groups whose members become platform admins. |
 | `CLIENT_IP_HEADER` | unset | Header carrying the client address, for the login throttle. Set it only behind a proxy that overwrites it; see [SECURITY.md](SECURITY.md). |
