@@ -379,6 +379,64 @@ async fn put_tool(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether `id` is a loaded source.
+pub(crate) fn source_exists(state: &AppState, id: &str) -> bool {
+    state.mcp.snapshot().iter().any(|server| server.id == id)
+}
+
+/// Share a source with a team in read only. Opens read on the platform ceiling when it is still
+/// off, because a team layer above the ceiling grants nothing; the ceiling's write and
+/// destructive switches and its overrides are left as they are.
+pub(crate) async fn share_read(
+    conn: &mut PgConnection,
+    user: &CurrentUser,
+    team: Uuid,
+    source_id: &str,
+) -> ApiResult<()> {
+    let mut ceiling = tool_policy::layer(conn, None, source_id)
+        .await?
+        .unwrap_or_else(closed);
+    if !ceiling.switches.read {
+        ceiling.switches.read = true;
+        tool_policy::set_layer(conn, None, source_id, &ceiling).await?;
+        audit_policy(conn, user, format!("{source_id}/"), &ceiling).await?;
+    }
+    let layer = Layer {
+        switches: Switches {
+            read: true,
+            write: false,
+            destructive: false,
+        },
+        overrides: BTreeMap::new(),
+    };
+    tool_policy::set_layer(conn, Some(team), source_id, &layer).await?;
+    audit_policy(conn, user, format!("{source_id}/{team}"), &layer).await
+}
+
+async fn audit_policy(
+    conn: &mut PgConnection,
+    user: &CurrentUser,
+    target: String,
+    layer: &Layer,
+) -> ApiResult<()> {
+    audit_ok(
+        conn,
+        user,
+        AuditAction::ToolPolicySet,
+        &target,
+        json!({
+            "shared": true,
+            "switches": {
+                "read": layer.switches.read,
+                "write": layer.switches.write,
+                "destructive": layer.switches.destructive,
+            },
+            "overrides": layer.overrides.len(),
+        }),
+    )
+    .await
+}
+
 async fn audit_ok(
     conn: &mut PgConnection,
     user: &CurrentUser,

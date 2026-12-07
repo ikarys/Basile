@@ -344,8 +344,14 @@ export function setPassword(token: string, password: string): Promise<void> {
 }
 
 export const fetchTeams = () => getJson<TeamSummary[]>("/api/teams");
-export const createTeam = (csrf: string, name: string) =>
-  send<Team>("POST", "/api/teams", csrf, { name });
+export interface NewTeam {
+  name: string;
+  members: MemberEntry[];
+  accounts: { username: string; name: string; role: TeamRole }[];
+  sources: string[];
+}
+export const createTeam = (csrf: string, body: NewTeam) =>
+  send<Team & { links: { username: string; set_password_url: string }[] }>("POST", "/api/teams", csrf, body);
 export const deleteTeam = (csrf: string, id: string) =>
   send("DELETE", `/api/teams/${id}`, csrf);
 export const fetchGroups = (id: string) => getJson<GroupEntry[]>(`/api/teams/${id}/groups`);

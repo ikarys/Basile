@@ -3,6 +3,8 @@
 //! Every route needs `ManagePlatform` except the team list. Reading and writing a team's members
 //! or groups is deliberately platform-only: a team admin of A has no route to B, nor to A's roster.
 
+use std::collections::BTreeSet;
+
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -98,12 +100,6 @@ async fn require_team(conn: &mut PgConnection, id: Uuid) -> ApiResult<()> {
 }
 
 #[derive(Serialize)]
-struct TeamView {
-    id: Uuid,
-    name: String,
-}
-
-#[derive(Serialize)]
 struct TeamSummary {
     id: Uuid,
     name: String,
@@ -145,15 +141,80 @@ async fn list_teams(
 #[derive(Deserialize)]
 struct NewTeam {
     name: String,
+    /// Existing users to add as direct members.
+    #[serde(default)]
+    members: Vec<MemberEntry>,
+    /// Local accounts to create and add as members.
+    #[serde(default)]
+    accounts: Vec<NewMemberAccount>,
+    /// Sources to share with the team in read only.
+    #[serde(default)]
+    sources: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct NewMemberAccount {
+    username: String,
+    name: String,
+    role: String,
+}
+
+#[derive(Serialize)]
+struct CreatedTeam {
+    id: Uuid,
+    name: String,
+    /// One-time set-password links of the accounts created with the team; in this response only.
+    links: Vec<AccountLink>,
+}
+
+#[derive(Serialize)]
+struct AccountLink {
+    username: String,
+    set_password_url: String,
+}
+
+/// Create a team with its people and sources in one transaction: a half-created team would leave
+/// accounts whose one-time link was never shown. All validation runs before the transaction opens.
 async fn create_team(
     State(state): State<AppState>,
     user: CurrentUser,
     Json(body): Json<NewTeam>,
-) -> ApiResult<(StatusCode, Json<TeamView>)> {
+) -> ApiResult<(StatusCode, Json<CreatedTeam>)> {
     require_platform(&state, &user).await?;
     let name = clean(&body.name, MAX_TEAM_NAME_CHARS)?;
+    if body.members.len() + body.accounts.len() > MAX_ENTRIES || body.sources.len() > MAX_ENTRIES {
+        return Err(invalid());
+    }
+    if !body.accounts.is_empty() {
+        require_local_sign_in(&state)?;
+    }
+    let mut people = body
+        .members
+        .iter()
+        .map(|entry| Ok((entry.user_id, parse_role(&entry.role)?)))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let accounts = body
+        .accounts
+        .iter()
+        .map(|account| {
+            if !valid_new_username(&account.username) {
+                return Err(invalid());
+            }
+            Ok((
+                account.username.as_str(),
+                clean(&account.name, MAX_DISPLAY_NAME_CHARS)?,
+                parse_role(&account.role)?,
+            ))
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    let sources: BTreeSet<&str> = body.sources.iter().map(String::as_str).collect();
+    if !sources
+        .iter()
+        .all(|id| crate::tool_toggles::source_exists(&state, id))
+    {
+        return Err(invalid());
+    }
+
     let mut tx = basile_store::begin(&state.pool).await?;
     let team = match teams::create(&mut tx, &name).await {
         Ok(team) => team,
@@ -162,6 +223,48 @@ async fn create_team(
         }
         Err(error) => return Err(error.into()),
     };
+    for (user_id, _) in &people {
+        users::get(&mut tx, *user_id).await?.ok_or_else(invalid)?;
+    }
+    let mut links = Vec::with_capacity(accounts.len());
+    for (username, display_name, role) in accounts {
+        let (created, token) =
+            match local_accounts::create(&mut tx, username, &display_name, None, false).await {
+                Ok(created) => created,
+                Err(StoreError::UniqueViolation { .. }) => {
+                    return Err(ApiError::Conflict("username_taken"));
+                }
+                Err(error) => return Err(error.into()),
+            };
+        // The token never reaches an audit row.
+        audit_ok(
+            &mut tx,
+            &user,
+            AuditAction::LocalAccountCreate,
+            &format!("local:{username}"),
+            json!({}),
+        )
+        .await?;
+        people.push((created.id.0, role));
+        links.push(AccountLink {
+            username: username.to_string(),
+            set_password_url: set_password_url(&state, &token),
+        });
+    }
+    if !people.is_empty() {
+        teams::set_members(&mut tx, team.id.0, &people).await?;
+        audit_ok(
+            &mut tx,
+            &user,
+            AuditAction::TeamMembersSet,
+            &team.id.0.to_string(),
+            json!({ "count": people.len(), "removed": 0 }),
+        )
+        .await?;
+    }
+    for source in &sources {
+        crate::tool_toggles::share_read(&mut tx, &user, team.id.0, source).await?;
+    }
     audit_ok(
         &mut tx,
         &user,
@@ -173,9 +276,10 @@ async fn create_team(
     basile_store::commit(tx).await?;
     Ok((
         StatusCode::CREATED,
-        Json(TeamView {
+        Json(CreatedTeam {
             id: team.id.0,
             name,
+            links,
         }),
     ))
 }

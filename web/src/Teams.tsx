@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   TEAM_ROLES,
-  createTeam,
   deleteTeam,
   fetchAccounts,
+  fetchDiscoveries,
   fetchGroups,
   fetchMembers,
   fetchMcpPolicy,
@@ -22,6 +22,8 @@ import {
   type TeamRole,
   type TeamSummary,
 } from "./api";
+import NewTeamForm from "./NewTeamForm";
+import TeamSetupNotice from "./TeamSetupNotice";
 import SourcePolicy, { Switch } from "./SourcePolicy";
 import { useI18n } from "./i18n";
 
@@ -118,9 +120,11 @@ function useRoster<T>(load: () => Promise<T[]>, save: (rows: T[]) => Promise<voi
 function TeamSources({
   me,
   team,
+  onSharedCount,
 }: {
   me: Me;
   team: Team;
+  onSharedCount: (count: number) => void;
 }) {
   const { t, errorMessage } = useI18n();
   const [sources, setSources] = useState<McpSource[] | null>(null);
@@ -148,6 +152,10 @@ function TeamSources({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (sources) onSharedCount(sources.filter((source) => layers[source.id] !== null).length);
+  }, [sources, layers, onSharedCount]);
 
   const setShared = async (source: McpSource, on: boolean) => {
     setError(null);
@@ -221,11 +229,9 @@ function TeamList({
   me: Me;
   onOpen: (path: string) => void;
 }) {
-  const { t, errorMessage } = useI18n();
+  const { t } = useI18n();
   const [teams, setTeams] = useState<TeamSummary[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     fetchTeams().then(
@@ -241,18 +247,6 @@ function TeamList({
     load();
   }, [load]);
 
-  const add = async (event: FormEvent) => {
-    event.preventDefault();
-    setError(null);
-    try {
-      await createTeam(me.csrf_token, name.trim());
-      setName("");
-      load();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    }
-  };
-
   return (
     <div>
       <h1 className="font-display text-2xl tracking-tight">{t.teams.title}</h1>
@@ -260,18 +254,7 @@ function TeamList({
 
       {loadFailed && <ErrorLine message={t.teams.loadError} />}
 
-      <form onSubmit={add} className="mt-6 flex flex-wrap items-end gap-2">
-        <div className="min-w-0 flex-1 sm:max-w-xs">
-          <label htmlFor="team-name" className="mb-1 block text-[13px] text-drift">
-            {t.teams.teamName}
-          </label>
-          <input id="team-name" required value={name} onChange={(e) => setName(e.target.value)} className={FIELD} />
-        </div>
-        <button type="submit" className={PRIMARY}>
-          {t.teams.create}
-        </button>
-      </form>
-      <ErrorLine message={error} />
+      <NewTeamForm me={me} onOpen={onOpen} onCreated={load} />
 
       <div className="mt-6 overflow-x-auto rounded-xl border border-rule">
         <table className="w-full text-left text-sm">
@@ -331,6 +314,8 @@ function TeamDetail({
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [sharedCount, setSharedCount] = useState<number | null>(null);
+  const [mapEmpty, setMapEmpty] = useState<boolean | null>(null);
 
   const loadMembers = useCallback(() => fetchMembers(teamId), [teamId]);
   const saveMembers = useCallback(
@@ -368,6 +353,12 @@ function TeamDetail({
       () => {
         if (active) setLoadFailed(true);
       },
+    );
+    fetchDiscoveries().then(
+      (list) => {
+        if (active) setMapEmpty(list.length === 0);
+      },
+      () => {},
     );
     return () => {
       active = false;
@@ -437,6 +428,12 @@ function TeamDetail({
         </button>
       </div>
       <ErrorLine message={deleteError} />
+      <TeamSetupNotice
+        noPeople={members.rows && groups.rows ? members.rows.length === 0 && groups.rows.length === 0 : null}
+        noSource={sharedCount === null ? null : sharedCount === 0}
+        noMap={mapEmpty}
+        onOpen={onOpen}
+      />
 
       <section className={`${CARD} mt-6`}>
         <div className="flex items-center gap-2">
@@ -582,7 +579,7 @@ function TeamDetail({
       </section>
 
       <section className={`${CARD} mt-6`}>
-        <TeamSources me={me} team={team} />
+        <TeamSources me={me} team={team} onSharedCount={setSharedCount} />
       </section>
     </div>
   );

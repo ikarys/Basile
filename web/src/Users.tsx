@@ -16,7 +16,7 @@ import {
 import { useI18n } from "./i18n";
 import { CARD, ErrorLine, FIELD, PRIMARY, RoleSelect, SECONDARY } from "./Teams";
 
-function LinkNotice({
+export function LinkNotice({
   username,
   url,
   onDismiss,

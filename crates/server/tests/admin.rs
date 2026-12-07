@@ -280,6 +280,271 @@ async fn operator_cannot_create_team() {
     );
 }
 
+/// Local sign-in on and one source in the registry; the URL is never called.
+async fn setup_state() -> (AppState, String) {
+    let id = unique("s");
+    let servers = basile_connectors::mcp::from_yaml(
+        &format!("servers:\n  - id: {id}\n    name: Fake\n    url: http://127.0.0.1:9/mcp\n"),
+        |_| None,
+    )
+    .expect("servers");
+    let state = state_with(
+        |config| config.auth_sources.local = true,
+        |state| state.mcp = std::sync::Arc::new(basile_connectors::mcp::Registry::new(servers)),
+    )
+    .await;
+    (state, id)
+}
+
+async fn policy(state: &AppState, admin: &Session, source: &str, team: Option<Uuid>) -> Value {
+    let query = team.map(|t| format!("?team={t}")).unwrap_or_default();
+    let path = format!("/api/mcp/{source}/policy{query}");
+    send(state, get_with_cookie(&path, &admin.cookie)).await.1
+}
+
+async fn team_listed(state: &AppState, admin: &Session, name: &str) -> bool {
+    let (_, list) = send(state, get_with_cookie("/api/teams", &admin.cookie)).await;
+    list.as_array()
+        .expect("array")
+        .iter()
+        .any(|t| t["name"] == name)
+}
+
+async fn accounts_text(state: &AppState, admin: &Session) -> String {
+    body_text(
+        request(
+            state.clone(),
+            get_with_cookie("/api/accounts", &admin.cookie),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_team_is_created_with_its_people_and_sources_in_one_call() {
+    let (state, source) = setup_state().await;
+    let admin = admin(&state).await;
+    let existing = user_id(&state, &session(&state, &Access::default()).await.subject).await;
+    let username = unique("u");
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/teams",
+            &admin,
+            Some(json!({
+                "name": unique("t"),
+                "members": [{ "user_id": existing, "role": "viewer" }],
+                "accounts": [{ "username": username, "name": "New User", "role": "operator" }],
+                "sources": [source],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let team: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+    let links = body["links"].as_array().expect("links");
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0]["username"], username);
+    let url = links[0]["set_password_url"].as_str().expect("url");
+    assert!(url.starts_with("http://localhost/set-password#token="));
+    let token = token_of(url);
+
+    let created = user_id(&state, &format!("local:{username}")).await;
+    let (_, members) = send(
+        &state,
+        get_with_cookie(&format!("/api/teams/{team}/members"), &admin.cookie),
+    )
+    .await;
+    let members = members.as_array().expect("members");
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&json!({ "user_id": existing, "role": "viewer" })));
+    assert!(members.contains(&json!({ "user_id": created, "role": "operator" })));
+
+    assert_eq!(
+        policy(&state, &admin, &source, Some(team)).await,
+        json!({
+            "switches": { "read": true, "write": false, "destructive": false },
+            "overrides": {},
+        })
+    );
+    let ceiling = policy(&state, &admin, &source, None).await;
+    assert_eq!(ceiling["switches"]["read"], true);
+    assert_eq!(ceiling["switches"]["write"], false);
+    assert_eq!(ceiling["switches"]["destructive"], false);
+
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_event WHERE actor = $1 AND (target || details::text) LIKE '%' || $2 || '%'",
+    )
+    .bind(&admin.subject)
+    .bind(&token)
+    .fetch_one(&state.pool)
+    .await
+    .expect("leak count");
+    assert_eq!(leaked, 0);
+    assert_eq!(set_password(&state, &token).await, StatusCode::NO_CONTENT);
+
+    for (action, count) in [
+        ("team.create", 1),
+        ("account.create", 1),
+        ("team.members_set", 1),
+        ("tool.policy_set", 2),
+    ] {
+        assert_eq!(
+            audit_count(&state, &admin.subject, action, "ok").await,
+            count,
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failing_part_creates_nothing() {
+    let (state, source) = setup_state().await;
+    let admin = admin(&state).await;
+    let taken = unique("u");
+    let (status, _) = send(
+        &state,
+        call(
+            "POST",
+            "/api/accounts",
+            &admin,
+            Some(json!({ "username": taken, "name": "Taken" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let fresh = |fresh: &str| json!({ "username": fresh, "name": "Fresh", "role": "viewer" });
+    let cases = [
+        (
+            StatusCode::CONFLICT,
+            "username_taken",
+            Box::new(
+                |f: &str| json!({ "accounts": [fresh(f), { "username": taken, "name": "Dup", "role": "viewer" }] }),
+            ) as Box<dyn Fn(&str) -> Value>,
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            Box::new(|f: &str| json!({ "accounts": [fresh(f)], "sources": ["nope"] })),
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            Box::new(|f: &str| {
+                json!({
+                    "accounts": [fresh(f)],
+                    "sources": [source],
+                    "members": [{ "user_id": Uuid::new_v4(), "role": "viewer" }],
+                })
+            }),
+        ),
+    ];
+    for (expected, error, extra) in cases {
+        let name = unique("t");
+        let username = unique("u");
+        let mut body = extra(&username);
+        body["name"] = json!(name);
+        let (status, got) = send(&state, call("POST", "/api/teams", &admin, Some(body))).await;
+        assert_eq!(status, expected);
+        assert_eq!(got, json!({ "error": error }));
+        assert!(!team_listed(&state, &admin, &name).await);
+        assert!(!accounts_text(&state, &admin).await.contains(&username));
+    }
+}
+
+#[tokio::test]
+async fn sharing_at_creation_keeps_the_rest_of_the_ceiling() {
+    let (state, source) = setup_state().await;
+    let admin = admin(&state).await;
+    let (status, _) = send(
+        &state,
+        call(
+            "PUT",
+            &format!("/api/mcp/{source}/policy"),
+            &admin,
+            Some(json!({
+                "team_id": null,
+                "switches": { "read": false, "write": true, "destructive": false },
+                "overrides": {},
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/teams",
+            &admin,
+            Some(json!({ "name": unique("t"), "sources": [source] })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let team: Uuid = body["id"].as_str().expect("id").parse().expect("uuid");
+    let ceiling = policy(&state, &admin, &source, None).await;
+    assert_eq!(
+        ceiling["switches"],
+        json!({ "read": true, "write": true, "destructive": false })
+    );
+    let layer = policy(&state, &admin, &source, Some(team)).await;
+    assert_eq!(
+        layer["switches"],
+        json!({ "read": true, "write": false, "destructive": false })
+    );
+}
+
+#[tokio::test]
+async fn only_a_platform_admin_creates_a_team_with_people() {
+    let (state, source) = setup_state().await;
+    let operator = session(&state, &member_of(Uuid::new_v4(), TeamRole::Operator)).await;
+    let username = unique("u");
+    let (status, _) = send(
+        &state,
+        call(
+            "POST",
+            "/api/teams",
+            &operator,
+            Some(json!({
+                "name": unique("t"),
+                "accounts": [{ "username": username, "name": "New", "role": "viewer" }],
+                "sources": [source],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let admin = admin(&state).await;
+    assert!(!accounts_text(&state, &admin).await.contains(&username));
+}
+
+#[tokio::test]
+async fn accounts_at_team_creation_need_local_sign_in() {
+    let state = state().await;
+    let admin = admin(&state).await;
+    let name = unique("t");
+    let (status, body) = send(
+        &state,
+        call(
+            "POST",
+            "/api/teams",
+            &admin,
+            Some(json!({
+                "name": name,
+                "accounts": [{ "username": unique("u"), "name": "New", "role": "viewer" }],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, json!({ "error": "local_auth_disabled" }));
+    assert!(!team_listed(&state, &admin, &name).await);
+}
+
 #[tokio::test]
 async fn team_admin_cannot_touch_other_team() {
     let state = state().await;
