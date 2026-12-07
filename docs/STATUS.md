@@ -29,6 +29,7 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
     | After the change (10:05 UTC) | 4/4 completed | 3/4 | 0 |
 
   - The other 4 of the 8 runs after the change failed on a model timeout (local model, 120 s): 2 on the plan call, 2 on the final answer.
+- Model timeouts: the local model needs `LLM_TIMEOUT_SECS=300`, now noted in `.env.example`. At the default 120 s, 4 of 8 runs failed. At 300 s, 5 of 5 completed, all 5 with a correct conclusion; the slowest call took 293 s.
 
 - OAuth for MCP sources ([spec](superpowers/specs/2026-12-07-mcp-oauth-design.md)), not committed yet:
   - a source authenticates with headers or OAuth (migration `0027`); a catalogue entry may say `oauth: true`; a failed Test that meets OAuth metadata offers the switch;
@@ -40,10 +41,9 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
 
 Enquête reliability. Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs:
 
-1. **Model timeouts**: 4 of 8 runs hit the 120 s limit with the local model. Look at the size of the plan prompt and the final prompt, or raise `LLM_TIMEOUT_SECS` for slow local models.
+1. **Malformed follow-ups** (now the main blocker): with 300 s, 0 of 5 runs read the `kopia_backup_run_*` metrics. Each one tried, and each attempt was refused. The model leaves out `tool`, writes timestamps in `time` where pointers are expected, and puts `selector` or `start` at the wrong level. The refusal messages are too generic for it to fix the call.
 2. **Empty vs absent**: conclusions say "the `run_exit_code` series does not exist" when it exists but has no point in the window. Give the last known point of a series that is empty in the window.
-3. **Malformed follow-ups**: the remaining refusals are time pointers written as `/arguments/start`, more than 8 calls, and arguments off the schema.
-4. Free notes in the Limier.
+3. Free notes in the Limier.
 
 ## Loose ends
 
