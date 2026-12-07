@@ -593,50 +593,57 @@ impl Ctx<'_> {
             self.step("notice", json!({ "text": BUDGET_NOTICE }))
                 .await?;
         }
-        let steps = self.steps().await?;
-        let answer = match self.p.llm.clone() {
-            Some(llm) => {
-                let messages = self.request_messages(&steps).await?;
-                match llm
-                    .chat(&self.system, messages, self.tools.clone(), None)
-                    .await
-                {
-                    Ok(completion) => {
-                        self.record(&completion, llm.model()).await?;
-                        let kept: Vec<Call> = Self::calls_of(&completion)
-                            .into_iter()
-                            .filter(|c| self.is_internal_write(c))
-                            .collect();
-                        if !kept.is_empty() {
-                            let listed: Vec<Value> = kept
-                                .iter()
-                                .map(|c| {
-                                    json!({ "id": c.id, "name": c.name, "arguments": c.arguments })
-                                })
-                                .collect();
-                            self.step(
-                                "assistant",
-                                json!({ "content": completion.content, "tool_calls": listed }),
-                            )
-                            .await?;
-                            for call in kept {
-                                self.handle_call(call).await?;
-                            }
-                        }
-                        let mut text = completion.content.clone();
-                        if was_cut(&completion) && !text.trim().is_empty() {
-                            text.push_str(CUT_MARK);
-                        }
-                        Some(text)
-                    }
-                    Err(error) => {
-                        self.log_model_error(&error);
-                        return self.fail("model_error").await;
-                    }
+        let mut answer = None;
+        // A reply holding only lead and memory writes has not answered yet: once those writes are
+        // run, one more call, without tools, leaves the model nothing to do but answer.
+        for attempt in 0..2 {
+            let tools = if attempt == 0 {
+                self.tools.clone()
+            } else {
+                json!([])
+            };
+            let Some(llm) = self.p.llm.clone() else {
+                break;
+            };
+            let steps = self.steps().await?;
+            let messages = self.request_messages(&steps).await?;
+            let completion = match llm.chat(&self.system, messages, tools, None).await {
+                Ok(completion) => completion,
+                Err(error) => {
+                    self.log_model_error(&error);
+                    return self.fail("model_error").await;
+                }
+            };
+            self.record(&completion, llm.model()).await?;
+            let kept: Vec<Call> = Self::calls_of(&completion)
+                .into_iter()
+                .filter(|c| self.is_internal_write(c))
+                .collect();
+            let wrote = !kept.is_empty();
+            if wrote {
+                let listed: Vec<Value> = kept
+                    .iter()
+                    .map(|c| json!({ "id": c.id, "name": c.name, "arguments": c.arguments }))
+                    .collect();
+                self.step(
+                    "assistant",
+                    json!({ "content": completion.content, "tool_calls": listed }),
+                )
+                .await?;
+                for call in kept {
+                    self.handle_call(call).await?;
                 }
             }
-            None => None,
-        };
+            let mut text = completion.content.clone();
+            if was_cut(&completion) && !text.trim().is_empty() {
+                text.push_str(CUT_MARK);
+            }
+            let answered = !text.trim().is_empty();
+            answer = Some(text);
+            if answered || !wrote {
+                break;
+            }
+        }
         let Some(text) = answer.filter(|t| !t.trim().is_empty()) else {
             return self
                 .finish(RunStatus::BudgetExhausted, None, None, None)
