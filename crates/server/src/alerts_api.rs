@@ -180,7 +180,7 @@ async fn ingest(
     }
 
     let firing = notification.alerts.iter().any(|alert| alert.firing());
-    let prepared = if firing && state.llm.is_some() {
+    let prepared = if firing && state.llm.get().is_some() {
         let connectors = available_connectors(&state.precinct(), webhook.team_id)
             .await
             .map_err(ApiError::Internal)?

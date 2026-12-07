@@ -7,7 +7,8 @@ use axum::response::Response;
 use basile_connectors::llm::{Llm, LlmConfig};
 use basile_connectors::mcp::McpServer;
 use basile_domain::{Access, Membership, TeamRole};
-use basile_server::config::{AuthSources, Config};
+use basile_server::config::{AuthSources, Config, LlmTuning};
+use basile_server::model::LlmSlot;
 use basile_server::tools::Registry;
 use basile_server::{AppState, app};
 use basile_store::{sessions, users};
@@ -36,6 +37,7 @@ pub fn test_config(database_url: String) -> Config {
         tools_file: None,
         web_dir: None,
         llm: None,
+        llm_tuning: LlmTuning::default(),
         mcp_file: None,
         secrets: Some(
             basile_store::secret_box::SecretBox::from_base64(
@@ -69,7 +71,7 @@ pub async fn state_with(
         config: Arc::new(config),
         oidc: None,
         tools: Arc::new(Registry::new(Vec::new()).expect("empty registry")),
-        llm: None,
+        llm: LlmSlot::default(),
         mcp: Arc::new(basile_connectors::mcp::Registry::new(Vec::new())),
     };
     mutate_state(&mut state);
@@ -90,7 +92,7 @@ pub async fn state_with_llm_mcp(llm: Option<LlmConfig>, mcp: Vec<McpServer>) -> 
     state_with(
         |config| config.llm = config_llm,
         move |state| {
-            state.llm = llm.map(|llm_config| Arc::new(Llm::new(llm_config)));
+            state.llm = LlmSlot::new(llm.map(|llm_config| Arc::new(Llm::new(llm_config))));
             state.mcp = Arc::new(basile_connectors::mcp::Registry::new(mcp));
         },
     )

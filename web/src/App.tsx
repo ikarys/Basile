@@ -5,7 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { fetchMe, logout, isAdmin, HttpError, type CatalogueEntry, type Me } from "./api";
+import { fetchMe, fetchModel, logout, isAdmin, HttpError, type CatalogueEntry, type Me } from "./api";
 import { LocaleProvider, useI18n } from "./i18n";
 import SignIn from "./SignIn";
 import Audit from "./Audit";
@@ -24,6 +24,7 @@ import Archives from "./Archives";
 import Proposals from "./Proposals";
 import History from "./History";
 import About from "./About";
+import ModelSettings from "./ModelSettings";
 import { NotFound, OfflineNotice, useBackendOnline } from "./Offline";
 
 type Status =
@@ -275,6 +276,8 @@ function Shell({
   onToggleMenu,
   onSignOut,
   onNavigate,
+  noModel,
+  onModelSaved,
   userButtonRef,
   menuRef,
 }: {
@@ -285,6 +288,8 @@ function Shell({
   onToggleMenu: () => void;
   onSignOut: () => void;
   onNavigate: (to: string) => void;
+  noModel: boolean;
+  onModelSaved: () => void;
   userButtonRef: RefObject<HTMLButtonElement | null>;
   menuRef: RefObject<HTMLDivElement | null>;
 }) {
@@ -375,6 +380,7 @@ function Shell({
       label: t.nav.adminConfiguration,
       items: admin
         ? [
+            { label: t.nav.model, href: "/admin/model", icon: <WrenchIcon /> },
             { label: t.nav.mcpServers, href: "/admin/mcp-servers", icon: <PlugIcon /> },
             { label: t.nav.catalogue, href: "/admin/catalogue", icon: <GridIcon /> },
             { label: t.nav.map, href: "/admin/map", icon: <GridIcon /> },
@@ -587,6 +593,14 @@ function Shell({
           {t.nav.mcpServersAdminOnly}
         </div>
       )
+    ) : current === "/admin/model" ? (
+      admin ? (
+        <ModelSettings me={me} welcome={noModel} onSaved={onModelSaved} />
+      ) : (
+        <div className="rounded-xl border border-rule bg-deck/40 p-6 text-sm text-drift">
+          {t.nav.modelAdminOnly}
+        </div>
+      )
     ) : current === "/admin/mcp-servers" ? (
       admin ? (
         <McpServers
@@ -707,7 +721,24 @@ function Shell({
         <main className="flex h-[calc(100dvh-3.5rem)] md:h-dvh md:pl-56">{route}</main>
       ) : (
         <main className="md:pl-56">
-          <div className="mx-auto max-w-[1120px] px-8 py-8">{route}</div>
+          <div className="mx-auto max-w-[1120px] px-8 py-8">
+            {noModel && current !== "/admin/model" && (
+              <div className="mb-6 rounded-md border border-rule bg-deck/40 px-3 py-2 text-[13px] text-fog">
+                <span className="text-drift">{t.model.notice}</span>{" "}
+                <a
+                  href="/admin/model"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onNavigate("/admin/model");
+                  }}
+                  className="underline underline-offset-2 hover:text-signal"
+                >
+                  {t.model.noticeLink}
+                </a>
+              </div>
+            )}
+            {route}
+          </div>
         </main>
       )}
     </div>
@@ -719,6 +750,7 @@ export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [path, setPath] = useState(() => window.location.pathname);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [noModel, setNoModel] = useState(false);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const online = useBackendOnline();
@@ -764,6 +796,26 @@ export default function App() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  // Only platform admins may read /api/model; everyone else never calls it.
+  useEffect(() => {
+    if (!me || !isAdmin(me)) {
+      setNoModel(false);
+      return;
+    }
+    const controller = new AbortController();
+    fetchModel(controller.signal)
+      .then((model) => {
+        setNoModel(model.source === "none");
+        if (model.source === "none" && window.location.pathname === "/") {
+          navigate("/admin/model");
+        }
+      })
+      .catch(() => {
+        // The notice is a hint; the page itself reports a failed load.
+      });
+    return () => controller.abort();
+  }, [me, navigate]);
 
   const handleSignOut = useCallback(async () => {
     if (!me) return;
@@ -823,6 +875,8 @@ export default function App() {
         onToggleMenu={() => setMenuOpen((open) => !open)}
         onSignOut={handleSignOut}
         onNavigate={navigate}
+        noModel={noModel}
+        onModelSaved={() => setNoModel(false)}
         userButtonRef={userButtonRef}
         menuRef={menuRef}
       />

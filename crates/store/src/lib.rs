@@ -5,6 +5,7 @@ pub mod audit;
 pub mod cases;
 pub mod jobs;
 pub mod leads;
+pub mod llm_setting;
 pub mod local_accounts;
 pub mod map;
 pub mod mcp_servers;

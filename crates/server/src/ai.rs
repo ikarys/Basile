@@ -11,7 +11,7 @@ use crate::error::{ApiError, ApiResult};
 pub async fn chat(state: &AppState, system: &str, user: &str) -> ApiResult<Completion> {
     let llm = state
         .llm
-        .as_ref()
+        .get()
         .ok_or_else(|| ApiError::BadRequest("llm_not_configured"))?;
 
     let messages = vec![json!({ "role": "user", "content": user })];

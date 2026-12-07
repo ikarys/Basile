@@ -1,0 +1,31 @@
+# Status
+
+Where the work stands, to pick it up on another machine. Updated 2026-12-07.
+
+## Done recently (on `main`)
+
+- Team creation in one form: people, local accounts and sources, all-or-nothing (`c1a29f6`).
+- Model connection set from the UI (`/admin/model`):
+  - stored in `llm_setting` (migration `0026`), API key sealed with `SECRETS_KEY`, never returned;
+  - `GET`/`PUT /api/model`, platform admin only, audited as `model.set`;
+  - the client is swapped live and every pod reloads it every 30 s;
+  - a platform admin landing on `/` with no model is sent to the page, and other pages show a notice;
+  - `LLM_BASE_URL` in the environment still wins (the page is then read-only).
+  - Tests: `crates/server/tests/model.rs`. Checked by hand in headless Chromium (redirect, save, failed test message).
+
+## Next, in order
+
+1. **Demo `docker compose`**: Postgres, server and web in one command, no `LLM_*` variables, so a first start lands on the model page.
+2. **Put map proposal validation forward**: a counter in the nav, and validation grouped per source on the map proposals page.
+3. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
+
+## Loose ends
+
+- `POST /api/connections/llm-test` answers a generic 500 when the model is unreachable. The page shows it as "saved, but the model did not answer: server problem". A precise reason (connection refused, 401, timeout) would help.
+- The "no model" notice is not shown on the chat pages (fixed-height layout); the chat error text points to Configuration > Model instead.
+- The team page's add-member form still defaults to the Reader role; the new team form defaults to Operator.
+- `SECURITY.md`: six test references are stale and need refreshing.
+- The MCP-only connectors spec, section 1, rests on a wrong premise and needs a fix.
+- `git stash@{0}` holds an unproven "search cap" prototype for the chat; keep it or drop it.
+- Dev database leftovers from manual checks: teams "Demo SRE" and "Demo vide", local account `alice.demo`, one `llm_setting` row (ignored while `.env` sets `LLM_BASE_URL`).
+- The local model on :8000 stopped answering; restart it through Hominfer.

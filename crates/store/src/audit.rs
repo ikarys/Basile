@@ -22,6 +22,7 @@ pub enum AuditAction {
     AuthLogout,
     AccessDenied,
     LlmTest,
+    ModelSet,
     LocalAccountCreate,
     PasswordSet,
     TeamCreate,
@@ -66,6 +67,7 @@ impl AuditAction {
             Self::AuthLogout => "auth.logout",
             Self::AccessDenied => "access.denied",
             Self::LlmTest => "llm.test",
+            Self::ModelSet => "model.set",
             Self::LocalAccountCreate => "account.create",
             Self::PasswordSet => "account.password_set",
             Self::TeamCreate => "team.create",
@@ -212,6 +214,7 @@ mod tests {
         assert_eq!(AuditAction::AuthLogout.as_str(), "auth.logout");
         assert_eq!(AuditAction::AccessDenied.as_str(), "access.denied");
         assert_eq!(AuditAction::LlmTest.as_str(), "llm.test");
+        assert_eq!(AuditAction::ModelSet.as_str(), "model.set");
         assert_eq!(AuditAction::CaseOpen.as_str(), "case.open");
         assert_eq!(AuditAction::RunCancel.as_str(), "run.cancel");
         assert_eq!(

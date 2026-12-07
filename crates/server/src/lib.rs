@@ -14,6 +14,7 @@ pub mod map_api;
 pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod metrics;
+pub mod model;
 pub mod oidc;
 mod proposals_api;
 mod recipes_api;
@@ -53,7 +54,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub oidc: Option<Arc<Oidc>>,
     pub tools: Arc<tools::Registry>,
-    pub llm: Option<Arc<basile_connectors::llm::Llm>>,
+    pub llm: model::LlmSlot,
     pub mcp: Arc<basile_connectors::mcp::Registry>,
 }
 
@@ -65,11 +66,11 @@ pub const COMPONENTS: &[Declaration] = &[
 ];
 
 impl AppState {
-    /// The engine's view of this state.
+    /// The engine's view of this state, with the model client current at the time of the call.
     pub fn precinct(&self) -> basile_precinct::Precinct {
         basile_precinct::Precinct {
             pool: self.pool.clone(),
-            llm: self.llm.clone(),
+            llm: self.llm.get(),
             mcp: self.mcp.clone(),
             read_only_mode: self.config.read_only_mode,
             components: COMPONENTS,
@@ -98,6 +99,7 @@ pub fn app(state: AppState) -> Router {
         .merge(map_api::routes())
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
+        .merge(model::routes())
         .merge(recipes_api::routes())
         .merge(proposals_api::routes())
         .merge(alerts_api::routes())

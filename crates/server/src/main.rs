@@ -1,6 +1,7 @@
 use basile_connectors::llm::Llm;
 use basile_server::config::Config;
 use basile_server::local_auth::{self, FAILURE_WINDOW};
+use basile_server::model::LlmSlot;
 use basile_server::oidc::Oidc;
 use basile_server::tools::Registry;
 use basile_server::{AppState, app};
@@ -49,17 +50,18 @@ async fn main() -> anyhow::Result<()> {
 
     let tools = Arc::new(Registry::load(cfg.tools_file.as_deref())?);
 
-    let llm = cfg
-        .llm
-        .clone()
-        .map(|llm_config| Arc::new(Llm::new(llm_config)));
+    let llm = LlmSlot::new(
+        cfg.llm
+            .clone()
+            .map(|llm_config| Arc::new(Llm::new(llm_config))),
+    );
 
     let mcp = Arc::new(basile_connectors::mcp::Registry::new(
         basile_connectors::mcp::load(cfg.mcp_file.as_deref())?,
     ));
 
     tracing::info!(
-        llm_enabled = llm.is_some(),
+        llm_from_environment = llm.get().is_some(),
         mcp_file_servers = mcp.snapshot().len(),
         "connection configuration loaded"
     );
@@ -92,9 +94,15 @@ async fn main() -> anyhow::Result<()> {
     }
     basile_server::mcp_reload::spawn(state.clone());
 
+    if let Err(error) = basile_server::model::reload(&state).await {
+        tracing::warn!(%error, "model reload failed");
+    }
+    basile_server::model::spawn(state.clone());
+
     tokio::spawn(schedule_discovery(state.clone()));
     tokio::spawn(purge_expired(state.clone()));
-    basile_precinct::worker::spawn(&state.precinct(), state.config.agent_workers);
+    let worker_state = state.clone();
+    basile_precinct::worker::spawn(move || worker_state.precinct(), state.config.agent_workers);
 
     if let Some(addr) = state.config.metrics_addr.as_deref() {
         basile_server::metrics::serve(addr, state.pool.clone()).await?;

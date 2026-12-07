@@ -1061,14 +1061,16 @@ async fn final_call_model_error_fails_the_run() {
         },
     )
     .await;
-    fx.state.llm = Some(Arc::new(basile_connectors::llm::Llm::new(LlmConfig {
-        base_url: "http://127.0.0.1:9/v1".into(),
-        api_key: None,
-        model: "fake-model".into(),
-        max_tokens: 1000,
-        timeout: std::time::Duration::from_secs(5),
-        plan_effort: None,
-    })));
+    fx.state.llm = basile_server::model::LlmSlot::new(Some(Arc::new(
+        basile_connectors::llm::Llm::new(LlmConfig {
+            base_url: "http://127.0.0.1:9/v1".into(),
+            api_key: None,
+            model: "fake-model".into(),
+            max_tokens: 1000,
+            timeout: std::time::Duration::from_secs(5),
+            plan_effort: None,
+        }),
+    )));
 
     run::execute(&tool_loop(&fx), run_id)
         .await

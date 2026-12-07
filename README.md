@@ -83,9 +83,9 @@ The database check is skipped when the `docker` command is absent; migrations st
 
 `just` reads a local `.env` (copy `.env.example`). Configuration:
 
-- `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI). AI features are off when unset.
+- `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`: any OpenAI-compatible gateway (LiteLLM, vLLM, OpenAI). Optional: a platform admin can set the model (URL, model, API key) in the app instead, and every replica follows within 30 seconds. When `LLM_BASE_URL` is set the environment wins and the app cannot change it. AI features are off until one of the two is set; `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS` and `LLM_PLAN_REASONING_EFFORT` apply to both.
 - `MCP_FILE`: the sources the AI may query (`config/mcp.example.yaml`), each an MCP server. Each entry can be turned on or off, restricted to an allowlist of tools, and given a token through an environment variable. Platform admins can also add, edit, test and delete MCP servers from the **Sources** page, from the catalogue or with custom headers; those are stored in the database and picked up within 30 seconds by every replica.
-- `SECRETS_KEY`: 32 random bytes in base64 (`openssl rand -base64 32`), from a Secret. It encrypts the header values (tokens, API keys) of servers added in the app; without it, saving a source with headers is refused. `just dev` generates one into `.env` on first run.
+- `SECRETS_KEY`: 32 random bytes in base64 (`openssl rand -base64 32`), from a Secret. It encrypts the header values (tokens, API keys) of servers added in the app and the API key of a model set in the app; without it, saving either is refused. `just dev` generates one into `.env` on first run.
 - `TOOLS_FILE`: external tools shown in the portal (`config/tools.example.yaml`), each one can be turned on or off.
 
 Sign-in and access:

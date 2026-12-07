@@ -164,6 +164,20 @@ pub struct McpServer {
     pub updated_at: FieldDateTime,
 }
 
+/// The model connection set from the UI: one row, `id` is always true.
+#[derive(Model, Clone, Debug)]
+#[model(table = "llm_setting")]
+pub struct LlmSetting {
+    #[field(primary_key, default = "true")]
+    pub id: FieldBool,
+    pub base_url: FieldVarchar<1, 2000>,
+    pub model: FieldVarchar<1, 200>,
+    /// `secret_box` ciphertext of the API key, bound to `llm_setting::LABEL`.
+    pub api_key: Option<FieldBytes>,
+    #[field(default = "now()")]
+    pub updated_at: FieldDateTime,
+}
+
 #[derive(Model, Clone, Debug)]
 #[model(table = "tool_policy")]
 pub struct ToolPolicy {

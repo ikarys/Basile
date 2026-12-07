@@ -253,6 +253,35 @@ export async function testLlm(csrf: string): Promise<LlmTestResult> {
   return (await response.json()) as LlmTestResult;
 }
 
+export interface ModelSettings {
+  source: "environment" | "database" | "none";
+  base_url: string | null;
+  model: string | null;
+  has_api_key: boolean;
+  can_store_key: boolean;
+}
+
+export async function fetchModel(signal?: AbortSignal): Promise<ModelSettings> {
+  return getJson<ModelSettings>("/api/model", signal);
+}
+
+/** `api_key` omitted keeps the stored key, `""` removes it, a value replaces it. */
+export async function putModel(
+  csrf: string,
+  body: { base_url: string; model: string; api_key?: string },
+): Promise<void> {
+  const response = await fetch("/api/model", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "x-csrf-token": csrf, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw await httpError(response);
+  }
+}
+
 export async function putLocale(csrf: string, locale: string | null): Promise<void> {
   const response = await fetch("/api/me/locale", {
     method: "PUT",

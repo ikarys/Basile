@@ -12,7 +12,7 @@ It protects:
 - what the metrics reveal: `METRICS_ADDR` serves `/metrics` without authentication on its own port, so it is never routed by the Service or the Ingress, and its labels hold route templates, model names, MCP server ids and statuses, never a raw path, a case id or a user name.
 - what each role may do.
 - the integrity of the audit trail.
-- the secrets it holds: OIDC client secret, LLM key, MCP tokens, and the header values (tokens, API keys) of MCP servers added in the app (encrypted at rest with AES-256-GCM under `SECRETS_KEY`, bound to the server id).
+- the secrets it holds: OIDC client secret, LLM key, MCP tokens, and the header values (tokens, API keys) of MCP servers added in the app and the API key of a model set in the app (encrypted at rest with AES-256-GCM under `SECRETS_KEY`, bound to the server id or to `llm`).
 
 It trusts:
 
@@ -29,7 +29,7 @@ It does not protect against:
 - prompt injection through data read by the agent: it cannot add a tool or widen scope, but it can still mislead the model's conclusion. Citations to evidence and the evidence view let a reader check the answer.
 - off-topic questions: there is no triage yet, so refusal relies on the system prompt.
 - a compromised `SECRETS_KEY` together with a database dump: it opens every stored MCP header value. Rotating the key is manual (re-enter each value).
-- a platform admin who points an MCP server at an internal address: only platform admins add server URLs, and they are trusted with it.
+- a platform admin who points an MCP server or the model at an internal address: only platform admins add server URLs and set the model URL (the server calls it, with the same trust as an MCP server URL), and they are trusted with it.
 - a revoked role on an open event stream: the SSE stream checks authorization only at connect, so a user whose role is revoked keeps receiving the steps of an already-open stream for at most 30 minutes, the stream bound (untested).
 - a per-team monthly AI budget: only the per-run budget exists.
 - latency of the step stream: it polls the database (about once a second) instead of being pushed.
@@ -121,6 +121,7 @@ Paths are relative to the repository root; `file::name` is a test function in th
 | The LLM key and MCP tokens never appear in debug output | `crates/connectors/src/llm.rs::config_debug_redacts_api_key`, `crates/connectors/src/mcp.rs::debug_does_not_contain_header_value`, `crates/domain/src/headers.rs::debug_hides_value` |
 | Only platform admins list, add, edit, test and delete MCP servers | `crates/server/tests/mcp_servers.rs::non_admin_is_forbidden` |
 | Stored MCP header values are encrypted (AES-256-GCM), bound to their server id, and refused when tampered with or moved; without `SECRETS_KEY` a source with headers is refused, never stored in clear; a legacy API key is converted to a sealed `Authorization: Bearer` header at startup; a source whose headers do not open is skipped | `crates/server/tests/mcp_servers.rs::stored_headers_are_sealed`, `crates/server/tests/mcp_servers.rs::sealed_headers_do_not_open_on_another_row`, `crates/server/tests/mcp_servers.rs::headers_without_secrets_key_refused`, `crates/server/tests/mcp_servers.rs::legacy_key_becomes_bearer_header`, `crates/server/tests/mcp_servers.rs::unopenable_headers_skip_the_server`, `crates/store/src/secret_box.rs::tampered_value_is_refused`, `crates/store/src/secret_box.rs::wrong_key_is_refused`, `crates/store/src/secret_box.rs::value_bound_to_another_row_is_refused` |
+| The model API key set in the app is sealed at rest (AES-256-GCM under `SECRETS_KEY`) and never returned, audited or stored in clear; without `SECRETS_KEY` a key is refused; a row that does not open leaves AI off; the environment wins and blocks writes; only platform admins read or set it | `crates/server/tests/model.rs::put_then_get_never_exposes_the_key`, `crates/server/tests/model.rs::key_without_secrets_key_is_refused`, `crates/server/tests/model.rs::row_sealed_with_another_key_leaves_ai_off`, `crates/server/tests/model.rs::environment_wins_and_blocks_writes`, `crates/server/tests/model.rs::non_admin_is_forbidden`, `crates/server/tests/model.rs::invalid_input_is_refused`; logs: by review of `crates/server/src/model.rs` (**untested**) |
 | An MCP header value never appears in an API response or an audit row; an edit with an empty value keeps the stored one | `crates/server/tests/mcp_servers.rs::headers_never_returned`, `crates/server/tests/mcp_servers.rs::audit_never_carries_header_values`, `crates/server/tests/mcp_servers.rs::edit_with_empty_value_keeps_header`, `crates/server/tests/mcp_servers.rs::renamed_header_with_empty_value_refused`; logs: by review of `crates/server/src/mcp_reload.rs` (**untested**) |
 | Saved header values are only sent to their saved URL: testing a new URL never reuses them | by review of `crates/server/src/mcp_servers_api.rs::test` (**untested**) |
 | MCP server input is checked: id shape, http(s) URL, no control characters in the URL, length caps; file server ids are reserved | `crates/server/tests/mcp_servers.rs::invalid_input_is_refused`, `crates/server/tests/mcp_servers.rs::file_server_ids_are_reserved` |

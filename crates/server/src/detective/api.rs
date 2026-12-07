@@ -157,7 +157,7 @@ async fn open(
         return Err(ApiError::BadRequest("invalid_input"));
     }
     let utc_offset = checked_offset(body.utc_offset)?;
-    if state.llm.is_none() {
+    if state.llm.get().is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
     {
@@ -243,7 +243,7 @@ async fn follow_up(
         return Err(ApiError::BadRequest("invalid_input"));
     }
     let utc_offset = checked_offset(body.utc_offset)?;
-    if state.llm.is_none() {
+    if state.llm.get().is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
     let available = available_connectors(&state.precinct(), team_id)

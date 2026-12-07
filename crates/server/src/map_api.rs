@@ -64,7 +64,7 @@ async fn start(
     {
         return Err(ApiError::BadRequest("invalid_input"));
     }
-    if state.llm.is_none() {
+    if state.llm.get().is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
     let (question, toolset) = prepare(&state, &connectors)
@@ -148,7 +148,7 @@ async fn queue(
 /// manual or scheduled, started within it. The case is created by the admin who last set the
 /// interval, so a scheduled run has an accountable user. Returns the new case.
 pub async fn scheduled_discovery(state: &AppState) -> anyhow::Result<Option<Uuid>> {
-    if state.llm.is_none() {
+    if state.llm.get().is_none() {
         return Ok(None);
     }
     let mut conn = basile_store::acquire(&state.pool).await?;

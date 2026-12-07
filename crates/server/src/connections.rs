@@ -87,8 +87,8 @@ pub(crate) async fn status(
         .cloned()
         .map(|server| tokio::spawn(check_mcp(server)))
         .collect();
-    let llm = match state.llm.as_deref() {
-        Some(llm) => Some(check_llm(llm).await),
+    let llm = match state.llm.get() {
+        Some(llm) => Some(check_llm(&llm).await),
         None => None,
     };
 
@@ -155,7 +155,7 @@ pub(crate) async fn llm_test(
     user.require(&state, Action::ManagePlatform, Scope::Platform)
         .await?;
 
-    let Some(llm) = state.llm.as_ref() else {
+    let Some(llm) = state.llm.get() else {
         return Err(ApiError::BadRequest("llm_not_configured"));
     };
 

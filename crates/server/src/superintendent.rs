@@ -67,7 +67,7 @@ pub async fn review_casebook(pool: &basile_store::PgPool) -> Result<usize, basil
 /// When the review interval is set and has elapsed, ask the model which setting changes the run
 /// figures justify, and file each as a pending platform proposal; returns how many were new.
 pub async fn review_platform(state: &AppState) -> anyhow::Result<usize> {
-    let Some(llm) = state.llm.as_ref() else {
+    let Some(llm) = state.llm.get() else {
         return Ok(0);
     };
     let mut conn = basile_store::acquire(&state.pool).await?;

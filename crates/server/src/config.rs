@@ -23,8 +23,12 @@ pub struct Config {
     pub tools_file: Option<String>,
     /// Directory holding the built web UI (`WEB_DIR`); the UI is not served when unset.
     pub web_dir: Option<String>,
-    /// LLM gateway (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`, `LLM_PLAN_REASONING_EFFORT`); AI features are off when unset.
+    /// LLM gateway from the environment (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`); when set it
+    /// wins over the connection stored from the UI. AI features are off when neither exists.
     pub llm: Option<basile_connectors::llm::LlmConfig>,
+    /// Tuning of the gateway client (`LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECS`,
+    /// `LLM_PLAN_REASONING_EFFORT`); applies to the environment and the stored connection alike.
+    pub llm_tuning: LlmTuning,
     /// Path to the MCP servers file (`MCP_FILE`); no MCP servers when unset.
     pub mcp_file: Option<String>,
     /// Key sealing the API keys of database MCP servers (`SECRETS_KEY`, 32 bytes base64); without
@@ -32,6 +36,72 @@ pub struct Config {
     pub secrets: Option<basile_store::secret_box::SecretBox>,
     /// Detective workers in this process (`AGENT_WORKERS`, default 2); 0 serves HTTP only.
     pub agent_workers: usize,
+}
+
+/// Client settings shared by every way of configuring the gateway.
+#[derive(Clone, Debug)]
+pub struct LlmTuning {
+    pub max_tokens: u32,
+    pub timeout: std::time::Duration,
+    pub plan_effort: Option<basile_connectors::llm::ReasoningEffort>,
+}
+
+impl Default for LlmTuning {
+    fn default() -> Self {
+        Self {
+            max_tokens: 4096,
+            timeout: std::time::Duration::from_secs(120),
+            plan_effort: None,
+        }
+    }
+}
+
+impl LlmTuning {
+    fn parse(get: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let max_tokens: u32 = get("LLM_MAX_TOKENS")
+            .unwrap_or_else(|| "4096".to_string())
+            .parse()
+            .map_err(|e| anyhow::anyhow!("LLM_MAX_TOKENS must be an integer: {e}"))?;
+        let timeout_secs: u64 = get("LLM_TIMEOUT_SECS")
+            .unwrap_or_else(|| "120".to_string())
+            .parse()
+            .ok()
+            .filter(|secs| (1..=600).contains(secs))
+            .ok_or_else(|| {
+                anyhow::anyhow!("LLM_TIMEOUT_SECS must be a number of seconds from 1 to 600")
+            })?;
+        let plan_effort = non_empty_var(get, "LLM_PLAN_REASONING_EFFORT")
+            .map(|effort| {
+                serde_json::from_value(serde_json::Value::String(effort)).map_err(|_| {
+                    anyhow::anyhow!(
+                        "LLM_PLAN_REASONING_EFFORT must be one of none, minimal, low, medium, high, xhigh, max"
+                    )
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            max_tokens,
+            timeout: std::time::Duration::from_secs(timeout_secs),
+            plan_effort,
+        })
+    }
+
+    /// A client configuration for one gateway under these settings.
+    pub fn config(
+        &self,
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    ) -> basile_connectors::llm::LlmConfig {
+        basile_connectors::llm::LlmConfig {
+            base_url,
+            api_key,
+            model,
+            max_tokens: self.max_tokens,
+            timeout: self.timeout,
+            plan_effort: self.plan_effort,
+        }
+    }
 }
 
 /// Sign-in methods the deployment accepts.
@@ -144,45 +214,17 @@ impl Config {
             Some(_) => anyhow::bail!("READ_ONLY_MODE must be true or false"),
         };
 
+        let llm_tuning = LlmTuning::parse(&get)?;
         let llm = match non_empty_var(&get, "LLM_BASE_URL") {
             Some(base_url) => {
-                let base_url = base_url.trim_end_matches('/').to_string();
                 let model = non_empty_var(&get, "LLM_MODEL").ok_or_else(|| {
                     anyhow::anyhow!("LLM_MODEL is required when LLM_BASE_URL is set")
                 })?;
-                let api_key = non_empty_var(&get, "LLM_API_KEY");
-                let max_tokens: u32 = get("LLM_MAX_TOKENS")
-                    .unwrap_or_else(|| "4096".to_string())
-                    .parse()
-                    .map_err(|e| anyhow::anyhow!("LLM_MAX_TOKENS must be an integer: {e}"))?;
-                let timeout_secs: u64 = get("LLM_TIMEOUT_SECS")
-                    .unwrap_or_else(|| "120".to_string())
-                    .parse()
-                    .ok()
-                    .filter(|secs| (1..=600).contains(secs))
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "LLM_TIMEOUT_SECS must be a number of seconds from 1 to 600"
-                        )
-                    })?;
-                let plan_effort = non_empty_var(&get, "LLM_PLAN_REASONING_EFFORT")
-                    .map(|effort| {
-                        serde_json::from_value(serde_json::Value::String(effort)).map_err(|_| {
-                            anyhow::anyhow!(
-                                "LLM_PLAN_REASONING_EFFORT must be one of none, minimal, low, medium, high, xhigh, max"
-                            )
-                        })
-                    })
-                    .transpose()?;
-
-                Some(basile_connectors::llm::LlmConfig {
-                    base_url,
-                    api_key,
+                Some(llm_tuning.config(
+                    base_url.trim_end_matches('/').to_string(),
                     model,
-                    max_tokens,
-                    timeout: std::time::Duration::from_secs(timeout_secs),
-                    plan_effort,
-                })
+                    non_empty_var(&get, "LLM_API_KEY"),
+                ))
             }
             None => None,
         };
@@ -216,6 +258,7 @@ impl Config {
             tools_file: non_empty_var(&get, "TOOLS_FILE"),
             web_dir: non_empty_var(&get, "WEB_DIR"),
             llm,
+            llm_tuning,
             mcp_file: non_empty_var(&get, "MCP_FILE"),
             secrets,
             agent_workers,

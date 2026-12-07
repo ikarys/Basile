@@ -28,27 +28,29 @@ const MAX_ATTEMPTS: i32 = 3;
 const PURGE_EVERY: Duration = Duration::from_secs(600);
 
 /// Start `agent_workers` background workers (none when it is 0, for an HTTP-only process),
-/// plus one task that purges the source cache.
-pub fn spawn(p: &Precinct, workers: usize) {
+/// plus one task that purges the source cache. `precinct` is called whenever a worker needs the
+/// engine's view, so a model client replaced at runtime reaches the runs started after the change.
+pub fn spawn(precinct: impl Fn() -> Precinct + Clone + Send + 'static, workers: usize) {
     if workers > 0 {
-        let p = p.clone();
+        let precinct = precinct.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(PURGE_EVERY);
             loop {
                 tick.tick().await;
-                if let Err(error) = purge_cache(&p).await {
+                if let Err(error) = purge_cache(&precinct()).await {
                     tracing::warn!(%error, "source cache purge failed");
                 }
             }
         });
     }
     for _ in 0..workers {
-        let p = p.clone();
+        let precinct = precinct.clone();
         let worker_id = format!("worker-{}", Uuid::new_v4());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(TICK);
             loop {
                 tick.tick().await;
+                let p = precinct();
                 if let Err(error) = requeue(&p).await {
                     tracing::warn!(%error, "requeue of stale jobs failed");
                 }

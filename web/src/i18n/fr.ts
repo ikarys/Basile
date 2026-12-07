@@ -44,6 +44,8 @@ export const fr: Messages = {
     users: "Utilisateurs",
     alerts: "Opérateur",
     alertsAdminOnly: "Les intégrations sont gérées par les administrateurs de la plateforme et d'équipe uniquement.",
+    model: "Modèle",
+    modelAdminOnly: "Le modèle est géré par les administrateurs de la plateforme uniquement.",
     mcpServers: "Sources",
     mcpServersAdminOnly:
       "Les sources sont gérées par les administrateurs de la plateforme uniquement.",
@@ -736,6 +738,32 @@ export const fr: Messages = {
     policy: "Outils et plafond",
     policyHint: "Plafond de la plateforme : aucune équipe ne peut aller au-delà.",
   },
+  model: {
+    title: "Modèle",
+    description: "Le modèle de langage que Basile utilise pour répondre.",
+    welcome: "Bienvenue. Connectez un modèle pour que Basile puisse répondre.",
+    notice: "Aucun modèle n'est connecté : Basile ne peut pas encore répondre.",
+    noticeLink: "Connecter un modèle",
+    loadError: "Impossible de charger les réglages du modèle.",
+    baseUrl: "URL de base",
+    baseUrlPlaceholder: "https://api.example.com/v1",
+    baseUrlHelp: "Un point d'accès compatible OpenAI.",
+    modelName: "Nom du modèle",
+    apiKey: "Clé d'API",
+    apiKeyStored: "Une clé est enregistrée. Laissez vide pour la conserver.",
+    removeKey: "Supprimer la clé",
+    keyWillBeRemoved: "La clé sera supprimée à l'enregistrement.",
+    keepKey: "Conserver la clé",
+    needsSecretsKey: "Pour enregistrer une clé, le serveur a besoin de SECRETS_KEY. Un point d'accès sans clé fonctionne quand même.",
+    environment: "Cette connexion est définie par des variables d'environnement et ne peut pas être modifiée ici.",
+    saveAndTest: "Enregistrer et tester",
+    saveAndTestRunning: "Enregistrement et test en cours. Le modèle peut mettre du temps à répondre.",
+    test: "Tester",
+    testRunning: "Test en cours. Le modèle peut mettre du temps à répondre.",
+    success: (model: string, latency: number) => `Le modèle ${model} a répondu en ${latency} ms.`,
+    savedButFailed: "Les réglages ont été enregistrés, mais le modèle n'a pas répondu :",
+    testFailed: "Le modèle n'a pas répondu :",
+  },
   errors: {
     unauthenticated: "Vous n'êtes pas connecté. Connectez-vous pour continuer.",
     forbidden:
@@ -743,7 +771,8 @@ export const fr: Messages = {
     internal:
       "Un problème est survenu sur le serveur. Réessayez, et contactez un administrateur si le problème persiste.",
     llm_not_configured:
-      "La passerelle IA n'est pas configurée. Définissez LLM_BASE_URL et LLM_MODEL, puis réessayez.",
+      "Aucun modèle n'est connecté. Un administrateur plateforme peut le configurer dans Configuration > Modèle.",
+    managed_by_environment: "Ce réglage est défini par des variables d'environnement et ne peut pas être modifié ici.",
     login_failed:
       "La connexion a échoué. Vérifiez vos identifiants et réessayez.",
     invalid_login_state:
