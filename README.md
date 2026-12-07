@@ -31,7 +31,7 @@ Tools developed in other repositories can be listed in the portal as external to
 
 ## Investigate
 
-A platform admin creates a team in one form, with its people, local accounts and sources. A message in a case runs a chat turn: the model asks for a missing fact, makes one or two targeted source calls (at most 8 tool calls and 120 s), or suggests the full analysis. **Full analysis**, available on any turn, plans the investigation, fetches the evidence and writes the cited report.
+A platform admin creates a team in one form, with its people, local accounts and sources. A message in a case runs a chat turn: the model asks for a missing fact, makes one or two targeted source calls (at most 20 tool calls and 120 s), or suggests the full analysis. **Full analysis**, available on any turn, plans the investigation, fetches the evidence and writes the cited report.
 
 ## Connect Alertmanager
 

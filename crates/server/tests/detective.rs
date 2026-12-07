@@ -4377,7 +4377,7 @@ async fn http_open_is_a_chat_turn_unless_full() {
     .await;
     let chat = run_of_case(&fx, opened["id"].as_str().expect("case id")).await;
     let budget = get_run(&fx, chat).await.budget.0;
-    assert_eq!(budget["max_tool_calls"].as_u64(), Some(8));
+    assert_eq!(budget["max_tool_calls"].as_u64(), Some(20));
     assert_eq!(budget["max_seconds"].as_u64(), Some(120));
     run::execute(&fx.state.precinct(), chat)
         .await

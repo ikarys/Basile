@@ -64,10 +64,10 @@ impl Budget {
         max_seconds: 600,
     };
 
-    /// A chat turn's budget: this one capped at 8 tool calls and 120 s, so a chat reply stays quick.
+    /// A chat turn's budget: this one capped at 20 tool calls and 120 s, so a chat reply stays quick.
     pub fn chat(self) -> Self {
         Self {
-            max_tool_calls: self.max_tool_calls.min(8),
+            max_tool_calls: self.max_tool_calls.min(20),
             max_seconds: self.max_seconds.min(120),
             ..self
         }
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn chat_budget_caps_calls_and_time() {
         let b = Budget::DEFAULT.chat();
-        assert_eq!(b.max_tool_calls, 8);
+        assert_eq!(b.max_tool_calls, 20);
         assert_eq!(b.max_tokens, 200_000);
         assert_eq!(b.max_seconds, 120);
 
