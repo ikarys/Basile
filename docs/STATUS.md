@@ -19,6 +19,16 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - a "To review" block at the top of the map page lists them per source; "Review" filters the aliases on that source and status;
   - with one source and "proposed" selected, "Confirm the N shown" confirms exactly the ids on screen that are still proposed (`POST /api/map/aliases/confirm`, 1 to 500 ids, audited once). No blind "confirm all": proposed aliases are already used by agents, so the admin rejects what is wrong first.
   - Tests: `crates/server/tests/map.rs` (`pending_*`, `bulk_confirm_*`). Checked by hand in headless Chromium (count, block, filter, bulk bar), without confirming dev data.
+- Enquête step 1, follow-ups on adapted sources: a `limier_fetch` call may read a recipe source (VictoriaMetrics, VictoriaLogs) directly, for a metric no recipe signal fetches; such a call never becomes an alias. A refused call now lists the read tools of each source it names.
+  - Tests: `follow_up_reads_an_adapted_source_directly`, `refused_follow_up_names_the_read_tools` in `crates/server/tests/detective.rs`.
+  - Real runs, question "Pourquoi la sauvegarde kopia a-t-elle échoué cette nuit ?". Ground truth: night snapshots ran at 01:06-01:10 UTC, but no completed run since 2026-12-06 04:03 UTC, and the cause cannot be found.
+
+    | Runs on 2026-12-07 | Correct conclusion | Read the `kopia_backup_run_*` metrics | "Tool not among" refusals |
+    |---|---|---|---|
+    | Before the change (07:05 UTC) | 5/5 | 1/5 | 16 |
+    | After the change (10:05 UTC) | 4/4 completed | 3/4 | 0 |
+
+  - The other 4 of the 8 runs after the change failed on a model timeout (local model, 120 s): 2 on the plan call, 2 on the final answer.
 
 - OAuth for MCP sources ([spec](superpowers/specs/2026-12-07-mcp-oauth-design.md)), not committed yet:
   - a source authenticates with headers or OAuth (migration `0027`); a catalogue entry may say `oauth: true`; a failed Test that meets OAuth metadata offers the switch;
@@ -28,7 +38,12 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
 
 ## Next, in order
 
-1. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.
+Enquête reliability. Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs:
+
+1. **Model timeouts**: 4 of 8 runs hit the 120 s limit with the local model. Look at the size of the plan prompt and the final prompt, or raise `LLM_TIMEOUT_SECS` for slow local models.
+2. **Empty vs absent**: conclusions say "the `run_exit_code` series does not exist" when it exists but has no point in the window. Give the last known point of a series that is empty in the window.
+3. **Malformed follow-ups**: the remaining refusals are time pointers written as `/arguments/start`, more than 8 calls, and arguments off the schema.
+4. Free notes in the Limier.
 
 ## Loose ends
 
@@ -39,4 +54,3 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
 - The MCP-only connectors spec, section 1, rests on a wrong premise and needs a fix.
 - `git stash@{0}` holds an unproven "search cap" prototype for the chat; keep it or drop it.
 - Dev database leftovers from manual checks: teams "Demo SRE" and "Demo vide", local account `alice.demo`, one `llm_setting` row (ignored while `.env` sets `LLM_BASE_URL`).
-- The local model on :8000 stopped answering; restart it through Hominfer.

@@ -4609,6 +4609,105 @@ async fn third_limier_fetch_is_rejected() {
 }
 
 #[tokio::test]
+async fn follow_up_reads_an_adapted_source_directly() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            calls(vec![call(
+                "f1",
+                "limier_fetch",
+                json!({
+                    "entities": [],
+                    "signals": ["errors"],
+                    "calls": [{
+                        "source": src,
+                        "tool": "query",
+                        "arguments": {"q": "kopia_backup_run_success"},
+                        "subject": "kopia",
+                        "signal": "errors"
+                    }]
+                }),
+            )]),
+            say("Done."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let run = get_run(&fx, run_id).await;
+    assert_eq!(&*run.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let errors = of_kind(&step_list, "tool_error");
+    assert!(
+        !errors.iter().any(|step| step["call_id"] == "f1"),
+        "no tool_error for f1: {errors:?}"
+    );
+
+    let fetches = of_kind(&step_list, "fetch");
+    assert!(
+        fetches.iter().any(|step| {
+            step["tool"] == "query" && step["arguments"]["q"] == "kopia_backup_run_success"
+        }),
+        "a fetch step for the direct query: {fetches:?}"
+    );
+
+    let briefs = of_kind(&step_list, "brief");
+    assert!(
+        briefs.iter().any(|brief| brief["call_id"] == "f1"),
+        "a brief step for f1: {briefs:?}"
+    );
+}
+
+#[tokio::test]
+async fn refused_follow_up_names_the_read_tools() {
+    let fx = logs_fx(|src| {
+        vec![
+            say(&plan_json(src, &["kopia"], &["activity", "errors"])),
+            calls(vec![call(
+                "f1",
+                "limier_fetch",
+                json!({
+                    "entities": [],
+                    "signals": ["errors"],
+                    "calls": [{
+                        "source": src,
+                        "tool": "nope",
+                        "arguments": {"q": "x"},
+                        "subject": "kopia",
+                        "signal": "errors"
+                    }]
+                }),
+            )]),
+            say("Done."),
+        ]
+    })
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+
+    let step_list = steps(&fx, run_id).await;
+    let errors = of_kind(&step_list, "tool_error");
+    let refused = errors
+        .iter()
+        .find(|step| step["call_id"] == "f1")
+        .expect("f1 refused");
+    let message = refused["message"].as_str().expect("message");
+    assert!(
+        message.contains(&format!("Read tools of {}:", fx.source)),
+        "{message}"
+    );
+    assert!(message.contains("query"), "{message}");
+}
+
+#[tokio::test]
 async fn plan_refused_twice_falls_back() {
     let fx = logs_fx(|_src| {
         vec![

@@ -113,6 +113,45 @@ fn generic<'a>(toolset: &'a [ToolSpec], recipes: &[Recipe]) -> Vec<&'a ToolSpec>
         .collect()
 }
 
+/// Every read tool of the turn's sources, adapted ones included: a follow-up may read a source
+/// directly for data the brief names but no recipe signal fetches, such as one metric.
+fn read_tools(toolset: &[ToolSpec]) -> Vec<&ToolSpec> {
+    toolset
+        .iter()
+        .filter(|s| !s.source.is_empty() && s.read)
+        .collect()
+}
+
+/// The read tools of each source a refused follow-up's `calls` name, so the model can correct
+/// the call instead of guessing again.
+fn read_tools_hint(specs: &[&ToolSpec], args: &Value) -> String {
+    let mut named: Vec<&str> = Vec::new();
+    let mut hint = String::new();
+    let Some(calls) = args.get("calls").and_then(Value::as_array) else {
+        return hint;
+    };
+    for call in calls {
+        let Some(source) = call.get("source").and_then(Value::as_str) else {
+            continue;
+        };
+        if named.contains(&source) {
+            continue;
+        }
+        named.push(source);
+        let tools: Vec<&str> = specs
+            .iter()
+            .filter(|spec| spec.source == source)
+            .map(|spec| spec.tool.as_str())
+            .collect();
+        if tools.is_empty() {
+            hint.push_str(&format!(" {source} is not a source of this turn."));
+        } else {
+            hint.push_str(&format!(" Read tools of {source}: {}.", tools.join(", ")));
+        }
+    }
+    hint
+}
+
 /// The input schemas of the generic read tools, for `plan::check`.
 fn schemas<'a>(specs: &[&'a ToolSpec]) -> Vec<ToolSchema<'a>> {
     specs
@@ -267,7 +306,7 @@ fn fetch_tool() -> ToolSpec {
         name: LIMIER_FETCH.to_string(),
         source: String::new(),
         tool: LIMIER_FETCH.to_string(),
-        description: "Fetch more data: code queries the sources for these entities and signals and returns a new brief. window and sources default to the plan's. At most 2 calls per run."
+        description: "Fetch more data: code queries the sources for these entities and signals and returns a new brief. window and sources default to the plan's. calls may also read any source of this turn directly with its read tools, for data the brief names but no signal fetches, such as one metric. At most 2 calls per run."
             .to_string(),
         input_schema: plan::schema(),
         read: false,
@@ -570,25 +609,31 @@ impl Ctx<'_> {
         let args = with_defaults(Value::Object(args), &plan);
         let allowed = allowed_sources(&self.toolset, &self.recipes);
         let checked = {
-            let generic_specs = generic(&self.toolset, &self.recipes);
-            let tool_schemas = schemas(&generic_specs);
+            let specs = read_tools(&self.toolset);
+            let tool_schemas = schemas(&specs);
             plan::check(
                 &args.to_string(),
                 OffsetDateTime::now_utc(),
                 &allowed,
                 &tool_schemas,
             )
+            .map_err(|refusal| match refusal {
+                PlanRefusal::CallTool => {
+                    format!("{}{}", refusal.message(), read_tools_hint(&specs, &args))
+                }
+                other => other.message().to_string(),
+            })
         };
         let checked = match checked {
             Ok(checked) => checked,
-            Err(refusal) => {
+            Err(message) => {
                 return self
                     .step(
                         "tool_error",
                         json!({
                             "call_id": call.id,
                             "name": call.name,
-                            "message": refusal.message(),
+                            "message": message,
                         }),
                     )
                     .await;
@@ -965,8 +1010,12 @@ impl Ctx<'_> {
             raw: raw.clone(),
             baseline,
         });
+        // A direct read on an adapted source is a one-off: as an alias it would replace the recipe's activity query.
         if !call.explore
             && with_data
+            && !adapted(&self.toolset, &self.recipes)
+                .iter()
+                .any(|(source, _)| source == &call.source)
             && let Some(selector) = &call.selector
             && let Some(entity) = entities.iter().find(|entity| entity.name == call.subject)
         {
