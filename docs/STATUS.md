@@ -20,6 +20,12 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - with one source and "proposed" selected, "Confirm the N shown" confirms exactly the ids on screen that are still proposed (`POST /api/map/aliases/confirm`, 1 to 500 ids, audited once). No blind "confirm all": proposed aliases are already used by agents, so the admin rejects what is wrong first.
   - Tests: `crates/server/tests/map.rs` (`pending_*`, `bulk_confirm_*`). Checked by hand in headless Chromium (count, block, filter, bulk bar), without confirming dev data.
 
+- OAuth for MCP sources ([spec](superpowers/specs/2026-12-07-mcp-oauth-design.md)), not committed yet:
+  - a source authenticates with headers or OAuth (migration `0027`); a catalogue entry may say `oauth: true`; a failed Test that meets OAuth metadata offers the switch;
+  - **Connect for everyone** on the source card (platform admin) and **Connect my account** in the chat Connectors panel; tokens sealed per (source, owner), refreshed under an advisory lock, `needs_reconnect` on a rejected refresh;
+  - a run asked for by a person (`run.requested_by`) uses their token, else the shared one; alert, handover and scheduled runs use the shared one only.
+  - Still to do: the real check against the agentgateway Grafana route.
+
 ## Next, in order
 
 1. **Enquête reliability**: the paused steps. Judge every change on correct conclusions against a known ground truth first, cost second, measured on real runs.

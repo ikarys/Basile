@@ -8,6 +8,7 @@ pub mod leads;
 pub mod llm_setting;
 pub mod local_accounts;
 pub mod map;
+pub mod mcp_oauth;
 pub mod mcp_servers;
 pub mod models;
 pub mod proposals;

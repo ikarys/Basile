@@ -188,7 +188,7 @@ async fn ingest(
             .map(|(id, _name)| id)
             .collect::<Vec<String>>();
 
-        let toolset = snapshot_toolset(&state.precinct(), webhook.team_id, &connectors)
+        let toolset = snapshot_toolset(&state.precinct(), webhook.team_id, &connectors, None)
             .await
             .map_err(ApiError::Internal)?;
         let toolset = with_memory_tools(toolset, &connectors, basile_analyst::DECLARATION.tool_kit);

@@ -18,6 +18,8 @@ pub struct NewServer<'a> {
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
     pub headers: Option<Vec<u8>>,
+    /// Authenticate with OAuth instead of headers.
+    pub oauth: bool,
 }
 
 /// What an update does to the stored headers.
@@ -38,6 +40,7 @@ pub struct ServerUpdate<'a> {
     pub allowed_tools: Option<&'a [String]>,
     pub fan_out: Option<&'a serde_json::Value>,
     pub headers: HeadersChange,
+    pub oauth: bool,
 }
 
 /// Every stored server, ordered by id.
@@ -62,9 +65,9 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
     let rows = raw::<_, McpServer>(
         &mut *conn,
         "INSERT INTO mcp_server \
-         (id, name, url, enabled, allowed_tools, fan_out, headers, created_by, created_at, \
-          updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+         (id, name, url, enabled, allowed_tools, fan_out, headers, auth, created_by, \
+          created_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $8, now(), now()) \
          ON CONFLICT (id) DO NOTHING \
          RETURNING *",
         vec![
@@ -76,6 +79,7 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
             json_value(server.fan_out),
             bytes_value(server.headers.as_deref()),
             SqlValue::Uuid(by),
+            SqlValue::Text(auth_value(server.oauth).to_string()),
         ],
     )
     .await?;
@@ -83,7 +87,8 @@ pub async fn insert(conn: &mut PgConnection, server: &NewServer<'_>, by: Uuid) -
 }
 
 /// Update; `false` when no server has this id. updated_at = now(). HeadersChange::Keep leaves
-/// headers untouched in one round trip.
+/// headers untouched in one round trip. A new URL or a new auth mode drops the registered OAuth
+/// client and every token: they belong to the old authorization server.
 pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>) -> Result<bool> {
     let (replace_headers, headers) = match &change.headers {
         HeadersChange::Keep => (false, SqlValue::NullBytes),
@@ -92,11 +97,17 @@ pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>
     };
     let rows = raw::<_, McpServer>(
         &mut *conn,
-        "UPDATE mcp_server \
+        "WITH old AS (SELECT url, auth FROM mcp_server WHERE id = $1 FOR UPDATE), \
+         dropped AS (DELETE FROM mcp_oauth_token t USING old \
+             WHERE t.source_id = $1 AND (old.url <> $3 OR old.auth <> $9)) \
+         UPDATE mcp_server s \
          SET name = $2, url = $3, enabled = $4, allowed_tools = $5, fan_out = $6, \
-             headers = CASE WHEN $7 THEN $8 ELSE headers END, updated_at = now() \
-         WHERE id = $1 \
-         RETURNING *",
+             headers = CASE WHEN $7 THEN $8 ELSE s.headers END, auth = $9, \
+             oauth_client = CASE WHEN old.url <> $3 OR old.auth <> $9 THEN NULL \
+                 ELSE s.oauth_client END, \
+             updated_at = now() \
+         FROM old WHERE s.id = $1 \
+         RETURNING s.*",
         vec![
             SqlValue::Text(id.to_string()),
             SqlValue::Text(change.name.to_string()),
@@ -106,6 +117,7 @@ pub async fn update(conn: &mut PgConnection, id: &str, change: &ServerUpdate<'_>
             json_value(change.fan_out),
             SqlValue::Bool(replace_headers),
             headers,
+            SqlValue::Text(auth_value(change.oauth).to_string()),
         ],
     )
     .await?;
@@ -187,6 +199,10 @@ pub async fn convert_legacy_keys(conn: &mut PgConnection, secrets: &SecretBox) -
         converted += 1;
     }
     Ok(converted)
+}
+
+fn auth_value(oauth: bool) -> &'static str {
+    if oauth { "oauth" } else { "headers" }
 }
 
 fn tools_value(tools: Option<&[String]>) -> SqlValue {

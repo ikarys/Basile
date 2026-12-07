@@ -375,7 +375,7 @@ async fn discovery_names_an_unreachable_source() {
 async fn discovery_toolset_is_read_only() {
     let (fx, _) = fx(|_| vec![json!({ "content": "done" })]).await;
     let (toolset, unreachable) =
-        discovery_toolset(&fx.state.precinct(), std::slice::from_ref(&fx.source))
+        discovery_toolset(&fx.state.precinct(), std::slice::from_ref(&fx.source), None)
             .await
             .expect("toolset");
     assert!(unreachable.is_empty());

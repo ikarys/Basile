@@ -2,3 +2,4 @@
 pub mod catalogue;
 pub mod llm;
 pub mod mcp;
+pub mod oauth;

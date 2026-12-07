@@ -3,7 +3,11 @@ import {
   HttpError,
   askableTeams,
   cancelCase,
+  connectOAuth,
+  disconnectOAuth,
   fetchCase,
+  fetchOAuthStatuses,
+  takeOAuthOutcome,
   fetchConnectors,
   fetchEvidence,
   followUp,
@@ -12,6 +16,7 @@ import {
   type Connector,
   type EvidenceView,
   type Me,
+  type OAuthStatus,
   type RunView,
   type StepView,
 } from "./api";
@@ -488,6 +493,48 @@ function budgetLimit(run: RunView): "tool_calls" | "tokens" | "seconds" {
   return "tool_calls";
 }
 
+/** Who the connector's calls run as, and the button to change it; OAuth connectors only. */
+function OAuthAccount({
+  connector,
+  tokens,
+  csrf,
+  onChanged,
+  onError,
+}: {
+  connector: Connector;
+  tokens: OAuthStatus[];
+  csrf: string;
+  onChanged: () => void;
+  onError: (error: unknown) => void;
+}) {
+  const { t } = useI18n();
+  const mine = tokens.find((token) => token.source_id === connector.id && token.owner === "me");
+  const shared = tokens.find(
+    (token) => token.source_id === connector.id && token.owner === "source" && !token.needs_reconnect,
+  );
+  const connect = () => connectOAuth(csrf, connector.id, "me").catch(onError);
+  const button = "text-[13px] text-signal hover:underline";
+  if (mine !== undefined && !mine.needs_reconnect) {
+    return (
+      <button
+        type="button"
+        className={button}
+        onClick={() => disconnectOAuth(csrf, connector.id, "me").then(onChanged, onError)}
+      >
+        {t.caseView.disconnectMine}
+      </button>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-2 text-[13px] text-drift">
+      {mine === undefined && (shared !== undefined ? t.caseView.usingShared : t.caseView.notConnected)}
+      <button type="button" className={button} title={t.caseView.connectMineNotice} onClick={connect}>
+        {mine === undefined ? t.caseView.connectMine : t.caseView.reconnect}
+      </button>
+    </span>
+  );
+}
+
 function ConnectorsPanel({
   available,
   selected,
@@ -496,7 +543,9 @@ function ConnectorsPanel({
   disabled,
   manageHref,
   onNavigate,
+  csrf,
 }: {
+  csrf: string;
   available: Connector[] | null;
   selected: string[];
   removed: string[];
@@ -505,7 +554,21 @@ function ConnectorsPanel({
   manageHref: string | null;
   onNavigate: (path: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, errorMessage } = useI18n();
+  const [tokens, setTokens] = useState<OAuthStatus[]>([]);
+  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
+  const hasOAuth = available?.some((connector) => connector.oauth) === true;
+  const loadTokens = useCallback(() => {
+    fetchOAuthStatuses().then(setTokens, (failure) => setOauthNotice(errorMessage(failure)));
+  }, [errorMessage]);
+  useEffect(() => {
+    const outcome = takeOAuthOutcome();
+    if (outcome === "failed") setOauthNotice(t.mcpServers.oauthFailed);
+    else if (outcome === "denied") setOauthNotice(t.mcpServers.oauthDenied);
+  }, []);
+  useEffect(() => {
+    if (hasOAuth) loadTokens();
+  }, [hasOAuth, loadTokens]);
   if (available === null) return <p className="text-sm text-drift">{t.nav.loading}</p>;
   const notice =
     removed.length > 0 ? (
@@ -536,6 +599,11 @@ function ConnectorsPanel({
   return (
     <div>
       {notice}
+      {oauthNotice && (
+        <p role="status" className="mb-3 text-[13px] text-down">
+          {oauthNotice}
+        </p>
+      )}
       <p className="mb-3 text-[13px] text-drift">{t.caseView.connectorsHint}</p>
       <ul className="space-y-1">
         {available.map((connector) => {
@@ -553,6 +621,17 @@ function ConnectorsPanel({
                   className="h-4 w-4 accent-signal"
                 />
               </label>
+              {connector.oauth && (
+                <div className="px-2 pb-2">
+                  <OAuthAccount
+                    connector={connector}
+                    tokens={tokens}
+                    csrf={csrf}
+                    onChanged={loadTokens}
+                    onError={(failure) => setOauthNotice(errorMessage(failure))}
+                  />
+                </div>
+              )}
             </li>
           );
         })}
@@ -792,6 +871,7 @@ export default function Conversation({
           }
           manageHref={manageHref}
           onNavigate={onOpen}
+          csrf={me.csrf_token}
         />
       ),
     },

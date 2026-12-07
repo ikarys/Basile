@@ -788,7 +788,10 @@ async fn connectors_list_only_usable_sources() {
         .await,
     )
     .await;
-    assert_eq!(listed, json!([{ "id": fx.source, "name": "Fake" }]));
+    assert_eq!(
+        listed,
+        json!([{ "id": fx.source, "name": "Fake", "oauth": false }])
+    );
 
     let viewer = member(&fx.state, fx.team, TeamRole::Viewer).await;
     let response = request(fx.state.clone(), get_with_cookie(&path, &viewer.cookie)).await;

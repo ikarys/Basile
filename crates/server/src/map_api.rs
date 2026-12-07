@@ -69,7 +69,7 @@ async fn start(
     if state.llm.get().is_none() {
         return Err(ApiError::BadRequest("llm_not_configured"));
     }
-    let (question, toolset) = prepare(&state, &connectors)
+    let (question, toolset) = prepare(&state, &connectors, Some(user.user_id))
         .await
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
@@ -78,7 +78,7 @@ async fn start(
         &question,
         &connectors,
         &toolset,
-        user.user_id,
+        (user.user_id, Some(user.user_id)),
         (&user.principal.subject, &user.principal.name),
     )
     .await
@@ -91,12 +91,14 @@ async fn start(
 }
 
 /// The fixed discovery question and the toolset; it calls the sources, so it stays out of any
-/// transaction.
+/// transaction. `requester` is `None` for a scheduled discovery.
 async fn prepare(
     state: &AppState,
     connectors: &[String],
+    requester: Option<Uuid>,
 ) -> anyhow::Result<(String, Vec<ToolSpec>)> {
-    let (toolset, unreachable) = discovery_toolset(&state.precinct(), connectors).await?;
+    let (toolset, unreachable) =
+        discovery_toolset(&state.precinct(), connectors, requester).await?;
     let mut question = format!(
         "Build the environment map for these sources: {}.",
         connectors.join(", ")
@@ -111,13 +113,13 @@ async fn prepare(
 }
 
 /// Create the discovery case, queue its run and audit it as `actor` (subject, name), all in
-/// `tx`.
+/// `tx`. `by` is (created by, requested by); a scheduled discovery has no requester.
 async fn queue(
     tx: &mut PgConnection,
     question: &str,
     connectors: &[String],
     toolset: &[ToolSpec],
-    created_by: Uuid,
+    by: (Uuid, Option<Uuid>),
     actor: (&str, &str),
 ) -> anyhow::Result<(Case, Run)> {
     let budget = settings::load(tx).await?.discovery_budget();
@@ -125,9 +127,10 @@ async fn queue(
         tx,
         question,
         connectors,
-        created_by,
+        by.0,
         serde_json::to_value(toolset)?,
         serde_json::to_value(budget)?,
+        by.1,
     )
     .await?;
     jobs::enqueue(tx, worker::KIND, json!({ "run_id": run.id.0 }), actor.0).await?;
@@ -167,7 +170,7 @@ pub async fn scheduled_discovery(state: &AppState) -> anyhow::Result<Option<Uuid
         return Ok(None);
     }
     connectors.sort();
-    let (question, toolset) = prepare(state, &connectors).await?;
+    let (question, toolset) = prepare(state, &connectors, None).await?;
     let mut tx = basile_store::begin(&state.pool).await?;
     if !cases::discovery_due(&mut tx, hours).await? {
         return Ok(None);
@@ -177,7 +180,7 @@ pub async fn scheduled_discovery(state: &AppState) -> anyhow::Result<Option<Uuid
         &question,
         &connectors,
         &toolset,
-        by,
+        (by, None),
         (SCHEDULER, SCHEDULER),
     )
     .await?;

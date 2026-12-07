@@ -8,8 +8,16 @@ use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::{Peer, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::auth::{AuthClient, AuthorizationManager, CredentialStore};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt};
+use uuid::Uuid;
+
+/// The credential store of one owner of an OAuth source: `None` is the source token, connected
+/// by a platform admin; `Some(user)` is that user's own token.
+pub type OAuthCredentials = Arc<dyn Fn(Option<Uuid>) -> Arc<dyn CredentialStore> + Send + Sync>;
+
+type Sessions = HashMap<Option<Uuid>, RunningService<RoleClient, ()>>;
 
 /// A per-server fan-out declaration: repeat calls of tools that expose `argument` once per value.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -27,8 +35,13 @@ pub struct McpServer {
     headers: Vec<Header>,
     allowed_tools: Option<Vec<String>>,
     fan_out: Option<FanOut>,
-    /// The open session, shared by every clone of this server; `None` until first use.
-    session: Arc<tokio::sync::Mutex<Option<RunningService<RoleClient, ()>>>>,
+    /// Set on an OAuth source, which sends no headers.
+    oauth: Option<OAuthCredentials>,
+    /// Who the calls are made for; see [`McpServer::for_requester`].
+    requester: Option<Uuid>,
+    /// The open sessions, one per token owner (`None`: the source token or the headers), shared
+    /// by every clone of this server.
+    sessions: Arc<tokio::sync::Mutex<Sessions>>,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -40,6 +53,8 @@ impl std::fmt::Debug for McpServer {
             .field("header_names", &self.header_names())
             .field("allowed_tools", &self.allowed_tools)
             .field("fan_out", &self.fan_out)
+            .field("oauth", &self.oauth.is_some())
+            .field("requester", &self.requester)
             .finish()
     }
 }
@@ -182,7 +197,9 @@ pub fn from_yaml(
             headers,
             allowed_tools: entry.allowed_tools,
             fan_out: entry.fan_out,
-            session: Arc::default(),
+            oauth: None,
+            requester: None,
+            sessions: Arc::default(),
         });
     }
 
@@ -265,7 +282,30 @@ impl McpServer {
             headers,
             allowed_tools,
             fan_out,
-            session: Arc::default(),
+            oauth: None,
+            requester: None,
+            sessions: Arc::default(),
+        }
+    }
+
+    /// Make this an OAuth source: each session takes its token from `credentials`.
+    pub fn with_oauth(mut self, credentials: OAuthCredentials) -> Self {
+        self.oauth = Some(credentials);
+        self
+    }
+
+    /// Whether the source authenticates with OAuth.
+    pub fn is_oauth(&self) -> bool {
+        self.oauth.is_some()
+    }
+
+    /// A clone whose calls are made for `user`: on an OAuth source, with the user's own token
+    /// when they connected one, else with the source token. `None` (background runs, admin
+    /// probes) always uses the source token. Sessions stay shared with `self`.
+    pub fn for_requester(&self, user: Option<Uuid>) -> Self {
+        Self {
+            requester: user,
+            ..self.clone()
         }
     }
 
@@ -323,11 +363,30 @@ impl McpServer {
         result
     }
 
-    /// Open the session on first use and reuse it until the transport closes.
-    async fn peer(&self) -> anyhow::Result<(Peer<RoleClient>, bool)> {
-        let mut session = self.session.lock().await;
+    /// The token owner of the next call: the requester when they have a usable token of their
+    /// own, else the source. Headers sources have one owner.
+    async fn owner(&self, sessions: &Sessions) -> Option<Uuid> {
+        let (Some(oauth), Some(user)) = (&self.oauth, self.requester) else {
+            return None;
+        };
+        let open = sessions
+            .get(&Some(user))
+            .is_some_and(|s| !s.peer().is_transport_closed());
+        if open {
+            return Some(user);
+        }
+        match oauth(Some(user)).load().await {
+            Ok(Some(credentials)) if credentials.token_response.is_some() => Some(user),
+            _ => None,
+        }
+    }
 
-        if let Some(service) = session.as_ref() {
+    /// Open the owner's session on first use and reuse it until the transport closes.
+    async fn peer(&self) -> anyhow::Result<(Peer<RoleClient>, bool)> {
+        let mut sessions = self.sessions.lock().await;
+        let owner = self.owner(&sessions).await;
+
+        if let Some(service) = sessions.get(&owner) {
             let peer = service.peer();
             if !peer.is_transport_closed() {
                 return Ok((peer.clone(), true));
@@ -348,20 +407,51 @@ impl McpServer {
         }
         config.custom_headers = custom_headers;
 
-        let transport = StreamableHttpClientTransport::from_config(config);
-        let service = ()
-            .serve(transport)
-            .await
-            .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id))?;
+        let service = match &self.oauth {
+            None => ().serve(StreamableHttpClientTransport::from_config(config)).await,
+            Some(oauth) => {
+                let client = self.auth_client(oauth(owner)).await?;
+                ().serve(StreamableHttpClientTransport::with_client(client, config))
+                    .await
+            }
+        }
+        .map_err(|e| anyhow::anyhow!("mcp server {}: {e}", self.id))?;
 
         let peer = service.peer().clone();
-        *session = Some(service);
+        sessions.insert(owner, service);
         Ok((peer, false))
     }
 
-    /// Drop the stored service so its drop guard cancels the background task.
+    /// An HTTP client that adds the stored token and refreshes it; fails when there is none.
+    async fn auth_client(
+        &self,
+        store: Arc<dyn CredentialStore>,
+    ) -> anyhow::Result<AuthClient<reqwest::Client>> {
+        let mut manager = AuthorizationManager::new_allowing_private_addresses(self.url.as_str())
+            .await
+            .map_err(|e| anyhow::anyhow!("mcp server {}: oauth: {e}", self.id))?;
+        manager.set_credential_store(ArcStore(store));
+        let connected = manager
+            .initialize_from_store()
+            .await
+            .map_err(|e| anyhow::anyhow!("mcp server {}: oauth: {e}", self.id))?;
+        if !connected {
+            anyhow::bail!(
+                "mcp server {}: not connected; connect it on the Sources page",
+                self.id
+            );
+        }
+        Ok(AuthClient::new(reqwest::Client::default(), manager))
+    }
+
+    /// Close every owner's session, so the next call opens one with the current connection.
+    pub async fn reset(&self) {
+        self.drop_session().await;
+    }
+
+    /// Drop the owners' stored services so their drop guards cancel the background tasks.
     async fn drop_session(&self) {
-        self.session.lock().await.take();
+        self.sessions.lock().await.clear();
     }
 
     // A server-answered error leaves the session usable; anything else does not.
@@ -439,6 +529,46 @@ impl McpServer {
 
         serde_json::to_value(&result)
             .map_err(|e| anyhow::anyhow!("mcp server {}: serialize tool result: {e}", self.id))
+    }
+}
+
+/// `set_credential_store` takes a store by value; this lends it a shared one.
+pub(crate) struct ArcStore(pub(crate) Arc<dyn CredentialStore>);
+
+#[async_trait::async_trait]
+impl CredentialStore for ArcStore {
+    async fn load(
+        &self,
+    ) -> Result<Option<rmcp::transport::auth::StoredCredentials>, rmcp::transport::auth::AuthError>
+    {
+        self.0.load().await
+    }
+
+    async fn save(
+        &self,
+        credentials: rmcp::transport::auth::StoredCredentials,
+    ) -> Result<(), rmcp::transport::auth::AuthError> {
+        self.0.save(credentials).await
+    }
+
+    async fn clear(&self) -> Result<(), rmcp::transport::auth::AuthError> {
+        self.0.clear().await
+    }
+
+    async fn on_refresh_token_rejected(
+        &self,
+        credentials: &rmcp::transport::auth::StoredCredentials,
+    ) -> Result<(), rmcp::transport::auth::AuthError> {
+        self.0.on_refresh_token_rejected(credentials).await
+    }
+
+    async fn acquire_refresh_guard(
+        &self,
+    ) -> Result<
+        Option<rmcp::transport::auth::CredentialRefreshGuard>,
+        rmcp::transport::auth::AuthError,
+    > {
+        self.0.acquire_refresh_guard().await
     }
 }
 
@@ -716,8 +846,8 @@ mod tests {
             None,
         );
 
-        assert!(Arc::ptr_eq(&a.session, &b.session));
-        assert!(!Arc::ptr_eq(&a.session, &c.session));
+        assert!(Arc::ptr_eq(&a.sessions, &b.sessions));
+        assert!(!Arc::ptr_eq(&a.sessions, &c.sessions));
     }
 
     #[tokio::test]

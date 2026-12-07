@@ -12,7 +12,11 @@ pub struct Entry {
     pub description: String,
     pub category: Category,
     pub url: String,
+    #[serde(default)]
     pub headers: Vec<HeaderField>,
+    /// The server authenticates with OAuth: the admin connects it after adding it.
+    #[serde(default)]
+    pub oauth: bool,
 }
 
 /// A header the operator supplies a value for; `prefix` (for example `Bearer `) is prepended

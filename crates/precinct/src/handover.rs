@@ -55,7 +55,7 @@ pub async fn after(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let toolset = snapshot_toolset(p, team_id, &connectors).await?;
+    let toolset = snapshot_toolset(p, team_id, &connectors, None).await?;
     let toolset = with_memory_tools(toolset, &connectors, investigator.tool_kit);
     let map = map_for(p, &connectors).await?;
 
@@ -80,6 +80,7 @@ pub async fn after(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         &map,
         &leads,
         false,
+        None,
     )
     .await?
     else {

@@ -159,9 +159,56 @@ pub struct McpServer {
     pub api_key: Option<FieldBytes>,
     /// `secret_box` ciphertext of the JSON `Vec<basile_domain::headers::Header>`, bound to `id`.
     pub headers: Option<FieldBytes>,
+    /// `headers` or `oauth`; an OAuth source stores no headers.
+    #[field(default = "'headers'")]
+    pub auth: FieldVarchar<1, 16>,
+    /// `secret_box` ciphertext of the JSON `mcp_oauth::OAuthClient` registered at the first
+    /// connect, bound to `id`; cleared with every token when the URL changes.
+    pub oauth_client: Option<FieldBytes>,
     pub created_by: Option<FieldUuid>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
+}
+
+/// An OAuth connect in progress, keyed by the SHA-256 of its `state`; used once, within
+/// 10 minutes. `source_id` cascades from `mcp_server`, which `ForeignKey` (UUID only) cannot
+/// express; the migration carries it.
+#[derive(Model, Clone, Debug)]
+#[model(table = "mcp_oauth_state")]
+pub struct McpOauthState {
+    #[field(primary_key)]
+    pub state_hash: FieldVarchar<64, 64>,
+    pub source_id: FieldVarchar<1, 64>,
+    /// Whose token the connect stores: `None` for the source token.
+    #[field(on_delete = "cascade")]
+    pub owner: Option<ForeignKey<AppUser>>,
+    /// The user who started the connect; only their session may complete it.
+    #[field(on_delete = "cascade")]
+    pub started_by: ForeignKey<AppUser>,
+    /// `secret_box` ciphertext of rmcp's `StoredAuthorizationState` (the PKCE verifier).
+    pub pkce: FieldBytes,
+    pub return_to: FieldVarchar<1, 512>,
+    pub created_at: FieldDateTime,
+}
+
+/// The OAuth token of one owner of a source: `user_id` NULL is the source token. Unique per
+/// (source, owner) with NULLs not distinct, and `source_id` cascades from `mcp_server`; the
+/// migration carries both.
+#[derive(Model, Clone, Debug)]
+#[model(table = "mcp_oauth_token")]
+pub struct McpOauthToken {
+    pub id: FieldUuid,
+    pub source_id: FieldVarchar<1, 64>,
+    #[field(on_delete = "cascade")]
+    pub user_id: Option<ForeignKey<AppUser>>,
+    /// `secret_box` ciphertext of rmcp's `StoredCredentials`, bound to source and owner.
+    pub credentials: FieldBytes,
+    #[field(on_delete = "set_null")]
+    pub connected_by: Option<ForeignKey<AppUser>>,
+    pub connected_at: FieldDateTime,
+    /// Set when the authorization server rejected the refresh token.
+    #[field(default = "false")]
+    pub needs_reconnect: FieldBool,
 }
 
 /// The model connection set from the UI: one row, `id` is always true.
@@ -233,6 +280,10 @@ pub struct Run {
     pub error: Option<FieldText>,
     /// Kind of the component that drives the run; `None` means the case's own kind.
     pub component: Option<FieldVarchar<1, 24>>,
+    /// Who asked for the run; `None` for alert, handover and scheduled runs. An OAuth source is
+    /// called with this user's token when they connected one.
+    #[field(on_delete = "set_null")]
+    pub requested_by: Option<ForeignKey<AppUser>>,
     pub created_at: FieldDateTime,
     pub updated_at: FieldDateTime,
 }

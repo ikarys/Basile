@@ -11,6 +11,7 @@ pub mod detective;
 pub mod error;
 pub mod local_auth;
 pub mod map_api;
+pub mod mcp_oauth;
 pub mod mcp_reload;
 mod mcp_servers_api;
 pub mod metrics;
@@ -99,6 +100,7 @@ pub fn app(state: AppState) -> Router {
         .merge(map_api::routes())
         .merge(settings_api::routes())
         .merge(mcp_servers_api::routes())
+        .merge(mcp_oauth::routes())
         .merge(model::routes())
         .merge(recipes_api::routes())
         .merge(proposals_api::routes())

@@ -13,7 +13,15 @@ pub async fn reload(state: &crate::AppState) -> anyhow::Result<()> {
     let servers: Vec<McpServer> = rows
         .iter()
         .filter(|row| row.enabled.0)
-        .filter_map(|row| to_server(row, state.config.secrets.as_ref()))
+        .filter_map(|row| {
+            let server = to_server(row, state.config.secrets.as_ref())?;
+            Some(if &*row.auth == "oauth" {
+                let credentials = crate::mcp_oauth::credentials(state, &server.id);
+                server.with_oauth(credentials)
+            } else {
+                server
+            })
+        })
         .collect();
     state.mcp.set_db(servers);
     Ok(())

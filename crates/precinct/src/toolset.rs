@@ -242,11 +242,13 @@ pub async fn available_connectors(
 /// team layer and read-only mode all allow, and that the source lists right now. Sorted by name
 /// so the prompt prefix is stable. No `connectors` means no tools.
 ///
-/// A source that cannot be reached is left out; the run then simply has fewer tools.
+/// A source that cannot be reached, or an OAuth source with no usable connection for
+/// `requester` (their own, else the shared one), is left out; the run then simply has fewer tools.
 pub async fn snapshot_toolset(
     p: &Precinct,
     team_id: Uuid,
     connectors: &[String],
+    requester: Option<Uuid>,
 ) -> anyhow::Result<Vec<ToolSpec>> {
     let mut specs = Vec::new();
     for server in p
@@ -258,7 +260,7 @@ pub async fn snapshot_toolset(
         let Some(allowed) = effective_tools(p, team_id, &server.id).await? else {
             continue;
         };
-        match server.list_tools().await {
+        match server.for_requester(requester).list_tools().await {
             Ok(listed) => specs.extend(build_specs(&server.id, listed, &allowed)),
             Err(_) => {
                 tracing::warn!(source = %server.id, "source unreachable, left out of the toolset")
@@ -272,10 +274,11 @@ pub async fn snapshot_toolset(
 /// The tools of a discovery run: per chosen source, the read-only tools the platform ceiling
 /// allows (read-only is forced whatever the global mode, since discovery only observes) and the
 /// source lists right now, plus the discovery memory tools, sorted by name. The second value is
-/// the chosen sources that could not be listed.
+/// the chosen sources that could not be listed, `requester` as in `snapshot_toolset`.
 pub async fn discovery_toolset(
     p: &Precinct,
     connectors: &[String],
+    requester: Option<Uuid>,
 ) -> anyhow::Result<(Vec<ToolSpec>, Vec<String>)> {
     let mut specs = Vec::new();
     let mut unreachable = Vec::new();
@@ -298,7 +301,7 @@ pub async fn discovery_toolset(
         if allowed.is_empty() {
             continue;
         }
-        match server.list_tools().await {
+        match server.for_requester(requester).list_tools().await {
             Ok(listed) => specs.extend(build_specs(&server.id, listed, &allowed)),
             Err(_) => {
                 tracing::warn!(source = %server.id, "source unreachable, left out of the discovery");

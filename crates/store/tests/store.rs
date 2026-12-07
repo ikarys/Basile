@@ -1173,6 +1173,7 @@ async fn add_run_in_tx(
         "",
         "",
         false,
+        None,
     )
     .await
     .unwrap();
@@ -1307,9 +1308,10 @@ async fn discovery_case_needs_no_team() {
     let mut conn = pool.acquire().await.unwrap();
     let (_, user, _, _) = fresh_case(&mut conn).await;
 
-    let (case, run) = cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}))
-        .await
-        .unwrap();
+    let (case, run) =
+        cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}), None)
+            .await
+            .unwrap();
     assert!(case.team_id.is_none());
     assert_eq!(&*case.kind, "discovery");
     assert_eq!(&*run.status, "queued");
@@ -1339,9 +1341,10 @@ async fn discovery_cases_stay_out_of_team_lists() {
         .iter()
         .map(|t| t.id.0)
         .collect();
-    let (case, _) = cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}))
-        .await
-        .unwrap();
+    let (case, _) =
+        cases::create_discovery(&mut conn, "map it", &[], user, json!([]), json!({}), None)
+            .await
+            .unwrap();
 
     let listed = cases::list_for_teams(&mut conn, &team_ids, 10_000)
         .await
@@ -1947,6 +1950,7 @@ async fn question_payload_carries_leads() {
         "MAP",
         "L-1 open",
         false,
+        None,
     )
     .await
     .unwrap();

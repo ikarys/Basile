@@ -27,6 +27,7 @@ async fn insert_get_list_round_trip() {
         allowed_tools: Some(&tools),
         fan_out: Some(&fan_out),
         headers: Some(vec![1, 2, 3]),
+        oauth: false,
     };
 
     assert!(
@@ -70,6 +71,7 @@ async fn insert_refuses_a_taken_id() {
         allowed_tools: None,
         fan_out: None,
         headers: None,
+        oauth: false,
     };
 
     assert!(
@@ -97,6 +99,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         allowed_tools: None,
         fan_out: None,
         headers: Some(vec![1, 2, 3]),
+        oauth: false,
     };
     assert!(
         mcp_servers::insert(&mut conn, &server, Uuid::new_v4())
@@ -111,6 +114,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         allowed_tools: None,
         fan_out: None,
         headers: mcp_servers::HeadersChange::Keep,
+        oauth: false,
     };
     assert!(mcp_servers::update(&mut conn, &id, &keep).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
@@ -127,6 +131,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         allowed_tools: None,
         fan_out: None,
         headers: mcp_servers::HeadersChange::Set(vec![9]),
+        oauth: false,
     };
     assert!(mcp_servers::update(&mut conn, &id, &set).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
@@ -139,6 +144,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         allowed_tools: None,
         fan_out: None,
         headers: mcp_servers::HeadersChange::Remove,
+        oauth: false,
     };
     assert!(mcp_servers::update(&mut conn, &id, &remove).await.unwrap());
     let got = mcp_servers::get(&mut conn, &id).await.unwrap().unwrap();
@@ -151,6 +157,7 @@ async fn update_keeps_removes_or_sets_the_key() {
         allowed_tools: None,
         fan_out: None,
         headers: mcp_servers::HeadersChange::Keep,
+        oauth: false,
     };
     assert!(
         !mcp_servers::update(&mut conn, "t-unknown", &unknown)
@@ -172,6 +179,7 @@ async fn delete_removes_policies_and_tools() {
         allowed_tools: None,
         fan_out: None,
         headers: None,
+        oauth: false,
     };
     assert!(
         mcp_servers::insert(&mut conn, &server, Uuid::new_v4())

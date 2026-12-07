@@ -54,6 +54,9 @@ struct ServerForm {
     fan_out: Option<FanOut>,
     #[serde(default)]
     headers: Vec<Header>,
+    /// Authenticate with OAuth (connected afterwards) instead of headers.
+    #[serde(default)]
+    oauth: bool,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +73,9 @@ struct ServerEdit {
     /// `None` keeps the stored headers.
     #[serde(default)]
     headers: Option<Vec<Header>>,
+    /// `None` keeps the stored mode. Changing it drops the OAuth client and tokens.
+    #[serde(default)]
+    oauth: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +183,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "allowed_tools": server.allowed_tools(),
             "fan_out": server.fan_out(),
             "header_names": server.header_names(),
+            "auth": "headers",
             "source": "file",
         }));
     }
@@ -207,6 +214,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Jso
             "fan_out": fan_out,
             "header_names": header_names,
             "headers_unreadable": headers_unreadable,
+            "auth": row.auth.to_string(),
             "source": "database",
         }));
     }
@@ -230,6 +238,9 @@ async fn create(
     )?;
     if state.mcp.is_file(&form.id) {
         return Err(ApiError::Conflict("already_exists"));
+    }
+    if form.oauth && !form.headers.is_empty() {
+        return Err(ApiError::BadRequest("invalid_input"));
     }
     let headers =
         basile_domain::headers::merge(&[], &form.headers).map_err(ApiError::BadRequest)?;
@@ -259,6 +270,7 @@ async fn create(
             allowed_tools: form.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
             headers: sealed,
+            oauth: form.oauth,
         },
         user.user_id,
     )
@@ -281,6 +293,7 @@ async fn create(
                 "enabled": form.enabled,
                 "fan_out": fan_out,
                 "headers": header_names,
+                "oauth": form.oauth,
             }),
         },
     )
@@ -295,6 +308,7 @@ async fn create(
         "allowed_tools": form.allowed_tools,
         "fan_out": fan_out,
         "header_names": header_names,
+        "auth": if form.oauth { "oauth" } else { "headers" },
         "source": "database",
     });
     Ok((StatusCode::CREATED, Json(view)))
@@ -319,6 +333,16 @@ async fn update(
         body.allowed_tools.as_deref(),
         body.fan_out.as_ref(),
     )?;
+    let current = {
+        let mut conn = basile_store::acquire(&state.pool).await?;
+        mcp_servers::get(&mut conn, &id)
+            .await?
+            .ok_or(ApiError::NotFound)?
+    };
+    let oauth = body.oauth.unwrap_or(&*current.auth == "oauth");
+    if oauth && body.headers.as_ref().is_some_and(|h| !h.is_empty()) {
+        return Err(ApiError::BadRequest("invalid_input"));
+    }
     // Read the submitted names before the match moves `body.headers` out of the body.
     let header_names: Vec<String> = body
         .headers
@@ -326,13 +350,11 @@ async fn update(
         .map(|headers| headers.iter().map(|h| h.name.clone()).collect())
         .unwrap_or_default();
     let headers_change = match body.headers {
+        // An OAuth source sends no headers.
+        _ if oauth => HeadersChange::Remove,
         None => HeadersChange::Keep,
         Some(edit) => {
-            let mut conn = basile_store::acquire(&state.pool).await?;
-            let row = mcp_servers::get(&mut conn, &id)
-                .await?
-                .ok_or(ApiError::NotFound)?;
-            let stored = match (&row.headers, state.config.secrets.as_ref()) {
+            let stored = match (&current.headers, state.config.secrets.as_ref()) {
                 (None, _) => Vec::new(),
                 (Some(bytes), Some(secrets)) => {
                     basile_store::mcp_servers::open_headers(secrets, &id, &bytes.0)
@@ -376,6 +398,7 @@ async fn update(
             allowed_tools: body.allowed_tools.as_deref(),
             fan_out: fan_out.as_ref(),
             headers: headers_change,
+            oauth,
         },
     )
     .await?;
@@ -398,6 +421,7 @@ async fn update(
                 "fan_out": fan_out,
                 "headers": header_names,
                 "headers_change": headers_status,
+                "oauth": oauth,
             }),
         },
     )
@@ -472,10 +496,13 @@ async fn test(
             names.sort();
             Ok(Json(json!({ "ok": true, "tools": names })))
         }
+        // A source that publishes OAuth metadata can be switched to OAuth instead of headers.
         Err(error) => Ok(Json(json!({
             "ok": false,
             "tools": [],
             "error": crate::connections::short_error(&error),
+            "oauth_available": !server.is_oauth()
+                && basile_connectors::oauth::offered(&server.url).await,
         }))),
     }
 }

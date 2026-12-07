@@ -6,11 +6,16 @@ import type {
   McpServerTest,
   McpServerView,
   Me,
+  OAuthStatus,
 } from "./api";
 import {
+  connectOAuth,
   createMcpServer,
   deleteMcpServer,
+  disconnectOAuth,
   fetchMcpServers,
+  fetchOAuthStatuses,
+  takeOAuthOutcome,
   testMcpServer,
   updateMcpServer,
   HttpError,
@@ -67,20 +72,43 @@ function parseAllowedTools(value: string): string[] | null {
   return lines.length === 0 ? null : lines;
 }
 
+function OAuthChip({ token }: { token: OAuthStatus | undefined }) {
+  const { t } = useI18n();
+  if (token === undefined) {
+    return <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">{t.mcpServers.notConnected}</span>;
+  }
+  if (token.needs_reconnect) {
+    return <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">{t.mcpServers.reconnect}</span>;
+  }
+  return (
+    <span className="rounded-full bg-up/10 px-2 py-0.5 text-xs text-up">
+      {t.mcpServers.connectedBy(token.connected_by ?? "?")}
+    </span>
+  );
+}
+
 function ServerCard({
   server,
   me,
+  token,
   testResult,
   onTest,
   onEdit,
+  onUseOAuth,
+  onConnect,
+  onDisconnect,
   onDelete,
   onToggle,
 }: {
   server: McpServerView;
   me: Me;
+  token: OAuthStatus | undefined;
   testResult: McpServerTest | "running" | undefined;
   onTest: () => void;
   onEdit: () => void;
+  onUseOAuth: () => void;
+  onConnect: () => void;
+  onDisconnect: () => void;
   onDelete: () => void;
   onToggle: (enabled: boolean) => void;
 }) {
@@ -107,6 +135,7 @@ function ServerCard({
                 {t.mcpServers.headersChip(server.header_names.join(", "))}
               </span>
             )}
+            {server.auth === "oauth" && <OAuthChip token={token} />}
             {server.headers_unreadable === true && (
               <span className="rounded-full bg-down/10 px-2 py-0.5 text-xs text-down">
                 {t.mcpServers.headersUnreadable}
@@ -146,6 +175,23 @@ function ServerCard({
               >
                 {t.mcpServers.policy}
               </button>
+            )}
+            {server.auth === "oauth" && (
+              <>
+                <button
+                  type="button"
+                  onClick={onConnect}
+                  title={t.mcpServers.connectNotice}
+                  className={SECONDARY_BUTTON}
+                >
+                  {token?.needs_reconnect ? t.mcpServers.reconnect : t.mcpServers.connectForEveryone}
+                </button>
+                {token !== undefined && (
+                  <button type="button" onClick={onDisconnect} className={SECONDARY_BUTTON}>
+                    {t.mcpServers.disconnect}
+                  </button>
+                )}
+              </>
             )}
             {server.source === "database" && (
               <>
@@ -198,6 +244,15 @@ function ServerCard({
               ) : (
                 <p className="text-[13px] text-down">
                   {t.mcpServers.testFailed}: {testResult.error ?? t.mcpServers.requestFailed}
+                  {testResult.oauth_available && server.source === "database" && (
+                    <>
+                      {" "}
+                      {t.mcpServers.oauthOffered}{" "}
+                      <button type="button" onClick={onUseOAuth} className="text-signal hover:underline">
+                        {t.mcpServers.useOauth}
+                      </button>
+                    </>
+                  )}
                 </p>
               )}
             </div>
@@ -235,6 +290,8 @@ export default function McpServers({
 }) {
   const { t, errorMessage } = useI18n();
   const [servers, setServers] = useState<McpServerView[] | null>(null);
+  const [tokens, setTokens] = useState<OAuthStatus[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<"all" | "on" | "off">("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -251,6 +308,7 @@ export default function McpServers({
   const [fanOutArgument, setFanOutArgument] = useState("");
   const [fanOutValues, setFanOutValues] = useState("");
   const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
+  const [oauth, setOauth] = useState(false);
   const [fromCatalogue, setFromCatalogue] = useState<CatalogueEntry | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -268,8 +326,12 @@ export default function McpServers({
     setListError(null);
 
     try {
-      const data = await fetchMcpServers(controller.signal);
+      const [data, statuses] = await Promise.all([
+        fetchMcpServers(controller.signal),
+        fetchOAuthStatuses(controller.signal),
+      ]);
       setServers(data);
+      setTokens(statuses.filter((status) => status.owner === "source"));
       setTestResults({});
     } catch (error) {
       if (!isAbortError(error)) {
@@ -281,6 +343,13 @@ export default function McpServers({
       }
     }
   }, [t.mcpServers.loadError]);
+
+  useEffect(() => {
+    const outcome = takeOAuthOutcome();
+    if (outcome === "connected") setNotice(t.mcpServers.oauthConnected);
+    else if (outcome === "failed") setListError(t.mcpServers.oauthFailed);
+    else if (outcome === "denied") setListError(t.mcpServers.oauthDenied);
+  }, []);
 
   useEffect(() => {
     loadServers();
@@ -300,6 +369,7 @@ export default function McpServers({
     setFanOutArgument("");
     setFanOutValues("");
     setHeaderRows([]);
+    setOauth(false);
     setFromCatalogue(null);
     setFormError(null);
     setFormTestResult(null);
@@ -315,6 +385,7 @@ export default function McpServers({
     setFanOutArgument(server.fan_out?.argument ?? "");
     setFanOutValues(server.fan_out?.values.join("\n") ?? "");
     setHeaderRows(server.header_names.map((headerName) => ({ name: headerName, value: "" })));
+    setOauth(server.auth === "oauth");
     setFromCatalogue(null);
     setFormError(null);
     setFormTestResult(null);
@@ -326,6 +397,7 @@ export default function McpServers({
     setFromCatalogue(entry);
     setName(entry.name);
     setUrl(entry.url);
+    setOauth(entry.oauth === true);
     setHeaderRows(
       entry.headers.map((header) => ({
         name: header.name,
@@ -357,6 +429,23 @@ export default function McpServers({
         ...previous,
         [server.id]: { ok: false, tools: [], error: message },
       }));
+    }
+  };
+
+  const handleConnect = async (server: McpServerView) => {
+    try {
+      await connectOAuth(me.csrf_token, server.id, "source");
+    } catch (error) {
+      setListError(error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed);
+    }
+  };
+
+  const handleDisconnect = async (server: McpServerView) => {
+    try {
+      await disconnectOAuth(me.csrf_token, server.id, "source");
+      await loadServers();
+    } catch (error) {
+      setListError(error instanceof HttpError ? errorMessage(error) : t.mcpServers.requestFailed);
     }
   };
 
@@ -396,7 +485,7 @@ export default function McpServers({
   const storedNames = form?.mode === "edit" ? form.server.header_names : [];
 
   const buildForm = (): McpServerForm | null => {
-    const headers = headersToSend(headerRows, storedNames);
+    const headers = oauth ? [] : headersToSend(headerRows, storedNames);
     if (headers === "missing") {
       setFormError(t.mcpServers.headerRequired);
       return null;
@@ -414,6 +503,7 @@ export default function McpServers({
           }
         : null,
       headers,
+      oauth,
     };
   };
 
@@ -463,7 +553,9 @@ export default function McpServers({
       form.mode === "edit" && headerRows.length === form.server.header_names.length;
     let target: { id: string } | { url: string; headers: McpHeader[] };
 
-    if (form.mode === "edit" && allEmpty && noneRemoved) {
+    if (oauth) {
+      target = { url: url.trim(), headers: [] };
+    } else if (form.mode === "edit" && allEmpty && noneRemoved) {
       target = { id: form.server.id };
     } else {
       const headers = headersToSend(headerRows, storedNames);
@@ -569,6 +661,11 @@ export default function McpServers({
       )}
 
       {listError && <div className={`mt-4 ${ERROR_BOX}`}>{listError}</div>}
+      {notice && (
+        <p role="status" className="mt-4 text-sm text-up">
+          {notice}
+        </p>
+      )}
 
       {form && (
         <form
@@ -631,13 +728,22 @@ export default function McpServers({
               />
             </div>
 
+            <div className="flex items-center gap-3 sm:col-span-2">
+              <Switch checked={oauth} label={t.mcpServers.oauth} onChange={setOauth} />
+              <span className="text-[13px] text-drift">{t.mcpServers.oauth}</span>
+            </div>
+
             <div className="sm:col-span-2">
-              <HeaderFields
-                rows={headerRows}
-                onChange={setHeaderRows}
-                fixedNames={fromCatalogue !== null}
-                stored={storedNames}
-              />
+              {oauth ? (
+                <p className="text-[13px] text-drift">{t.mcpServers.oauthHint}</p>
+              ) : (
+                <HeaderFields
+                  rows={headerRows}
+                  onChange={setHeaderRows}
+                  fixedNames={fromCatalogue !== null}
+                  stored={storedNames}
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-3 sm:col-span-2">
@@ -714,6 +820,15 @@ export default function McpServers({
               ) : (
                 <p className="text-[13px] text-down">
                   {t.mcpServers.testFailed}: {formTestResult.error ?? t.mcpServers.requestFailed}
+                  {formTestResult.oauth_available && !oauth && (
+                    <>
+                      {" "}
+                      {t.mcpServers.oauthOffered}{" "}
+                      <button type="button" onClick={() => setOauth(true)} className="text-signal hover:underline">
+                        {t.mcpServers.useOauth}
+                      </button>
+                    </>
+                  )}
                 </p>
               )}
             </div>
@@ -763,9 +878,16 @@ export default function McpServers({
                     key={server.id}
                     server={server}
                     me={me}
+                    token={tokens.find((token) => token.source_id === server.id)}
                     testResult={testResults[server.id]}
                     onTest={() => handleTestServer(server)}
                     onEdit={() => openEdit(server)}
+                    onUseOAuth={() => {
+                      openEdit(server);
+                      setOauth(true);
+                    }}
+                    onConnect={() => void handleConnect(server)}
+                    onDisconnect={() => void handleDisconnect(server)}
                     onDelete={() => handleDelete(server)}
                     onToggle={(on) => void handleToggle(server, on)}
                   />

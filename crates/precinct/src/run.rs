@@ -110,6 +110,8 @@ struct Ctx<'a> {
     /// The case's team; `None` for a discovery case, which has no archives.
     team_id: Option<Uuid>,
     actor: String,
+    /// Who asked for the run; an OAuth source then uses their own connection when they have one.
+    requested_by: Option<Uuid>,
     /// The system prompt of the case kind followed by the catalog of the run's source tools.
     system: String,
     /// The declaration's prompts, kept for the pipeline's plan call and synthesis.
@@ -205,6 +207,7 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         run_id,
         case_id,
         actor,
+        requested_by: run.requested_by.as_ref().map(|u| u.0),
         system,
         system_prompt: declaration.system_prompt,
         pipeline: declaration.pipeline,
@@ -867,9 +870,22 @@ impl Ctx<'_> {
     /// A timestamp argument later than now is sent as now.
     async fn gateway(&mut self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
         let arguments = &clamp_future(arguments, OffsetDateTime::now_utc());
+        let server = self
+            .p
+            .mcp
+            .snapshot()
+            .iter()
+            .find(|s| s.id == spec.source)
+            .map(|s| s.for_requester(self.requested_by));
+        // An answer through a person's own OAuth connection carries their rights: it is cached
+        // for them only.
+        let cache_source = match (&server, self.requested_by) {
+            (Some(server), Some(user)) if server.is_oauth() => format!("{}@{user}", spec.source),
+            _ => spec.source.clone(),
+        };
         let cache_key = spec.read.then(|| {
             cache::key(
-                &spec.source,
+                &cache_source,
                 &spec.tool,
                 arguments,
                 OffsetDateTime::now_utc(),
@@ -890,7 +906,7 @@ impl Ctx<'_> {
         }
 
         let args = arguments.as_object().cloned().unwrap_or_default();
-        let outcome = match self.p.mcp.snapshot().iter().find(|s| s.id == spec.source) {
+        let outcome = match &server {
             Some(server) => server.call_tool(&spec.tool, args).await,
             None => Err(anyhow::anyhow!("unknown source")),
         };

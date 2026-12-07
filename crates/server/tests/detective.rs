@@ -205,6 +205,7 @@ async fn snapshot(fx: &Fx) -> Vec<basile_precinct::toolset::ToolSpec> {
         &fx.state.precinct(),
         fx.team,
         std::slice::from_ref(&fx.source),
+        None,
     )
     .await
     .expect("snapshot")
@@ -1426,6 +1427,7 @@ async fn add_turn(fx: &Fx, run_id: Uuid, keep_sources: bool, chat: bool) -> Uuid
         "",
         "",
         chat,
+        None,
     )
     .await
     .expect("add run")
@@ -3034,7 +3036,7 @@ async fn snapshot_toolset_honours_read_only_mode() {
         ..base.clone()
     };
     let locked = names(
-        snapshot_toolset(&read_only, fx.team, &connectors)
+        snapshot_toolset(&read_only, fx.team, &connectors, None)
             .await
             .expect("snapshot"),
     );
@@ -3045,7 +3047,7 @@ async fn snapshot_toolset_honours_read_only_mode() {
         ..base
     };
     let open_names = names(
-        snapshot_toolset(&writable, fx.team, &connectors)
+        snapshot_toolset(&writable, fx.team, &connectors, None)
             .await
             .expect("snapshot"),
     );
@@ -3585,6 +3587,7 @@ async fn discovery_result_has_cooccurrence_block() {
     let (toolset, _) = basile_precinct::toolset::discovery_toolset(
         &fx.state.precinct(),
         std::slice::from_ref(&fx.source),
+        None,
     )
     .await
     .expect("toolset");
@@ -3596,6 +3599,7 @@ async fn discovery_result_has_cooccurrence_block() {
         fx.user,
         serde_json::to_value(&toolset).expect("json"),
         serde_json::to_value(Budget::DEFAULT).expect("json"),
+        None,
     )
     .await
     .expect("create");
@@ -4052,6 +4056,7 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
     let (toolset, _) = basile_precinct::toolset::discovery_toolset(
         &fx.state.precinct(),
         std::slice::from_ref(&fx.source),
+        None,
     )
     .await
     .expect("toolset");
@@ -4063,6 +4068,7 @@ async fn discovery_learns_relations_then_investigation_shows_capped_confidence()
         fx.user,
         serde_json::to_value(&toolset).expect("json"),
         serde_json::to_value(Budget::DEFAULT).expect("json"),
+        None,
     )
     .await
     .expect("create");

@@ -51,6 +51,8 @@ pub enum AuditAction {
     McpServerCreated,
     McpServerUpdated,
     McpServerDeleted,
+    McpOauthConnected,
+    McpOauthDisconnected,
     RecipeCreated,
     RecipeUpdated,
     RecipeDeleted,
@@ -96,6 +98,8 @@ impl AuditAction {
             Self::McpServerCreated => "mcp_server.created",
             Self::McpServerUpdated => "mcp_server.updated",
             Self::McpServerDeleted => "mcp_server.deleted",
+            Self::McpOauthConnected => "mcp_oauth.connected",
+            Self::McpOauthDisconnected => "mcp_oauth.disconnected",
             Self::RecipeCreated => "recipe.created",
             Self::RecipeUpdated => "recipe.updated",
             Self::RecipeDeleted => "recipe.deleted",
@@ -232,6 +236,14 @@ mod tests {
         assert_eq!(AuditAction::McpServerCreated.as_str(), "mcp_server.created");
         assert_eq!(AuditAction::McpServerUpdated.as_str(), "mcp_server.updated");
         assert_eq!(AuditAction::McpServerDeleted.as_str(), "mcp_server.deleted");
+        assert_eq!(
+            AuditAction::McpOauthConnected.as_str(),
+            "mcp_oauth.connected"
+        );
+        assert_eq!(
+            AuditAction::McpOauthDisconnected.as_str(),
+            "mcp_oauth.disconnected"
+        );
         assert_eq!(AuditAction::RecipeCreated.as_str(), "recipe.created");
         assert_eq!(AuditAction::RecipeUpdated.as_str(), "recipe.updated");
         assert_eq!(AuditAction::RecipeDeleted.as_str(), "recipe.deleted");

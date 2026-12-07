@@ -440,6 +440,7 @@ export interface McpServerView {
   fan_out: { argument: string; values: string[] } | null;
   header_names: string[];
   headers_unreadable?: boolean;
+  auth: "headers" | "oauth";
   source: "file" | "database";
 }
 
@@ -455,6 +456,8 @@ export interface McpServerForm {
   allowed_tools: string[] | null;
   fan_out: { argument: string; values: string[] } | null;
   headers?: McpHeader[];
+  /** Omitted on edit keeps the stored mode; switching drops the OAuth connections. */
+  oauth?: boolean;
 }
 
 /** Connection test result; `tools` is only meaningful when `ok` is true. */
@@ -462,6 +465,8 @@ export interface McpServerTest {
   ok: boolean;
   tools: string[];
   error?: string;
+  /** The server answered with OAuth metadata: it can be switched to OAuth. */
+  oauth_available?: boolean;
 }
 
 /** Reads the MCP server list; the signal aborts the request on unmount. */
@@ -501,6 +506,45 @@ export interface CatalogueEntry {
   category: "observability" | "kubernetes" | "deployment" | "cloud" | "alerting" | "code" | "docs";
   url: string;
   headers: CatalogueHeader[];
+  oauth?: boolean;
+}
+
+/** One stored OAuth token: the shared one (`source`) or the caller's own (`me`); never the token. */
+export interface OAuthStatus {
+  source_id: string;
+  owner: "source" | "me";
+  connected_by: string | null;
+  connected_at: string;
+  needs_reconnect: boolean;
+}
+
+export const fetchOAuthStatuses = (signal?: AbortSignal) =>
+  getJson<OAuthStatus[]>("/api/mcp-oauth", signal);
+
+/** Starts a connect and sends the browser to the authorization server; it comes back here. */
+export async function connectOAuth(csrf: string, source: string, owner: "source" | "me") {
+  const back = new URL(window.location.href);
+  back.searchParams.delete("oauth");
+  const { authorization_url } = await send<{ authorization_url: string }>(
+    "POST",
+    `/api/mcp-servers/${encodeURIComponent(source)}/oauth/start`,
+    csrf,
+    { owner, return_to: back.pathname + back.search },
+  );
+  window.location.assign(authorization_url);
+}
+
+export const disconnectOAuth = (csrf: string, source: string, owner: "source" | "me") =>
+  send("DELETE", `/api/mcp-servers/${encodeURIComponent(source)}/oauth/${owner}`, csrf);
+
+/** Reads and clears the `?oauth=` outcome the callback appended. */
+export function takeOAuthOutcome(): "connected" | "failed" | "denied" | null {
+  const url = new URL(window.location.href);
+  const outcome = url.searchParams.get("oauth");
+  if (outcome !== "connected" && outcome !== "failed" && outcome !== "denied") return null;
+  url.searchParams.delete("oauth");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  return outcome;
 }
 
 /** Reads the connector catalogue (platform admin only). */
@@ -676,6 +720,7 @@ export const fetchEvidence = (id: number, signal?: AbortSignal) =>
 export interface Connector {
   id: string;
   name: string;
+  oauth: boolean;
 }
 export const fetchConnectors = (teamId: string, signal?: AbortSignal) =>
   getJson<Connector[]>(`/api/teams/${encodeURIComponent(teamId)}/connectors`, signal);

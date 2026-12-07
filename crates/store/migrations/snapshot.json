@@ -1,6 +1,6 @@
 {
   "tables": {
-    "job": {
+    "mcp_oauth_token": {
       "columns": [
         {
           "name": "id",
@@ -13,8 +13,8 @@
           "references": null
         },
         {
-          "name": "kind",
-          "col_type": "varchar(100)",
+          "name": "source_id",
+          "col_type": "varchar(64)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -23,8 +23,22 @@
           "references": null
         },
         {
-          "name": "payload",
-          "col_type": "jsonb",
+          "name": "user_id",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "credentials",
+          "col_type": "bytea",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -33,27 +47,21 @@
           "references": null
         },
         {
-          "name": "status",
-          "col_type": "varchar(20)",
-          "nullable": false,
+          "name": "connected_by",
+          "col_type": "uuid",
+          "nullable": true,
           "primary_key": false,
           "unique": false,
           "default": null,
-          "index": false,
-          "references": null
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "set_null"
+          }
         },
         {
-          "name": "attempts",
-          "col_type": "int",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "run_after",
+          "name": "connected_at",
           "col_type": "datetime",
           "nullable": false,
           "primary_key": false,
@@ -63,8 +71,72 @@
           "references": null
         },
         {
-          "name": "locked_at",
-          "col_type": "datetime",
+          "name": "needs_reconnect",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "false",
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "team_group": {
+      "columns": [
+        {
+          "name": "team_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "team",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "idp_group",
+          "col_type": "varchar(255)",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "role",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "limier_recipe": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "yaml",
+          "col_type": "text",
           "nullable": true,
           "primary_key": false,
           "unique": false,
@@ -73,8 +145,133 @@
           "references": null
         },
         {
-          "name": "locked_by",
-          "col_type": "text",
+          "name": "enabled",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "true",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_by",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "now()",
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "mcp_server": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "name",
+          "col_type": "varchar(255)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "url",
+          "col_type": "varchar(2048)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "enabled",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "true",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "allowed_tools",
+          "col_type": "jsonb",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "fan_out",
+          "col_type": "jsonb",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "api_key",
+          "col_type": "bytea",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "headers",
+          "col_type": "bytea",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "auth",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "'headers'",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "oauth_client",
+          "col_type": "bytea",
           "nullable": true,
           "primary_key": false,
           "unique": false,
@@ -84,27 +281,7 @@
         },
         {
           "name": "created_by",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "result",
-          "col_type": "jsonb",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "error",
-          "col_type": "text",
+          "col_type": "uuid",
           "nullable": true,
           "primary_key": false,
           "unique": false,
@@ -125,6 +302,49 @@
         {
           "name": "updated_at",
           "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "team_member": {
+      "columns": [
+        {
+          "name": "team_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "team",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "user_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "role",
+          "col_type": "varchar(16)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -215,328 +435,6 @@
           "unique": false,
           "default": null,
           "index": true,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "local_credential": {
-      "columns": [
-        {
-          "name": "user_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "app_user",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "username",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "password_hash",
-          "col_type": "text",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "platform_admin",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "false",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "set_token_hash",
-          "col_type": "varchar(64)",
-          "nullable": true,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "set_token_expires_at",
-          "col_type": "datetime",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "mcp_tool": {
-      "columns": [
-        {
-          "name": "source_id",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "name",
-          "col_type": "varchar(255)",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "hint_category",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "category_override",
-          "col_type": "varchar(16)",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "reviewed",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "false",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "listed",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "true",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "first_seen",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "entity_relation": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "autobigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "from_entity_id",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "kind",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "to_entity_id",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "signal",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "support",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "1",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "evidence_id",
-          "col_type": "bigint",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "origin",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "status",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "'proposed'",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "misses_in_a_row",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "0",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "last_seen_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "team_member": {
-      "columns": [
-        {
-          "name": "team_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "team",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "user_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "app_user",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "role",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
           "references": null
         }
       ],
@@ -667,160 +565,6 @@
       ],
       "constraints": []
     },
-    "session": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "token_hash",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "user_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "app_user",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "access",
-          "col_type": "jsonb",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "csrf_token",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "expires_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "app_user": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "subject",
-          "col_type": "varchar(255)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "email",
-          "col_type": "text",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "name",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "last_login_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "locale",
-          "col_type": "varchar(35)",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
     "audit_event": {
       "columns": [
         {
@@ -906,10 +650,10 @@
       ],
       "constraints": []
     },
-    "source_note": {
+    "mcp_oauth_state": {
       "columns": [
         {
-          "name": "source",
+          "name": "state_hash",
           "col_type": "varchar(64)",
           "nullable": false,
           "primary_key": true,
@@ -917,260 +661,6 @@
           "default": null,
           "index": false,
           "references": null
-        },
-        {
-          "name": "body",
-          "col_type": "varchar(2000)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "origin",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "status",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_by",
-          "col_type": "uuid",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "login_failure": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "autobigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "key",
-          "col_type": "varchar(300)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": true,
-          "references": null
-        },
-        {
-          "name": "failed_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "limier_recipe": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "yaml",
-          "col_type": "text",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "enabled",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "true",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_by",
-          "col_type": "uuid",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "now()",
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "usage_record": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "autobigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "actor",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "tool",
-          "col_type": "varchar(100)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "model",
-          "col_type": "text",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "prompt_tokens",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "completion_tokens",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "cached_tokens",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "0",
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "tool_policy": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "team_id",
-          "col_type": "uuid",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "team",
-            "column": "id",
-            "on_delete": "cascade"
-          }
         },
         {
           "name": "source_id",
@@ -1183,241 +673,7 @@
           "references": null
         },
         {
-          "name": "read",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "write",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "destructive",
-          "col_type": "bool",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "overrides",
-          "col_type": "jsonb",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "platform_setting": {
-      "columns": [
-        {
-          "name": "key",
-          "col_type": "varchar(64)",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "value",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_by",
-          "col_type": "uuid",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "updated_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "now()",
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "team": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "name",
-          "col_type": "varchar(80)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "entity": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "autobigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "name",
-          "col_type": "varchar(128)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "kind",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_at",
-          "col_type": "datetime",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        }
-      ],
-      "constraints": []
-    },
-    "lead": {
-      "columns": [
-        {
-          "name": "id",
-          "col_type": "autobigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "case_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "case",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "title",
-          "col_type": "varchar(200)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "status",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": "'open'",
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "origin",
-          "col_type": "varchar(16)",
-          "nullable": false,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "reason",
-          "col_type": "varchar(500)",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_by",
+          "name": "owner",
           "col_type": "uuid",
           "nullable": true,
           "primary_key": false,
@@ -1427,8 +683,42 @@
           "references": {
             "table": "app_user",
             "column": "id",
-            "on_delete": "set_null"
+            "on_delete": "cascade"
           }
+        },
+        {
+          "name": "started_by",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "pkce",
+          "col_type": "bytea",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "return_to",
+          "col_type": "varchar(512)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
         },
         {
           "name": "created_at",
@@ -1439,11 +729,129 @@
           "default": null,
           "index": false,
           "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "run_step": {
+      "columns": [
+        {
+          "name": "run_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "run",
+            "column": "id",
+            "on_delete": "cascade"
+          }
         },
         {
-          "name": "updated_at",
+          "name": "seq",
+          "col_type": "int",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "kind",
+          "col_type": "varchar(24)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "payload",
+          "col_type": "jsonb",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
           "col_type": "datetime",
           "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "local_credential": {
+      "columns": [
+        {
+          "name": "user_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "username",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "password_hash",
+          "col_type": "text",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "platform_admin",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "false",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "set_token_hash",
+          "col_type": "varchar(64)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "set_token_expires_at",
+          "col_type": "datetime",
+          "nullable": true,
           "primary_key": false,
           "unique": false,
           "default": null,
@@ -1508,25 +916,11 @@
       ],
       "constraints": []
     },
-    "team_group": {
+    "lead_link": {
       "columns": [
         {
-          "name": "team_id",
-          "col_type": "uuid",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": true,
-          "references": {
-            "table": "team",
-            "column": "id",
-            "on_delete": "cascade"
-          }
-        },
-        {
-          "name": "idp_group",
-          "col_type": "varchar(255)",
+          "name": "lead_id",
+          "col_type": "bigint",
           "nullable": false,
           "primary_key": true,
           "unique": true,
@@ -1535,8 +929,38 @@
           "references": null
         },
         {
-          "name": "role",
-          "col_type": "varchar(16)",
+          "name": "evidence_id",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "stance",
+          "col_type": "varchar(8)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "strength",
+          "col_type": "varchar(8)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -1674,11 +1098,11 @@
       ],
       "constraints": []
     },
-    "lead_link": {
+    "source_note": {
       "columns": [
         {
-          "name": "lead_id",
-          "col_type": "bigint",
+          "name": "source",
+          "col_type": "varchar(64)",
           "nullable": false,
           "primary_key": true,
           "unique": true,
@@ -1687,18 +1111,8 @@
           "references": null
         },
         {
-          "name": "evidence_id",
-          "col_type": "bigint",
-          "nullable": false,
-          "primary_key": true,
-          "unique": true,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "stance",
-          "col_type": "varchar(8)",
+          "name": "body",
+          "col_type": "varchar(2000)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -1707,8 +1121,8 @@
           "references": null
         },
         {
-          "name": "strength",
-          "col_type": "varchar(8)",
+          "name": "origin",
+          "col_type": "varchar(16)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -1717,7 +1131,27 @@
           "references": null
         },
         {
-          "name": "created_at",
+          "name": "status",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_by",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
           "col_type": "datetime",
           "nullable": false,
           "primary_key": false,
@@ -1729,10 +1163,10 @@
       ],
       "constraints": []
     },
-    "mcp_server": {
+    "mcp_tool": {
       "columns": [
         {
-          "name": "id",
+          "name": "source_id",
           "col_type": "varchar(64)",
           "nullable": false,
           "primary_key": true,
@@ -1745,15 +1179,15 @@
           "name": "name",
           "col_type": "varchar(255)",
           "nullable": false,
-          "primary_key": false,
-          "unique": false,
+          "primary_key": true,
+          "unique": true,
           "default": null,
           "index": false,
           "references": null
         },
         {
-          "name": "url",
-          "col_type": "varchar(2048)",
+          "name": "hint_category",
+          "col_type": "varchar(16)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -1762,7 +1196,27 @@
           "references": null
         },
         {
-          "name": "enabled",
+          "name": "category_override",
+          "col_type": "varchar(16)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "reviewed",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "false",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "listed",
           "col_type": "bool",
           "nullable": false,
           "primary_key": false,
@@ -1772,49 +1226,68 @@
           "references": null
         },
         {
-          "name": "allowed_tools",
-          "col_type": "jsonb",
-          "nullable": true,
+          "name": "first_seen",
+          "col_type": "datetime",
+          "nullable": false,
           "primary_key": false,
           "unique": false,
           "default": null,
           "index": false,
           "references": null
-        },
+        }
+      ],
+      "constraints": []
+    },
+    "session": {
+      "columns": [
         {
-          "name": "fan_out",
-          "col_type": "jsonb",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "api_key",
-          "col_type": "bytea",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "headers",
-          "col_type": "bytea",
-          "nullable": true,
-          "primary_key": false,
-          "unique": false,
-          "default": null,
-          "index": false,
-          "references": null
-        },
-        {
-          "name": "created_by",
+          "name": "id",
           "col_type": "uuid",
-          "nullable": true,
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "token_hash",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "user_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "access",
+          "col_type": "jsonb",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "csrf_token",
+          "col_type": "varchar(64)",
+          "nullable": false,
           "primary_key": false,
           "unique": false,
           "default": null,
@@ -1832,7 +1305,7 @@
           "references": null
         },
         {
-          "name": "updated_at",
+          "name": "expires_at",
           "col_type": "datetime",
           "nullable": false,
           "primary_key": false,
@@ -1961,6 +1434,20 @@
           "references": null
         },
         {
+          "name": "requested_by",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "set_null"
+          }
+        },
+        {
           "name": "created_at",
           "col_type": "datetime",
           "nullable": false,
@@ -1983,25 +1470,186 @@
       ],
       "constraints": []
     },
-    "run_step": {
+    "usage_record": {
       "columns": [
         {
-          "name": "run_id",
-          "col_type": "uuid",
+          "name": "id",
+          "col_type": "autobigint",
           "nullable": false,
           "primary_key": true,
           "unique": true,
           "default": null,
-          "index": true,
-          "references": {
-            "table": "run",
-            "column": "id",
-            "on_delete": "cascade"
-          }
+          "index": false,
+          "references": null
         },
         {
-          "name": "seq",
-          "col_type": "int",
+          "name": "at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "actor",
+          "col_type": "text",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "tool",
+          "col_type": "varchar(100)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "model",
+          "col_type": "text",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "prompt_tokens",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "completion_tokens",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "cached_tokens",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "0",
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "entity": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "autobigint",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "name",
+          "col_type": "varchar(128)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "kind",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "platform_setting": {
+      "columns": [
+        {
+          "name": "key",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "value",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_by",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "now()",
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "job": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "uuid",
           "nullable": false,
           "primary_key": true,
           "unique": true,
@@ -2011,7 +1659,7 @@
         },
         {
           "name": "kind",
-          "col_type": "varchar(24)",
+          "col_type": "varchar(100)",
           "nullable": false,
           "primary_key": false,
           "unique": false,
@@ -2030,7 +1678,246 @@
           "references": null
         },
         {
+          "name": "status",
+          "col_type": "varchar(20)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "attempts",
+          "col_type": "int",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "run_after",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "locked_at",
+          "col_type": "datetime",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "locked_by",
+          "col_type": "text",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_by",
+          "col_type": "text",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "result",
+          "col_type": "jsonb",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "error",
+          "col_type": "text",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
           "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "tool_policy": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "team_id",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "team",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "source_id",
+          "col_type": "varchar(64)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "read",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "write",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "destructive",
+          "col_type": "bool",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "overrides",
+          "col_type": "jsonb",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "team": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "name",
+          "col_type": "varchar(80)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "login_failure": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "autobigint",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "key",
+          "col_type": "varchar(300)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": null
+        },
+        {
+          "name": "failed_at",
           "col_type": "datetime",
           "nullable": false,
           "primary_key": false,
@@ -2219,6 +2106,319 @@
           "primary_key": false,
           "unique": false,
           "default": "false",
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "entity_relation": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "autobigint",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "from_entity_id",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "kind",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "to_entity_id",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "signal",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "support",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "1",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "evidence_id",
+          "col_type": "bigint",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "origin",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "status",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "'proposed'",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "misses_in_a_row",
+          "col_type": "bigint",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "0",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "last_seen_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "app_user": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "subject",
+          "col_type": "varchar(255)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "email",
+          "col_type": "text",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "name",
+          "col_type": "text",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "last_login_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "locale",
+          "col_type": "varchar(35)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        }
+      ],
+      "constraints": []
+    },
+    "lead": {
+      "columns": [
+        {
+          "name": "id",
+          "col_type": "autobigint",
+          "nullable": false,
+          "primary_key": true,
+          "unique": true,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "case_id",
+          "col_type": "uuid",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "case",
+            "column": "id",
+            "on_delete": "cascade"
+          }
+        },
+        {
+          "name": "title",
+          "col_type": "varchar(200)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "status",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": "'open'",
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "origin",
+          "col_type": "varchar(16)",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "reason",
+          "col_type": "varchar(500)",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "created_by",
+          "col_type": "uuid",
+          "nullable": true,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": true,
+          "references": {
+            "table": "app_user",
+            "column": "id",
+            "on_delete": "set_null"
+          }
+        },
+        {
+          "name": "created_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
+          "index": false,
+          "references": null
+        },
+        {
+          "name": "updated_at",
+          "col_type": "datetime",
+          "nullable": false,
+          "primary_key": false,
+          "unique": false,
+          "default": null,
           "index": false,
           "references": null
         }

@@ -135,10 +135,12 @@ async fn connectors(
     let available = available_connectors(&state.precinct(), team_id)
         .await
         .map_err(ApiError::Internal)?;
+    let servers = state.mcp.snapshot();
+    let oauth = |id: &str| servers.iter().any(|s| s.id == id && s.is_oauth());
     Ok(Json(
         available
             .into_iter()
-            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .map(|(id, name)| json!({ "oauth": oauth(&id), "id": id, "name": name }))
             .collect(),
     ))
 }
@@ -170,9 +172,14 @@ async fn open(
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
-    let toolset = snapshot_toolset(&state.precinct(), body.team_id, &connectors)
-        .await
-        .map_err(ApiError::Internal)?;
+    let toolset = snapshot_toolset(
+        &state.precinct(),
+        body.team_id,
+        &connectors,
+        Some(user.user_id),
+    )
+    .await
+    .map_err(ApiError::Internal)?;
     let toolset = with_memory_tools(
         toolset,
         &connectors,
@@ -250,7 +257,7 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
-    let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors)
+    let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors, Some(user.user_id))
         .await
         .map_err(ApiError::Internal)?;
     let toolset = with_memory_tools(
@@ -279,6 +286,7 @@ async fn follow_up(
         &map,
         &leads,
         !body.full,
+        Some(user.user_id),
     )
     .await?
     {

@@ -119,6 +119,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "atoi"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,6 +283,7 @@ name = "basile-connectors"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "basile-domain",
  "llm-providers-connector",
  "metrics",
@@ -282,6 +294,7 @@ dependencies = [
  "serde_norway",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2970,6 +2983,7 @@ version = "3.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "bytes",
  "futures",
@@ -2977,6 +2991,7 @@ dependencies = [
  "indexmap 2.14.2",
  "jiff 1.1.0",
  "libc",
+ "oauth2",
  "percent-encoding",
  "pin-project-lite",
  "reqwest 0.13.5",
@@ -2991,6 +3006,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]

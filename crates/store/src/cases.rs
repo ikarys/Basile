@@ -95,14 +95,25 @@ pub async fn create(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, utc_offset, toolset, budget, map, "", chat,
+        &mut tx,
+        case.id.0,
+        question,
+        connectors,
+        utc_offset,
+        toolset,
+        budget,
+        map,
+        "",
+        chat,
+        Some(created_by),
     )
     .await?;
     tx.commit().await.map_err(db)?;
     Ok((case, run))
 }
 
-/// Open a platform-wide discovery case (no team, empty map) and queue its run.
+/// Open a platform-wide discovery case (no team, empty map) and queue its run. `requested_by`
+/// is the person who started it, `None` for a scheduled one.
 pub async fn create_discovery(
     conn: &mut PgConnection,
     question: &str,
@@ -110,6 +121,7 @@ pub async fn create_discovery(
     created_by: Uuid,
     toolset: Value,
     budget: Value,
+    requested_by: Option<Uuid>,
 ) -> Result<(Case, Run)> {
     let mut tx = conn.begin().await.map_err(db)?;
     let case = raw::<_, Case>(
@@ -127,7 +139,17 @@ pub async fn create_discovery(
     .next()
     .ok_or_else(|| Error::abort("case insert returned no row"))?;
     let run = insert_run(
-        &mut tx, case.id.0, question, connectors, None, toolset, budget, "", "", false,
+        &mut tx,
+        case.id.0,
+        question,
+        connectors,
+        None,
+        toolset,
+        budget,
+        "",
+        "",
+        false,
+        requested_by,
     )
     .await?;
     tx.commit().await.map_err(db)?;
@@ -136,7 +158,8 @@ pub async fn create_discovery(
 
 /// Insert a queued run and its `question` step 0. `map` and `leads` are the rendered environment
 /// map and lead board frozen for this run; each is stored only when non-empty. `chat` marks a
-/// chat turn: the tool loop without a plan or a broad fetch.
+/// chat turn: the tool loop without a plan or a broad fetch. `requested_by` is the person whose
+/// own source connections the run may use; background runs leave it `None`.
 #[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 async fn insert_run(
     conn: &mut PgConnection,
@@ -149,18 +172,21 @@ async fn insert_run(
     map: &str,
     leads: &str,
     chat: bool,
+    requested_by: Option<Uuid>,
 ) -> Result<Run> {
     let used = serde_json::to_value(Used::default()).map_err(|e| Error::abort(e.to_string()))?;
     let run = raw::<_, Run>(
         &mut *conn,
-        "INSERT INTO run (id, case_id, status, toolset, budget, used, created_at, updated_at) \
-         VALUES ($1, $2, 'queued', $3, $4, $5, now(), now()) RETURNING *",
+        "INSERT INTO run \
+         (id, case_id, status, toolset, budget, used, requested_by, created_at, updated_at) \
+         VALUES ($1, $2, 'queued', $3, $4, $5, $6, now(), now()) RETURNING *",
         vec![
             SqlValue::Uuid(Uuid::new_v4()),
             SqlValue::Uuid(case_id),
             SqlValue::Json(toolset),
             SqlValue::Json(budget),
             SqlValue::Json(used),
+            requested_by.map_or(SqlValue::NullUuid, SqlValue::Uuid),
         ],
     )
     .await?
@@ -229,7 +255,7 @@ pub enum AddRun {
 /// Queue a follow-up run on a case, inside the caller's transaction so the caller can enqueue
 /// its job and audit atomically. The case row lock serializes concurrent follow-ups: without it
 /// two requests could both see a finished latest run and both insert. `chat` marks a chat turn:
-/// the tool loop without a plan or a broad fetch.
+/// the tool loop without a plan or a broad fetch. `requested_by` as in `insert_run`.
 #[allow(clippy::too_many_arguments)] // one row's worth of independent inputs; a struct would only rename them
 pub async fn add_run(
     conn: &mut PgConnection,
@@ -242,6 +268,7 @@ pub async fn add_run(
     map: &str,
     leads: &str,
     chat: bool,
+    requested_by: Option<Uuid>,
 ) -> Result<AddRun> {
     let case = lock(conn, case_id)
         .await?
@@ -257,7 +284,17 @@ pub async fn add_run(
     }
     Ok(AddRun::Added(
         insert_run(
-            conn, case_id, question, connectors, utc_offset, toolset, budget, map, leads, chat,
+            conn,
+            case_id,
+            question,
+            connectors,
+            utc_offset,
+            toolset,
+            budget,
+            map,
+            leads,
+            chat,
+            requested_by,
         )
         .await?,
     ))
@@ -873,6 +910,7 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
             new.map,
             "",
             false,
+            None,
         )
         .await?;
 
@@ -904,6 +942,7 @@ pub async fn open_alert(conn: &mut PgConnection, new: NewAlertCase<'_>) -> Resul
         new.map,
         "",
         false,
+        None,
     )
     .await?
     {

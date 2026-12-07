@@ -57,9 +57,17 @@ async fn review_files_a_justified_setting_change_that_approval_applies() {
         .await
         .expect("default");
     for _ in 0..10 {
-        cases::create_discovery(&mut conn, "q", &[], user, json!([]), json!(Budget::DEFAULT))
-            .await
-            .expect("run");
+        cases::create_discovery(
+            &mut conn,
+            "q",
+            &[],
+            user,
+            json!([]),
+            json!(Budget::DEFAULT),
+            None,
+        )
+        .await
+        .expect("run");
     }
 
     assert_eq!(
