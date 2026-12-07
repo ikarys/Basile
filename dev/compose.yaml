@@ -19,12 +19,25 @@ services:
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
     ports: ["127.0.0.1:3300:3000"]
-    depends_on: [prometheus]
+    depends_on: [prometheus, loki]
+
+  # Single-node Loki with the image's local config (filesystem storage, no auth).
+  loki:
+    image: grafana/loki:3.5.0
+    ports: ["127.0.0.1:3100:3100"]
+
+  # Pushes demo logs for a fictional "astro" team every few seconds, matchmaking failing on Redis.
+  astro-logs:
+    image: curlimages/curl:8.15.0
+    entrypoint: ["sh", "/astro-logs.sh"]
+    volumes:
+      - ./loki/astro-logs.sh:/astro-logs.sh:ro
+    depends_on: [loki]
 
   # Grafana's MCP server: lets the platform query dashboards, Prometheus and alerts as MCP tools.
   mcp-grafana:
     image: mcp/grafana:latest
-    command: ["-t", "streamable-http", "--address", "0.0.0.0:8000", "--allowed-hosts", "127.0.0.1:8790,localhost:8790", "--disable-write"]
+    command: ["-t", "streamable-http", "--address", "0.0.0.0:8000", "--allowed-hosts", "mcp-grafana:8000,127.0.0.1:8790,localhost:8790", "--disable-write"]
     environment:
       GRAFANA_URL: http://grafana:3000
       GRAFANA_USERNAME: admin
