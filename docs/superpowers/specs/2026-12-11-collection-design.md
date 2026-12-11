@@ -204,3 +204,69 @@ routing; parallel selector search; a setting for the timeout or the in-flight bo
 1. Step 1 with its tests; export on the enterprise instance.
 2. Decision on step 2 from the export; step 2 with its tests and its before/after.
 3. Step 3 with its tests and its before/after.
+
+## 12. Review notes (2026-12-11)
+
+A review of this draft challenged its assumptions against the dev databases and the code. Nothing
+below is decided; the notes are the input of the next revision.
+
+**How to read the numbers.** The dev sources are small, local and clean. Enterprise sources are
+dirty, hard to link and very large, at least when an operator starts using basile, and that is the
+case basile is built for. A dev figure shows a mechanism, never a magnitude: no step is kept, frozen
+or dropped on a dev duration, volume, timeout count or empty-result rate. Magnitudes come from the
+simulator at scale with dirty data and from the export of §7.
+
+**Mechanisms seen, independent of volume or worse with it.**
+
+- A large log result is cut at 200 000 characters: on one measured signal 847 lines were 2.14 M
+  characters, so about 9 % reached the model. The more lines a source holds, the smaller and the
+  more arbitrary the part the conclusion rests on.
+- 45 % of the rounds reach the 20-request cap (38 of 84 on `basile`, 72 of 154 on the simulator),
+  and the cap cuts in loop order, so the same signals and sources lose coverage. Step 2 as written
+  adds requests against that cap (estimated 91 to 145 on the logs signals of the dev mix).
+- A local timeout does not stop the query at the source. The `query` and `query_range` tools take a
+  `timeout` argument that no recipe passes; `hits` has none. Whether the source really cancels was
+  not tested.
+- `round` never checks for cancellation between two requests, although §6 assumes a cancelled run
+  drops its wave.
+- The export of §7 groups by source and tool, so `query` mixes raw lines with the `patterns`
+  request.
+
+**Assumptions still open, to settle at scale and not on dev.**
+
+- The share of wall time spent in source calls. On dev it is about 6 %, the model takes the rest;
+  this says nothing about slow sources and does not argue against step 3.
+- Whether a count is clearly cheaper than a line request (§4). On dev both took the same time for
+  the same filter; the 0.3 s against 2.0 s of §1 compares different requests.
+- How often a source times out. Dev shows none.
+
+**Options to weigh in the next revision.**
+
+1. Step 1, plus the run deadline passed as the source's `timeout` argument where the tool has one,
+   a cancellation check between the requests of a round, and the export extended with the share of
+   source time per run, the rounds at the cap and a flag for pattern requests, with the thresholds
+   that decide steps 2 and 3 written before either is built.
+2. Signal-filtered pattern statistics as an alternative to step 2: the recipe's `patterns` template
+   with the signal's filter, one request that counts every matching line (29 shapes covered 846
+   lines in 139 000 characters on the measured signal) instead of a truncated sample. It loses the
+   raw fields and the shape of the burst. To compare with counts first on the large-log scenarios,
+   answer-key score first.
+3. Fewer requests for the same facts, to free the cap: window and baseline as one contiguous
+   request (271 of 1092 dev requests are such a pair), templates of one signal joined with `or`
+   (checked on VictoriaMetrics). Results already truncated would double, and the source cache is
+   invalidated once.
+4. Round-robin over entities and sources before the cap, if option 3 does not bring the rounds
+   back under it.
+
+**Not retained: skipping a template that came back empty on earlier runs.** On dirty data an empty
+result often means a wrong selector or label rather than an absent signal, and an empty result is
+sometimes the negative evidence a conclusion cites. Skipping would lock the mistake in.
+
+**Gap in this spec.** Selector search is treated as one request in the usual case and stays
+sequential and out of scope (§5, §10). On dirty sources the unusual case is the norm: finding the
+right selector and linking one entity across sources is where relevance is won or lost. It was not
+studied in this review and should be before the order of the steps is fixed.
+
+**Before the next revision.** Check that the simulator can run dirty scenarios at scale with a slow
+source; if it cannot inject latency, that comes first. Then decide steps 2 and 3 and options 2 and 3
+there and on the enterprise export.
