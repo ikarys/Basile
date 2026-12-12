@@ -1,6 +1,6 @@
 # Status
 
-Where the work stands, to pick it up on another machine. Updated 2026-12-07.
+Where the work stands, to pick it up on another machine. Updated 2026-12-12.
 
 ## Done recently (on `main`)
 
@@ -31,6 +31,19 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
   - The other 4 of the 8 runs after the change failed on a model timeout (local model, 120 s): 2 on the plan call, 2 on the final answer.
 - Model timeouts: the local model needs `LLM_TIMEOUT_SECS=300`, now noted in `.env.example`. At the default 120 s, 4 of 8 runs failed. At 300 s, 5 of 5 completed, all 5 with a correct conclusion; the slowest call took 293 s.
 
+- Enquête follow-ups, precise refusals and a reduced call contract (branch `feat/search-quality`): a `limier_fetch` call needs only `source`, `tool` and `arguments`; code infers the subject, the signal and the `start`/`end` arguments of the tool. A refusal names the call and the fault (`calls[0]: "nope" is not a read tool of ...`).
+  - Tests: `crates/domain/src/plan.rs`, `refused_follow_up_names_the_read_tools` in `crates/server/tests/detective.rs`.
+  - Real runs on 2026-12-12, same question, full analysis, local model at 300 s, 5 runs each, same hour. Ground truth: night snapshots succeeded around 01:09 UTC, no completed run since 2026-12-06 04:03 UTC, cause not findable.
+
+    | Runs on 2026-12-12 | Says no completed run since 12-06, no invented cause | Also sees the night snapshots succeed | Read `kopia_backup_run_*` values | Follow-ups accepted / tried | Runs with an accepted direct call |
+    |---|---|---|---|---|---|
+    | Before the change | 3/5 | 0/5 | 0/5 | 6/29 | 2/5 |
+    | After the change | 5/5 | 2/5 | 2/5 | 7/13 | 5/5 |
+
+  - Before: one run missed the stall entirely and one invented a mirror-side lead; 12 of 23 refusals were the generic "at most 8 objects" message. After: 2 of 5 still overstate ("nothing ran at all") although the snapshots ran; see item 1 below.
+  - Five runs per side on one question: a direction, not a magnitude.
+  - `just test` does not end on this machine: two tests of `crates/server/tests/mcp_oauth.rs` hang (`connect_discovers_registers_and_exchanges_with_pkce_s256`, `csrf_state_of_another_user_is_refused_and_plants_no_token`), with or without this change. Cause not found yet.
+
 - OAuth for MCP sources ([spec](superpowers/specs/2026-12-07-mcp-oauth-design.md)), not committed yet:
   - a source authenticates with headers or OAuth (migration `0027`); a catalogue entry may say `oauth: true`; a failed Test that meets OAuth metadata offers the switch;
   - **Connect for everyone** on the source card (platform admin) and **Connect my account** in the chat Connectors panel; tokens sealed per (source, owner), refreshed under an advisory lock, `needs_reconnect` on a rejected refresh;
@@ -41,8 +54,8 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-07.
 
 Enquête reliability. Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs:
 
-1. **Malformed follow-ups** (now the main blocker): with 300 s, 0 of 5 runs read the `kopia_backup_run_*` metrics. Each one tried, and each attempt was refused. The model leaves out `tool`, writes timestamps in `time` where pointers are expected, and puts `selector` or `start` at the wrong level. The refusal messages are too generic for it to fix the call.
-2. **Empty vs absent**: conclusions say "the `run_exit_code` series does not exist" when it exists but has no point in the window. Give the last known point of a series that is empty in the window.
+1. **Empty vs absent, and the last known point** (now the main blocker): a series with no point in the window is read as "does not exist" or "nothing ran". Give the last known point of a series that is empty in the window. On 2026-12-12 the two complete conclusions came from the two runs whose follow-up widened the window back to 2026-12-06; the 7-day window cap is now the most frequent follow-up refusal (3 of 6).
+2. **Follow-up repair**: a call without `tool` is still refused (2 of 6 refusals); the refusal names the read tools and the model fixes it on the next try, at the cost of one round.
 3. Free notes in the Limier.
 
 ## Loose ends

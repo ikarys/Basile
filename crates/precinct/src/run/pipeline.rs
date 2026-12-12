@@ -122,36 +122,6 @@ fn read_tools(toolset: &[ToolSpec]) -> Vec<&ToolSpec> {
         .collect()
 }
 
-/// The read tools of each source a refused follow-up's `calls` name, so the model can correct
-/// the call instead of guessing again.
-fn read_tools_hint(specs: &[&ToolSpec], args: &Value) -> String {
-    let mut named: Vec<&str> = Vec::new();
-    let mut hint = String::new();
-    let Some(calls) = args.get("calls").and_then(Value::as_array) else {
-        return hint;
-    };
-    for call in calls {
-        let Some(source) = call.get("source").and_then(Value::as_str) else {
-            continue;
-        };
-        if named.contains(&source) {
-            continue;
-        }
-        named.push(source);
-        let tools: Vec<&str> = specs
-            .iter()
-            .filter(|spec| spec.source == source)
-            .map(|spec| spec.tool.as_str())
-            .collect();
-        if tools.is_empty() {
-            hint.push_str(&format!(" {source} is not a source of this turn."));
-        } else {
-            hint.push_str(&format!(" Read tools of {source}: {}.", tools.join(", ")));
-        }
-    }
-    hint
-}
-
 /// The input schemas of the generic read tools, for `plan::check`.
 fn schemas<'a>(specs: &[&'a ToolSpec]) -> Vec<ToolSchema<'a>> {
     specs
@@ -306,7 +276,7 @@ fn fetch_tool() -> ToolSpec {
         name: LIMIER_FETCH.to_string(),
         source: String::new(),
         tool: LIMIER_FETCH.to_string(),
-        description: "Fetch more data: code queries the sources for these entities and signals and returns a new brief. window and sources default to the plan's. calls may also read any source of this turn directly with its read tools, for data the brief names but no signal fetches, such as one metric. At most 2 calls per run."
+        description: "Fetch more data: code queries the sources for these entities and signals and returns a new brief. window and sources default to the plan's. calls may also read any source of this turn directly with its read tools, for data the brief names but no signal fetches, such as one metric: each call is {source, tool, arguments}, and code writes the window into the tool's start and end arguments. At most 2 calls per run."
             .to_string(),
         input_schema: plan::schema(),
         read: false,
@@ -431,7 +401,7 @@ impl Ctx<'_> {
                         &allowed,
                         &tool_schemas,
                     ),
-                    None => Err(PlanRefusal::NotAnObject),
+                    None => Err(PlanRefusal::NotAnObject.into()),
                 }
             };
             match checked {
@@ -504,7 +474,11 @@ impl Ctx<'_> {
             .await
     }
 
-    async fn plan_refused_step(&mut self, text: &str, refusal: PlanRefusal) -> anyhow::Result<()> {
+    async fn plan_refused_step(
+        &mut self,
+        text: &str,
+        refusal: plan::Refused,
+    ) -> anyhow::Result<()> {
         self.step(
             "plan",
             json!({
@@ -617,12 +591,7 @@ impl Ctx<'_> {
                 &allowed,
                 &tool_schemas,
             )
-            .map_err(|refusal| match refusal {
-                PlanRefusal::CallTool => {
-                    format!("{}{}", refusal.message(), read_tools_hint(&specs, &args))
-                }
-                other => other.message().to_string(),
-            })
+            .map_err(|refused| refused.message())
         };
         let checked = match checked {
             Ok(checked) => checked,
@@ -1096,7 +1065,7 @@ impl Ctx<'_> {
         };
         let checked = match basile_connectors::llm::extract_json(&completion.content) {
             Some(value) => plan::check_refined(&value.to_string(), plan, &schemas(&generic_specs)),
-            None => Err(PlanRefusal::NotAnObject),
+            None => Err(PlanRefusal::NotAnObject.into()),
         };
         self.record(&completion, llm.model()).await?;
         let refusal = match checked {

@@ -4701,7 +4701,10 @@ async fn refused_follow_up_names_the_read_tools() {
         .expect("f1 refused");
     let message = refused["message"].as_str().expect("message");
     assert!(
-        message.contains(&format!("Read tools of {}:", fx.source)),
+        message.contains(&format!(
+            "calls[0]: \"nope\" is not a read tool of {}: use one of",
+            fx.source
+        )),
         "{message}"
     );
     assert!(message.contains("query"), "{message}");
