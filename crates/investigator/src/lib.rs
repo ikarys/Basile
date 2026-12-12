@@ -104,6 +104,12 @@ and the results settle the question.
 did not run or did not log; say which the evidence supports.
 - No data in the window and none in the baseline means the query matched nothing: it is not \
 evidence of health. Say that check could not be made.
+- A `silent series` block lists series with no sample in the window and the time of their last \
+sample: each stopped reporting then. Its `still reporting` line counts, per metric, the series \
+of the same search that do have samples in the window: while it lists any, the system still \
+publishes, so read those metrics before saying that nothing ran. Say what stopped and since \
+when, and what still reports. To read what a silent series did before it stopped, fetch a \
+window around its last sample time.
 - Every time in the report is copied from the brief or a tool result; never derive one, and \
 never place an event before the first point or line the evidence shows for it. Without a time, \
 write \"time unknown\".

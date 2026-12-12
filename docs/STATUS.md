@@ -44,6 +44,20 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-12.
   - Five runs per side on one question: a direction, not a magnitude.
   - `just test` does not end on this machine: two tests of `crates/server/tests/mcp_oauth.rs` hang (`connect_discovers_registers_and_exchanges_with_pkce_s256`, `csrf_state_of_another_user_is_refused_and_plants_no_token`), with or without this change. Cause not found yet.
 
+- Enquête, silent series (branch `feat/search-quality`): for each entity asked for `activity` on a metrics source, one more query lists the series with no sample in the window, with the time and value of their last sample, and counts per metric the series of the same search that still report. The brief renders it as a `silent series` block. Declared in the recipe (`silent:` in `victoriametrics.yaml`); the query is evaluated 60 s before the window's end, because VictoriaMetrics hides its newest points.
+  - Tests: `silent_*` in `crates/forensics/src/reduce.rs`, `crates/precinct/src/limier.rs` and `crates/precinct/src/recipe.rs`; `pipeline_reports_series_that_stopped_before_the_window` in `crates/server/tests/detective.rs`.
+  - Real runs on 2026-12-12, same question and ground truth as above, 5 runs each.
+
+    | Runs on 2026-12-12 | Says no completed run since 12-06 | Gives the last run's values (01:01 to 04:03, exit code 0) | Says other kopia series still report | Sees the night snapshots succeed | Says no run took place at all |
+    |---|---|---|---|---|---|
+    | Before (`9cb6221`) | 5/5 | 2/5 | 2/5 | 2/5 | 3/5 |
+    | Stopped series only | 5/5 | 5/5 | 1/5 | 0/5 | 5/5 |
+    | Stopped series and what still reports | 5/5 | 5/5 | 5/5 | 2/5 | 3/5, one of them hedged |
+
+  - Listing only what stopped made the conclusions worse: every run read it as "the backup no longer runs". The count of what still reports is what corrects it.
+  - Still open: 3 of 5 runs note that series still report but do not read them, so they cannot say the snapshots succeeded.
+  - Not done: the same for log streams; calls written by the model. Not measured: the query at scale (4.7 s on the dev store for the ten-label selector), and its share of the 20 requests of a round.
+
 - OAuth for MCP sources ([spec](superpowers/specs/2026-12-07-mcp-oauth-design.md)), not committed yet:
   - a source authenticates with headers or OAuth (migration `0027`); a catalogue entry may say `oauth: true`; a failed Test that meets OAuth metadata offers the switch;
   - **Connect for everyone** on the source card (platform admin) and **Connect my account** in the chat Connectors panel; tokens sealed per (source, owner), refreshed under an advisory lock, `needs_reconnect` on a rejected refresh;
@@ -54,7 +68,7 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-12.
 
 Enquête reliability. Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs:
 
-1. **Empty vs absent, and the last known point** (now the main blocker): a series with no point in the window is read as "does not exist" or "nothing ran". Give the last known point of a series that is empty in the window. On 2026-12-12 the two complete conclusions came from the two runs whose follow-up widened the window back to 2026-12-06; the 7-day window cap is now the most frequent follow-up refusal (3 of 6).
+1. **Read what still reports**: the `silent series` block names the metrics that still report, but 3 of 5 runs conclude without reading them. Chat mode still reads an empty window as "does not exist".
 2. **Follow-up repair**: a call without `tool` is still refused (2 of 6 refusals); the refusal names the read tools and the model fixes it on the next try, at the cost of one round.
 3. Free notes in the Limier.
 

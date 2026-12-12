@@ -25,6 +25,17 @@ signals:
     - 'kube_pod_status_phase{{pod=~"{name}.*", phase!="Running"}}'
   activity:
     - '{{__name__=~".*{name}.*"}} or {{namespace=~"(?i).*{name}.*"}} or {{exported_namespace=~"(?i).*{name}.*"}} or {{pod=~"(?i).*{name}.*"}} or {{container=~"(?i).*{name}.*"}} or {{job=~"(?i).*{name}.*"}} or {{exported_job=~"(?i).*{name}.*"}} or {{service=~"(?i).*{name}.*"}} or {{app=~"(?i).*{name}.*"}} or {{persistentvolumeclaim=~"(?i).*{name}.*"}}'
+# Series with no sample in the window but one in the 30 days before its end: the same labels as
+# `activity`, as one selector so a rollup can take it. `tlast_over_time` gives the exact time; a
+# range query would not, since staleness handling shifts the last point of a sparse series.
+# The `live` rows count, per metric name, the series of the same selector that do report in the
+# window: without them a stopped series reads as a stopped system.
+# `lag`: VictoriaMetrics hides points newer than `-search.latencyOffset` (30s by default), so
+# the same query evaluated at "now" answers nothing.
+silent:
+  lag: 60
+  selector: '{{__name__=~".*{name}.*" or namespace=~"(?i).*{name}.*" or exported_namespace=~"(?i).*{name}.*" or pod=~"(?i).*{name}.*" or container=~"(?i).*{name}.*" or job=~"(?i).*{name}.*" or exported_job=~"(?i).*{name}.*" or service=~"(?i).*{name}.*" or app=~"(?i).*{name}.*" or persistentvolumeclaim=~"(?i).*{name}.*"}}'
+  query: 'label_set((tlast_over_time({selector}[30d]) keep_metric_names) < {since}, "basile_last", "time") or label_set(last_over_time({selector}[30d]) and (tlast_over_time({selector}[30d]) < {since}), "basile_last", "value") or label_set(count by (__name__) ((tlast_over_time({selector}[30d]) keep_metric_names) >= {since}), "basile_last", "live")'
 # A plan that names no system sweeps the whole cluster: each query keeps only what is off.
 sweep:
   signals:

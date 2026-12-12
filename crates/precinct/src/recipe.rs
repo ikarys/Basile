@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
-const PLACEHOLDERS: [&str; 8] = [
-    "name", "query", "start", "end", "step", "limit", "field", "value",
+const PLACEHOLDERS: [&str; 10] = [
+    "name", "query", "start", "end", "step", "limit", "field", "value", "selector", "since",
 ];
 /// Admins paste recipes; a recipe is a few kilobytes.
 const MAX_YAML_BYTES: usize = 65_536;
@@ -68,6 +68,24 @@ pub struct Sweep {
     pub signals: BTreeMap<String, Vec<String>>,
 }
 
+/// Metrics only: the series of an entity whose last sample is before the window. They are
+/// absent from every window result, so only a query of their own can show them.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Silent {
+    /// One plain series selector for `{name}`; an entity's alias that is one is asked as well.
+    pub selector: String,
+    /// Seconds before the window's end at which the query is evaluated, at most 3600: a store
+    /// that hides its newest points answers nothing for a window ending now.
+    #[serde(default)]
+    pub lag: u32,
+    /// Sent through `request`, evaluated once, `lag` before the window's end. `{selector}` is the selector
+    /// above and `{since}` the window's start in epoch seconds. Each silent series comes as two
+    /// rows told apart by the `basile_last` label: `time`, whose value is the epoch of the last
+    /// sample, and `value`, the last sample. The lookback is the query's own.
+    pub query: String,
+}
+
 /// A validated recipe document.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +105,8 @@ pub struct Recipe {
     pub patterns: Option<Template>,
     #[serde(default)]
     pub signals: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub silent: Option<Silent>,
     #[serde(default)]
     pub sweep: Option<Sweep>,
     #[serde(default)]
@@ -136,6 +156,20 @@ impl Recipe {
             check_request(patterns, "patterns")?;
         }
         check_signals(&self.signals, "signals")?;
+        if let Some(silent) = &self.silent {
+            if silent.lag > 3_600 {
+                return Err("silent.lag is over 3600 seconds".into());
+            }
+            for (text, context) in [
+                (&silent.selector, "silent.selector"),
+                (&silent.query, "silent.query"),
+            ] {
+                if text.chars().count() > 2_000 {
+                    return Err(format!("{context} is over 2000 characters"));
+                }
+                check_template(text).map_err(|e| format!("{e} in {context}"))?;
+            }
+        }
         if let Some(sweep) = &self.sweep {
             if let Some(request) = &sweep.request {
                 check_request(request, "sweep.request")?;
@@ -632,6 +666,7 @@ request:
             activity: None,
             patterns: None,
             signals: BTreeMap::new(),
+            silent: None,
             sweep: None,
             widening: None,
         };
@@ -652,5 +687,19 @@ request:
         ))
         .unwrap_err();
         assert!(err.contains("sweep.request"), "{err}");
+    }
+
+    #[test]
+    fn silent_section_is_validated() {
+        let yaml = builtin_yaml("victoriametrics").expect("built-in");
+        assert!(Recipe::parse(yaml).unwrap().silent.is_some());
+
+        let bad_hole = yaml.replace("< {since}, \"basile_last\", \"time\")", "< {nope})");
+        assert_eq!(
+            Recipe::parse(&bad_hole).unwrap_err(),
+            "unknown placeholder {nope} in silent.query"
+        );
+        let unknown_key = yaml.replace("silent:\n", "silent:\n  lookback: 30d\n");
+        assert!(Recipe::parse(&unknown_key).is_err());
     }
 }

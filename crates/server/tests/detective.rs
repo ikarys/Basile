@@ -5542,3 +5542,58 @@ async fn handed_over_run_is_driven_by_the_investigator() {
     // The investigator's run hands nothing over, even with the lead still open.
     assert_eq!(runs_of(&fx, case_id).await.len(), 2);
 }
+
+#[tokio::test]
+async fn pipeline_reports_series_that_stopped_before_the_window() {
+    let silent = r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"kopia_backup_run_success","basile_last":"time"},"values":[[1797055200,"1796529826.477"]]},{"metric":{"__name__":"kopia_backup_run_success","basile_last":"value"},"values":[[1797055200,"1"]]},{"metric":{"__name__":"kopia_backup_source_files","basile_last":"live"},"values":[[1797055200,"22"]]}]}}"#;
+    let fx = fx_with(
+        format!("s{}", Uuid::new_v4().simple()),
+        &[
+            (
+                "query_range",
+                r#"{"status":"success","data":{"resultType":"matrix","result":[]}}"#,
+            ),
+            ("query_range|basile_last", silent),
+            ("series", r#"{"status":"success","data":[]}"#),
+        ],
+        |src| {
+            vec![
+                say(&plan_json(src, &["kopia"], &["activity"])),
+                say("No completed kopia run since 2026-12-06."),
+            ]
+        },
+        None,
+    )
+    .await;
+    let toolset = snapshot(&fx).await;
+    let run_id = open_with(&fx, &toolset).await;
+    run::execute(&fx.state.precinct(), run_id)
+        .await
+        .expect("execute");
+    assert_eq!(&*get_run(&fx, run_id).await.status, "succeeded");
+
+    let step_list = steps(&fx, run_id).await;
+    let asked: Vec<String> = of_kind(&step_list, "fetch")
+        .iter()
+        .map(|fetch| fetch.to_string())
+        .filter(|fetch| fetch.contains("basile_last"))
+        .collect();
+    assert_eq!(
+        asked.len(),
+        1,
+        "one silent-series request per entity and source"
+    );
+
+    let synthesis = requests(&fx)[1].to_string();
+    assert!(synthesis.contains("silent series"), "{synthesis}");
+    assert!(
+        synthesis.contains("last sample at 2026-12-06T04:03:46Z, none since"),
+        "{synthesis}"
+    );
+    assert!(
+        synthesis.contains(
+            "still reporting in the window, same search: 22 series: {__name__=kopia_backup_source_files} (22)"
+        ),
+        "{synthesis}"
+    );
+}

@@ -4,7 +4,7 @@ use basile_connectors::mcp::FanOut;
 use basile_domain::memory::has_data;
 use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal, ToolCall, ToolSchema};
 use basile_domain::rfc3339_secs;
-use basile_forensics::{Fetched, Limits, brief, cap};
+use basile_forensics::{Fetched, Limits, SILENT, brief, cap};
 use basile_store::{map, relations};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -330,6 +330,8 @@ struct Hit {
     evidence: i64,
     raw: String,
     baseline: Option<(i64, String)>,
+    /// A silent-series result: rendered as such, whatever its signal.
+    silent: bool,
 }
 
 impl Ctx<'_> {
@@ -673,6 +675,16 @@ impl Ctx<'_> {
                                     )
                                     .await?;
                                 }
+                                // Next to the activity it completes, before the signals that
+                                // guess metric names can use up the request cap.
+                                let silent = limier::silent_requests(
+                                    &recipe,
+                                    signal,
+                                    &entity.name,
+                                    alias,
+                                    &plan.window,
+                                );
+                                self.silent(&mut round, &source, &subject, &silent).await?;
                             }
                         }
                         Kind::Logs => {
@@ -769,7 +781,11 @@ impl Ctx<'_> {
             .map(|hit| Fetched {
                 source: hit.source.as_str(),
                 subject: hit.subject.as_str(),
-                signal: hit.signal.as_str(),
+                signal: if hit.silent {
+                    SILENT
+                } else {
+                    hit.signal.as_str()
+                },
                 evidence: hit.evidence,
                 raw: hit.raw.as_str(),
                 baseline: hit.baseline.as_ref().map(|(id, raw)| (*id, raw.as_str())),
@@ -858,6 +874,7 @@ impl Ctx<'_> {
             evidence,
             raw,
             baseline,
+            silent: false,
         });
         Ok(())
     }
@@ -978,6 +995,7 @@ impl Ctx<'_> {
             evidence,
             raw: raw.clone(),
             baseline,
+            silent: false,
         });
         // A direct read on an adapted source is a one-off: as an alias it would replace the recipe's activity query.
         if !call.explore
@@ -1242,6 +1260,7 @@ impl Ctx<'_> {
             evidence,
             raw,
             baseline,
+            silent: false,
         });
         Ok(Some((selector.to_string(), level)))
     }
@@ -1278,6 +1297,40 @@ impl Ctx<'_> {
         };
         let (_, raw) = stored;
         Ok(limier::candidates(recipe, widening, &raw, field, name))
+    }
+
+    /// Asks for the series of `subject` that stopped before the window and keeps the answers
+    /// apart from its activity: the brief renders them as last samples.
+    async fn silent(
+        &mut self,
+        round: &mut Round,
+        source: &str,
+        subject: &str,
+        requests: &[limier::Request],
+    ) -> anyhow::Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for (n, req) in requests.iter().enumerate() {
+            let Some((evidence, raw)) = self.request(round, source, req, 1).await? else {
+                continue;
+            };
+            // The alias answer is often a part of the name answer: a block that names no new
+            // stopped series would only repeat it, with a narrower count of what still reports.
+            let series = basile_forensics::silent_series(&raw);
+            if n > 0 && series.is_subset(&seen) {
+                continue;
+            }
+            seen.extend(series);
+            round.push(Hit {
+                source: source.to_string(),
+                subject: subject.to_string(),
+                signal: Signal::Activity,
+                evidence,
+                raw,
+                baseline: None,
+                silent: true,
+            });
+        }
+        Ok(())
     }
 
     /// One request through the gateway, written as a `fetch` step. `None` when it was not run,

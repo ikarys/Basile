@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 
 pub use digest::{PATTERN_COUNT, PATTERN_LAST, digest};
 pub use jq::{JQ_PATH_MAX_CHARS, jq_path};
-pub use reduce::{BRIEF_MAX_CHARS, Fetched, Limits, brief};
+pub use reduce::{BRIEF_MAX_CHARS, Fetched, Limits, SILENT, SILENT_LABEL, brief, silent_series};
 
 /// (pattern, replacement). Order matters: structured credentials go first so the
 /// generic `secret_param` rules only see what is left.

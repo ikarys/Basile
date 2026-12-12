@@ -69,6 +69,71 @@ pub fn metrics_requests(
         .collect()
 }
 
+/// The silent-series requests of one entity: each is one point near the window's end holding
+/// the series whose last sample is before the window's start. Asked with `activity` only, which
+/// every plan carries; empty for another signal or when the recipe declares no `silent` section. The recipe's selector on the name is always asked, since an alias may name
+/// a single series and hide its stopped siblings; an alias is asked too when it is one plain
+/// selector, the only shape that can sit inside the recipe's rollup.
+pub fn silent_requests(
+    recipe: &Recipe,
+    signal: &Signal,
+    name: &str,
+    alias: Option<&str>,
+    window: &Window,
+) -> Vec<Request> {
+    let Some(silent) = recipe
+        .silent
+        .as_ref()
+        .filter(|_| signal == &Signal::Activity)
+    else {
+        return Vec::new();
+    };
+    let since = window.start.unix_timestamp().to_string();
+    let at = (window.end - time::Duration::seconds(i64::from(silent.lag))).max(window.start);
+    let at = Window { start: at, end: at };
+    let by_name = fill(&silent.selector, &[("name", &recipe.name(name))]);
+    std::iter::once(by_name.as_str())
+        .chain(alias.filter(|a| one_selector(a) && *a != by_name))
+        .map(|selector| {
+            let query = fill(&silent.query, &[("selector", selector), ("since", &since)]);
+            request(&recipe.request, &[("query", &query)], Signal::Activity, &at)
+        })
+        .collect()
+}
+
+/// True for `name`, `name{...}` or `{...}` and nothing after: the only alias shapes that stay
+/// one selector once placed inside a rollup. Guards against query injection through an alias,
+/// which a model may have proposed: `x{a="b"}[1s]) or up or (y` would close the rollup early.
+fn one_selector(text: &str) -> bool {
+    let body =
+        text.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'));
+    if body.is_empty() {
+        return !text.is_empty();
+    }
+    if !body.starts_with('{') {
+        return false;
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (Some(_), '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            // A backtick string has no escapes; refusing it is simpler than a second mode.
+            (None, '`') => return false,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '}') => return i + 1 == body.len(),
+            (None, _) => {}
+        }
+    }
+    false
+}
+
 /// Logs requests for one selector (a LogsQL filter already proven or built by `candidates`)
 /// and signal: `Activity` uses the recipe's activity template on the bare selector, any other
 /// signal gets one request per signal part. A signal without parts gives none.
@@ -674,5 +739,81 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         let query = alerts[0].arguments["query"].as_str().unwrap();
         assert!(query.contains(r#"ALERTS{alertstate="firing""#), "{query}");
+    }
+
+    #[test]
+    fn silent_request_is_one_point_just_before_the_window_end() {
+        let reqs = silent_requests(vm(), &Signal::Activity, "kopia", None, &window());
+        assert_eq!(reqs.len(), 1);
+        let req = &reqs[0];
+        assert_eq!(req.tool, "query_range");
+        // The recipe's lag before the end: a point at "now" would come back empty.
+        assert_eq!(req.arguments["start"], "2026-11-12T11:59:00Z");
+        assert_eq!(req.arguments["end"], "2026-11-12T11:59:00Z");
+        assert_eq!(req.arguments["step"], "1s");
+        let query = req.arguments["query"].as_str().unwrap();
+        // 2026-11-11T20:00:00Z, the window's start.
+        assert!(
+            query.contains(") < 1794427200, \"basile_last\", \"time\")"),
+            "{query}"
+        );
+        assert!(
+            query.contains("tlast_over_time({__name__=~\".*kopia.*\" or "),
+            "{query}"
+        );
+        assert!(!query.contains("{selector}") && !query.contains("{since}"));
+
+        let short = Window {
+            start: window().end - Duration::seconds(10),
+            end: window().end,
+        };
+        let req = &silent_requests(vm(), &Signal::Activity, "kopia", None, &short)[0];
+        assert_eq!(req.arguments["end"], "2026-11-12T11:59:50Z");
+
+        assert!(silent_requests(vl(), &Signal::Activity, "kopia", None, &window()).is_empty());
+        assert!(silent_requests(vm(), &Signal::Errors, "kopia", None, &window()).is_empty());
+    }
+
+    #[test]
+    fn silent_request_takes_only_a_plain_selector_alias() {
+        let queries = |alias: &str| -> Vec<String> {
+            silent_requests(vm(), &Signal::Activity, "kopia", Some(alias), &window())
+                .iter()
+                .map(|req| req.arguments["query"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let by_name = r#"tlast_over_time({__name__=~".*kopia.*" or "#;
+        for plain in [
+            "kopia_backup_run_success",
+            r#"{__name__=~"kopia_.*"}"#,
+            r#"up{job="a}b\"c", x='}'}"#,
+        ] {
+            // The name is asked first: an alias on one series would hide its stopped siblings.
+            let queries = queries(plain);
+            assert_eq!(queries.len(), 2, "{plain}");
+            assert!(queries[0].contains(by_name), "{plain}");
+            assert!(
+                queries[1].contains(&format!("tlast_over_time({plain}[30d])")),
+                "{plain}"
+            );
+        }
+        // Query injection: each of these would end the rollup early or is not a selector.
+        for hostile in [
+            r#"x{a="b"}[1s]) or up or (y"#,
+            "a or b",
+            "last_over_time(x[1h])",
+            r#"{a="b"} or {c="d"}"#,
+            "{a=`b`}",
+            r#"{a="b"#,
+            "",
+        ] {
+            let queries = queries(hostile);
+            assert_eq!(queries.len(), 1, "{hostile}");
+            assert!(queries[0].contains(by_name), "{hostile}");
+            assert!(
+                hostile.is_empty() || !queries[0].contains(hostile),
+                "{hostile}"
+            );
+        }
     }
 }
