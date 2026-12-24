@@ -548,7 +548,7 @@ mod tests {
             "run_max_tool_calls=60"
         );
         assert_eq!(
-            change("run_max_tool_calls", 101, 40).check(),
+            change("run_max_tool_calls", 1001, 40).check(),
             Err(ProposalRefusal::SettingInvalid)
         );
         assert_eq!(

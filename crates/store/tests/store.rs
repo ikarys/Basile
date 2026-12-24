@@ -1684,7 +1684,7 @@ async fn settings_set_get_reset() {
     assert_eq!(settings::reset(&mut conn, key).await.unwrap(), Some(60));
     assert_eq!(
         settings::load(&mut conn).await.unwrap().search_page_lines,
-        30
+        300
     );
 }
 

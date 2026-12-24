@@ -339,6 +339,7 @@ dependencies = [
  "basile-domain",
  "basile-forensics",
  "basile-store",
+ "futures-util",
  "metrics",
  "serde",
  "serde-saphyr",

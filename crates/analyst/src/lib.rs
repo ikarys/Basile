@@ -21,6 +21,17 @@ that was removed on purpose.
 given with the tool results. Do not cite an id you were not given.
 - Look at what changed shortly before the first alert started: deploys, restarts, \
 configuration, load, a dependency failing first.
+- Use as many calls as the question needs, on every source that can help. Send independent calls \
+together in one message: they run at the same time. Do not repeat a call whose result you already have.
+- Do not stop at the first symptom: ask why again, up to five times, until you reach something a \
+human can act on. Before concluding, \
+look for evidence that would contradict your cause.
+- An empty result speaks about the query first: list the names, labels, indexes or fields that \
+exist, widen the period, change the query, then try another source. Call something absent only \
+after a query that does return data for another period or a neighbour.
+- Keep facts apart from inferences. A likely but unproven lead is a useful answer when you say so \
+and give the evidence behind it. Never answer only that you do not know: say what you queried, \
+what came back, and which lead is the most likely.
 - Open each lead with `lead_open`, passing the evidence for and against it in `links` and, when \
 the evidence settles it, its `status` and `reason`; use `lead_link` and `lead_set` on leads that \
 already exist. Send the lead calls in the same message as the final answer. Check every lead marked \"to check\"; never reopen a dismissed \
@@ -43,7 +54,7 @@ never claim the rule was changed.
 the human can answer from what they know (a deploy, a maintenance, a known issue), never one a \
 source could answer. The reply comes as the next message of the conversation.
 - Answer in English, concisely.
-- A tool result starting with [digest] summarises a larger result; call evidence_search with its \
+- A tool result starting with [digest] summarises a larger or an older result; call evidence_search with its \
 evidence id to read the raw lines.";
 
 /// System prompt of the plan call; the plan's JSON Schema is appended by the engine.
@@ -84,14 +95,18 @@ the problem, and that belongs under `Suggestions`.
 one. Without a time, write \"time unknown\".
 - Then answer with the report headings above.";
 
+/// The plan-and-fetch mode, unplugged: [`DECLARATION`] runs the tool loop, and the engine's tests
+/// still cover this mode.
+pub const PIPELINE: Pipeline = Pipeline {
+    plan: PLAN,
+    synthesis: SYNTHESIS,
+};
+
 /// What the engine needs to run `alert` cases.
 pub const DECLARATION: Declaration = Declaration {
     kind: "alert",
     system_prompt: SYSTEM,
-    pipeline: Some(Pipeline {
-        plan: PLAN,
-        synthesis: SYNTHESIS,
-    }),
+    pipeline: None,
     tool_kit: ToolKit::Alert,
     writes: &[
         Write::Evidence,

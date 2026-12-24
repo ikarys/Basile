@@ -75,7 +75,7 @@ struct OpenBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
-    /// Run the full analysis (plan, fetch, synthesis); without it the message is a chat turn.
+    /// Plan and fetch before answering, for a component with a pipeline; ignored without one.
     #[serde(default)]
     full: bool,
 }
@@ -88,7 +88,7 @@ struct FollowUpBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
-    /// Run the full analysis (plan, fetch, synthesis); without it the message is a chat turn.
+    /// Plan and fetch before answering, for a component with a pipeline; ignored without one.
     #[serde(default)]
     full: bool,
 }
@@ -191,7 +191,6 @@ async fn open(
         .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
     let budget = settings::load(&mut tx).await?.budget();
-    let budget = if body.full { budget } else { budget.chat() };
     let (case, run) = cases::create(
         &mut tx,
         body.team_id,
@@ -274,7 +273,6 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let budget = settings::load(&mut tx).await?.budget();
-    let budget = if body.full { budget } else { budget.chat() };
     let run = match cases::add_run(
         &mut tx,
         id,

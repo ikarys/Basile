@@ -344,7 +344,9 @@ impl Ctx<'_> {
             return Ok(None);
         }
         if chat(&steps) {
-            self.system = format!("{}\n\n{}", self.system, prompt::CHAT);
+            if self.pipeline.is_some() {
+                self.system = format!("{}\n\n{}", self.system, prompt::CHAT);
+            }
             return Ok(None);
         }
         if let Some((_, payload)) = steps

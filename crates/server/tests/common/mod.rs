@@ -328,6 +328,14 @@ pub async fn start_fake_mcp_with(
                         Some(other) => other.to_string(),
                         None => "no result scripted".to_string(),
                     };
+                    // A scripted "RPCERROR:" prefix answers as a protocol error.
+                    if let Some(message) = text.strip_prefix("RPCERROR:") {
+                        let error = json!({ "code": -32602, "message": message.trim() });
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })),
+                        );
+                    }
                     // A scripted "ERROR:" prefix answers as a failed tool, as MCP servers report one.
                     match text.strip_prefix("ERROR:") {
                         Some(message) => json!({
@@ -440,7 +448,10 @@ pub async fn start_scripted_llm(
                     "prompt_tokens_details": { "cached_tokens": 5 },
                 })
             }});
+            // A response may carry a `status` to script a refusal by the gateway.
+            let status = scripted["status"].as_u64().unwrap_or(200);
             (
+                axum::http::StatusCode::from_u16(status as u16).expect("status"),
                 [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
                 format!("data: {first}\n\ndata: {finish}\n\ndata: {usage}\n\ndata: [DONE]\n\n"),
             )

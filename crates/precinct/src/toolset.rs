@@ -13,6 +13,7 @@ use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
 use basile_store::tool_policy::ToolRow;
 use basile_store::{map, relations, tool_policy};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -78,10 +79,10 @@ pub struct ToolSpec {
 }
 
 /// A listed tool is untrusted input that is sent to the model on every turn, so its size is capped.
-const DESCRIPTION_MAX_CHARS: usize = 400;
-const SCHEMA_MAX_CHARS: usize = 4_000;
-/// Schema descriptions are truncated before the whole schema is size-capped.
-const SCHEMA_DESCRIPTION_MAX_CHARS: usize = 160;
+const DESCRIPTION_MAX_CHARS: usize = 4_000;
+const SCHEMA_MAX_CHARS: usize = 20_000;
+/// Longest description inside a schema, shortened step by step until the schema fits.
+const SCHEMA_DESCRIPTION_CHARS: [usize; 3] = [1_000, 160, 0];
 
 /// Function names must be `^[A-Za-z0-9_-]{1,64}$` for OpenAI-compatible APIs.
 fn function_safe(name: &str) -> bool {
@@ -92,7 +93,7 @@ fn function_safe(name: &str) -> bool {
 }
 
 /// Schema nodes drop non-essential keys and shorten descriptions; name maps keep their keys.
-fn compact_schema(value: serde_json::Value) -> serde_json::Value {
+fn compact_schema(value: serde_json::Value, max: usize) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::new();
@@ -113,12 +114,12 @@ fn compact_schema(value: serde_json::Value) -> serde_json::Value {
                         serde_json::Value::Object(children) => {
                             let mut child_map = serde_json::Map::new();
                             for (name, child) in children {
-                                child_map.insert(name, compact_schema(child));
+                                child_map.insert(name, compact_schema(child, max));
                             }
                             out.insert(key, serde_json::Value::Object(child_map));
                         }
                         other => {
-                            out.insert(key, compact_schema(other));
+                            out.insert(key, compact_schema(other, max));
                         }
                     }
                     continue;
@@ -129,52 +130,67 @@ fn compact_schema(value: serde_json::Value) -> serde_json::Value {
                         serde_json::Value::String(s) => {
                             out.insert(
                                 key,
-                                serde_json::Value::String(
-                                    s.chars().take(SCHEMA_DESCRIPTION_MAX_CHARS).collect(),
-                                ),
+                                serde_json::Value::String(s.chars().take(max).collect()),
                             );
                         }
                         other => {
-                            out.insert(key, compact_schema(other));
+                            out.insert(key, compact_schema(other, max));
                         }
                     }
                     continue;
                 }
 
-                out.insert(key, compact_schema(val));
+                out.insert(key, compact_schema(val, max));
             }
             serde_json::Value::Object(out)
         }
         serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.into_iter().map(compact_schema).collect())
+            serde_json::Value::Array(items.into_iter().map(|v| compact_schema(v, max)).collect())
         }
         other => other,
     }
 }
 
-/// An oversized schema is replaced by an open object rather than cut, which would be invalid.
-fn capped_schema(schema: serde_json::Value) -> serde_json::Value {
-    if schema.to_string().chars().count() > SCHEMA_MAX_CHARS {
-        serde_json::json!({ "type": "object" })
-    } else {
-        schema
-    }
+/// An oversized schema loses its descriptions before its parameters; one still too large without
+/// them is replaced by an open object rather than cut, which would be invalid.
+fn capped_schema(schema: &serde_json::Value) -> serde_json::Value {
+    SCHEMA_DESCRIPTION_CHARS
+        .into_iter()
+        .map(|max| compact_schema(schema.clone(), max))
+        .find(|s| s.to_string().chars().count() <= SCHEMA_MAX_CHARS)
+        .unwrap_or_else(|| serde_json::json!({ "type": "object" }))
 }
 
-/// Turn the tools a source lists into specs, keeping only the allowed ones whose combined name
-/// the model API accepts.
+/// `<source>__<tool>`, made acceptable to the model API when it is not: a gateway prefixes its
+/// tool names, so the plain form can pass 64 characters or hold a dot. A hash keeps it unique.
+fn function_name(source: &str, tool: &str) -> String {
+    let plain = format!("{source}{SEPARATOR}{tool}");
+    if function_safe(&plain) {
+        return plain;
+    }
+    let hash = format!("{:x}", Sha256::digest(plain.as_bytes()));
+    let safe: String = plain
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(55)
+        .collect();
+    format!("{safe}_{}", &hash[..8])
+}
+
+/// Turn the tools a source lists into specs, keeping only the allowed ones.
 fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[(String, bool)]) -> Vec<ToolSpec> {
     listed
         .into_iter()
         .filter_map(|tool| {
             let read = allowed.iter().find(|(name, _)| *name == tool.name)?.1;
-            let name = format!("{source}{SEPARATOR}{}", tool.name);
-            if !function_safe(&name) {
-                tracing::warn!(source, "tool skipped: name is not function-safe");
-                return None;
-            }
             Some(ToolSpec {
-                name,
+                name: function_name(source, &tool.name),
                 source: source.to_string(),
                 tool: tool.name,
                 description: tool
@@ -182,7 +198,7 @@ fn build_specs(source: &str, listed: Vec<McpTool>, allowed: &[(String, bool)]) -
                     .chars()
                     .take(DESCRIPTION_MAX_CHARS)
                     .collect(),
-                input_schema: capped_schema(compact_schema(tool.input_schema)),
+                input_schema: capped_schema(&tool.input_schema),
                 read,
             })
         })
@@ -672,19 +688,37 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_skips_names_that_are_not_function_safe() {
+    fn names_the_model_api_refuses_are_rewritten_not_dropped() {
+        let long = "azure-".to_string() + &"x".repeat(80);
         let listed = vec![
             tool("ok_tool"),
-            tool("bad name"),
-            tool("naïve"),
-            tool(&"x".repeat(80)),
+            tool("logs.search"),
+            tool("logs search"),
+            tool(&long),
+            tool(&format!("{long}y")),
         ];
         let allowed: Vec<(String, bool)> = listed.iter().map(|t| (t.name.clone(), true)).collect();
         let specs = build_specs("src", listed, &allowed);
-        assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name, "src__ok_tool");
-        assert_eq!(specs[0].tool, "ok_tool");
-        assert!(specs[0].read);
+        assert_eq!(specs[3].tool, long, "the source is called by its own name");
+        let names: std::collections::HashSet<&str> =
+            specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.len(), 5, "{names:?}");
+        assert!(names.iter().all(|n| function_safe(n)), "{names:?}");
+    }
+
+    #[test]
+    fn a_large_schema_loses_descriptions_before_parameters() {
+        let properties: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|i| {
+                let p = serde_json::json!({ "type": "string", "description": "d".repeat(900) });
+                (format!("p{i}"), p)
+            })
+            .collect();
+        let schema = serde_json::json!({ "type": "object", "properties": properties });
+        let capped = capped_schema(&schema);
+        assert_eq!(capped["properties"].as_object().map(|p| p.len()), Some(40));
+        assert!(capped.to_string().chars().count() <= SCHEMA_MAX_CHARS);
     }
 
     #[test]
@@ -719,7 +753,7 @@ mod tests {
             }
         });
 
-        let compact = compact_schema(schema);
+        let compact = compact_schema(schema, 160);
 
         assert!(compact.get("title").is_none());
         let end = compact["properties"]["end"].as_object().unwrap();
@@ -732,7 +766,7 @@ mod tests {
                 .unwrap()
                 .chars()
                 .count(),
-            SCHEMA_DESCRIPTION_MAX_CHARS
+            160
         );
         assert_eq!(
             compact["properties"]["title"]["type"].as_str(),

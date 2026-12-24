@@ -523,9 +523,24 @@ impl McpServer {
         let result = self
             .with_session(|peer| {
                 let params = params.clone();
-                async move { peer.call_tool(params).await }
+                async move {
+                    match peer.call_tool(params).await {
+                        // The server answered: its message is for the caller, like `isError`.
+                        Err(rmcp::service::ServiceError::McpError(e)) => Ok(Err(e.message)),
+                        other => other.map(Ok),
+                    }
+                }
             })
             .await?;
+        let result = match result {
+            Ok(result) => result,
+            Err(message) => {
+                return Ok(serde_json::json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": message }],
+                }));
+            }
+        };
 
         serde_json::to_value(&result)
             .map_err(|e| anyhow::anyhow!("mcp server {}: serialize tool result: {e}", self.id))

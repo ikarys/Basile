@@ -600,7 +600,7 @@ export interface RunView {
   created_at: string;
   steps: StepView[];
   used: Dimensions;
-  budget: { max_tool_calls: number; max_tokens: number; max_seconds: number };
+  budget: { max_tool_calls: number; max_seconds: number };
   conclusion: string | null;
   unsupported_citations: number[] | null;
 }
@@ -726,27 +726,23 @@ export const fetchConnectors = (teamId: string, signal?: AbortSignal) =>
   getJson<Connector[]>(`/api/teams/${encodeURIComponent(teamId)}/connectors`, signal);
 // getTimezoneOffset is minutes west of UTC; the server wants minutes east.
 const utcOffset = () => -new Date().getTimezoneOffset();
-/** Without `full` the message is a chat turn; with it, the full analysis (plan, fetch, synthesis). */
-export const openCase = (csrf: string, teamId: string, question: string, connectors: string[], full = false) =>
+export const openCase = (csrf: string, teamId: string, question: string, connectors: string[]) =>
   send<{ id: string }>("POST", "/api/cases", csrf, {
     team_id: teamId,
     question,
     connectors,
     utc_offset: utcOffset(),
-    full,
   });
 export const followUp = (
   csrf: string,
   caseId: string,
   question: string,
   connectors: string[],
-  full = false,
 ) =>
   send<{ run_id: string }>("POST", `/api/cases/${caseId}/runs`, csrf, {
     question,
     connectors,
     utc_offset: utcOffset(),
-    full,
   });
 export const cancelCase = (csrf: string, id: string) =>
   send("POST", `/api/cases/${id}/cancel`, csrf);

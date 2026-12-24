@@ -2,13 +2,15 @@
 //!
 //! The step log is the source of truth. Each turn rebuilds the conversation from it, so a run
 //! interrupted by a lost lease resumes exactly where it stopped. Tool output is hostile: it is
-//! redacted before it is stored, capped, and only a digest reaches the model. Neither
+//! redacted before it is stored and capped before the model reads it. Neither
 //! tool output nor error text is ever logged. Raw output is returned in full only by
 //! `GET /api/evidence/{id}`; `evidence_search` pages (redacted, at most `search_max_chars`)
 //! are stored in the run's `memory` steps and are visible to the same case audience.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
+
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 
 use basile_domain::citations;
 use basile_domain::memory::{
@@ -45,11 +47,21 @@ use crate::toolset::{ToolKit, ToolSpec, memory_tools};
 mod pipeline;
 
 /// Stored tool output is capped at this many characters.
-const RAW_MAX_CHARS: usize = 200_000;
+const RAW_MAX_CHARS: usize = 1_000_000;
 /// A tool's error message handed back to the model is cut at this many characters.
-const ERROR_MAX_CHARS: usize = 1_000;
+const ERROR_MAX_CHARS: usize = 4_000;
+/// The most the model reads of one result, whatever the context window.
+const RESULT_MAX_CHARS: usize = 75_000;
+/// Characters per token, on the low side: metrics and logs are dense.
+const CHARS_PER_TOKEN: usize = 3;
+/// Source calls of one model turn that run at the same time.
+const PARALLEL_CALLS: usize = 10;
+/// Seconds waited before each retry of a model call the gateway turned away.
+const MODEL_RETRY_SECS: [u64; 3] = [2, 8, 30];
+/// JSON whose compact form fits this many characters stays on one search line.
+const SEARCH_FIT_CHARS: usize = 300;
 /// One search line is cut at this many characters.
-const SEARCH_LINE_CHARS: usize = 300;
+const SEARCH_LINE_CHARS: usize = 2_000;
 /// Longest `evidence_search` query.
 const SEARCH_QUERY_MAX_CHARS: usize = 128;
 /// Archived cases a `memory_search` returns at most.
@@ -126,8 +138,14 @@ struct Ctx<'a> {
     toolset: Vec<ToolSpec>,
     /// Selectors of unverified map entries, read once when the run starts.
     unverified: Vec<String>,
-    /// Messages of the case's earlier runs, replayed as the model saw them.
-    history: Vec<Value>,
+    /// Steps of the case's earlier runs, replayed as messages ahead of this one's.
+    history: Vec<Vec<(String, Value)>>,
+    /// What the model reads for each evidence of the case; evidence never changes once stored.
+    texts: BTreeMap<i64, EvidenceText>,
+    /// Characters a request may hold; halved when the model refuses a request as too long.
+    context_chars: usize,
+    /// Results fetched ahead by [`Ctx::prefetch`], by call id.
+    ready: HashMap<String, Outcome>,
     /// The earlier runs' questions and conclusions only, for the plan call.
     plan_history: Vec<Value>,
 
@@ -166,7 +184,6 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         .map_or_else(|| "unknown".to_string(), |user| user.subject.to_string());
     let mut history = Vec::new();
     let mut plan_history = Vec::new();
-    let compact = evidence_texts(&mut conn, case_id).await?;
     for earlier in cases::runs_for_case(&mut conn, case_id).await? {
         if earlier.id.0 == run_id {
             break;
@@ -176,8 +193,8 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
             .into_iter()
             .map(|s| ((*s.kind).to_string(), s.payload.0))
             .collect::<Vec<_>>();
-        history.extend(prompt::earlier_turn(&steps, &compact));
         plan_history.extend(prompt::earlier_exchange(&steps));
+        history.push(steps);
     }
     let settings = settings::load(&mut conn).await?;
     let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
@@ -192,13 +209,14 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     );
     drop(conn);
 
-    let catalog = prompt::catalog(&toolset);
+    let (native, listed) = prompt::split(&toolset);
+    let catalog = prompt::catalog(&listed);
     let system = if catalog.is_empty() {
         declaration.system_prompt.to_string()
     } else {
         format!("{}\n\n{catalog}", declaration.system_prompt)
     };
-    let tools = prompt::tools_json(&prompt::native_tools(&toolset));
+    let tools = prompt::tools_json(&native);
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
         kind: declaration.kind,
@@ -219,6 +237,9 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         unverified,
         history,
         plan_history,
+        texts: BTreeMap::new(),
+        context_chars: settings.context_tokens * CHARS_PER_TOKEN,
+        ready: HashMap::new(),
         settings,
         recipes,
         budget: serde_json::from_value(run.budget.0.clone())?,
@@ -316,6 +337,7 @@ impl Ctx<'_> {
             }
             let pending = pending_calls(&steps);
             if !pending.is_empty() {
+                self.prefetch(&pending).await?;
                 for call in pending {
                     if self.cancelled().await? {
                         break;
@@ -326,7 +348,11 @@ impl Ctx<'_> {
             }
 
             self.used.seconds = self.base_seconds + self.started.elapsed().as_secs();
-            if self.budget.exhausted(&self.used) {
+            // Refused calls and memory calls are not charged, so turns are bounded too.
+            let turns = steps.iter().filter(|(kind, _)| kind == "assistant").count();
+            if self.budget.exhausted(&self.used)
+                || turns > self.budget.max_tool_calls as usize * 2 + 10
+            {
                 return self.wrap_up(&steps).await;
             }
             // A warning that arrives after the last source call cannot change the reply.
@@ -380,11 +406,7 @@ impl Ctx<'_> {
         let Some(llm) = self.p.llm.clone() else {
             return Ok(Some(self.fail("llm_not_configured").await));
         };
-        let messages = self.request_messages(steps).await?;
-        let completion = match llm
-            .chat(&self.system, messages, self.tools.clone(), None)
-            .await
-        {
+        let completion = match self.chat(&llm, steps, self.tools.clone()).await? {
             Ok(completion) => completion,
             Err(error) => {
                 self.log_model_error(&error);
@@ -496,13 +518,154 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// The earlier turns followed by this run's steps.
-    async fn request_messages(&self, steps: &[(String, Value)]) -> anyhow::Result<Vec<Value>> {
+    /// One model call on `steps`. A gateway that is busy is asked again after a pause, and a
+    /// request the model refuses is rebuilt with half the context, in case it was too long. The
+    /// outer error is an infrastructure failure, the inner one the model's.
+    async fn chat(
+        &mut self,
+        llm: &basile_connectors::llm::Llm,
+        steps: &[(String, Value)],
+        tools: Value,
+    ) -> anyhow::Result<anyhow::Result<basile_connectors::llm::Completion>> {
+        let mut pauses = MODEL_RETRY_SECS.into_iter();
+        loop {
+            let messages = self
+                .request_messages(steps, tools.to_string().len())
+                .await?;
+            let error = match llm.chat(&self.system, messages, tools.clone(), None).await {
+                Ok(completion) => return Ok(Ok(completion)),
+                Err(error) => error,
+            };
+            let text = error.to_string();
+            let status = |codes: &[&str]| {
+                codes
+                    .iter()
+                    .any(|code| text.contains(&format!("LLM HTTP {code}")))
+            };
+            let Some(pause) = pauses.next() else {
+                return Ok(Err(error));
+            };
+            if status(&["400", "413"]) {
+                self.context_chars /= 2;
+            } else if status(&["429", "502", "503", "504"]) {
+                self.log_model_error(&error);
+                tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+            } else {
+                return Ok(Err(error));
+            }
+        }
+    }
+
+    /// The earlier turns followed by this run's steps, old results folded to fit the context.
+    async fn request_messages(
+        &mut self,
+        steps: &[(String, Value)],
+        tools_chars: usize,
+    ) -> anyhow::Result<Vec<Value>> {
+        let seen = self.texts.keys().next_back().copied().unwrap_or(0);
         let mut conn = self.conn().await?;
-        let compact = evidence_texts(&mut conn, self.case_id).await?;
-        let mut messages = self.history.clone();
+        let new = cases::evidence_after(&mut conn, self.case_id, seen).await?;
+        drop(conn);
+        let result_max =
+            (self.settings.context_tokens * CHARS_PER_TOKEN * 15 / 100).min(RESULT_MAX_CHARS);
+        for e in new {
+            let id = e.id.0.unwrap_or_default();
+            self.texts.insert(id, EvidenceText::new(id, &e, result_max));
+        }
+        let limit = self
+            .context_chars
+            .saturating_sub(self.system.len() + tools_chars);
+        let folded = prompt::folded(
+            self.history.iter().flatten().chain(steps),
+            |id| {
+                self.texts
+                    .get(&id)
+                    .map_or((0, 0), |t| (t.full.len(), t.digest.len()))
+            },
+            limit,
+        );
+        let compact: HashMap<i64, String> = self
+            .texts
+            .iter()
+            .map(|(id, t)| {
+                let text = if folded.contains(id) {
+                    &t.digest
+                } else {
+                    &t.full
+                };
+                (*id, text.clone())
+            })
+            .collect();
+        let mut messages: Vec<Value> = self
+            .history
+            .iter()
+            .flat_map(|steps| prompt::earlier_turn(steps, &compact))
+            .collect();
         messages.extend(prompt::messages(steps, &compact));
         Ok(messages)
+    }
+
+    /// Run the read calls of one model turn at the same time. Each result waits in `ready` for
+    /// `handle_resolved`, which still checks, charges and records the calls one by one in order.
+    async fn prefetch(&mut self, pending: &[Call]) -> anyhow::Result<()> {
+        if self.plan.is_some() || pending.len() < 2 {
+            return Ok(());
+        }
+        let left = self
+            .budget
+            .max_tool_calls
+            .saturating_sub(self.used.tool_calls) as usize;
+        let mut batch: Vec<(String, ToolSpec, Value)> = Vec::new();
+        for call in pending {
+            let Some(spec) = self
+                .toolset
+                .iter()
+                .find(|s| s.name == call.name && s.read && !s.source.is_empty())
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(arguments) = arguments_of(call) else {
+                continue;
+            };
+            let twin = batch
+                .iter()
+                .any(|(id, s, a)| *id == call.id || (s.name == spec.name && *a == arguments));
+            if !twin && batch.len() < left && self.refusal(&spec).is_none() {
+                batch.push((call.id.clone(), spec, arguments));
+            }
+        }
+        let this = &*self;
+        let fetched: Vec<(String, Option<Outcome>)> = stream::iter(batch)
+            .map(|(id, spec, arguments)| async move {
+                if this.collected(&spec, &arguments).await?.is_some() {
+                    return Ok((id, None));
+                }
+                let outcome = this.gateway(&spec, &arguments).await?;
+                anyhow::Ok((id, Some(outcome)))
+            })
+            .buffered(PARALLEL_CALLS)
+            .try_collect()
+            .await?;
+        self.ready = fetched
+            .into_iter()
+            .filter_map(|(id, outcome)| Some((id, outcome?)))
+            .collect();
+        Ok(())
+    }
+
+    /// The evidence this run already holds for the same call.
+    async fn collected(&self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Option<i64>> {
+        let mut conn = self.conn().await?;
+        Ok(cases::repeated_call(
+            &mut conn,
+            self.case_id,
+            self.run_id,
+            &spec.source,
+            &spec.tool,
+            arguments,
+        )
+        .await?)
     }
 
     /// A final answer: one correction round for citations that point nowhere, then it stands
@@ -606,8 +769,7 @@ impl Ctx<'_> {
                 break;
             };
             let steps = self.steps().await?;
-            let messages = self.request_messages(&steps).await?;
-            let completion = match llm.chat(&self.system, messages, tools, None).await {
+            let completion = match self.chat(&llm, &steps, tools).await? {
                 Ok(completion) => completion,
                 Err(error) => {
                     self.log_model_error(&error);
@@ -736,7 +898,12 @@ impl Ctx<'_> {
         match arguments {
             Some(arguments) if !server.is_empty() && !tool.is_empty() => Ok(Some(Call {
                 id: call.id,
-                name: format!("{server}__{tool}"),
+                // The function name when the tool exists: it can differ from the plain form.
+                name: self
+                    .toolset
+                    .iter()
+                    .find(|s| s.source == server && s.tool == tool)
+                    .map_or_else(|| format!("{server}__{tool}"), |s| s.name.clone()),
                 arguments: arguments.to_string(),
             })),
             _ => {
@@ -776,16 +943,14 @@ impl Ctx<'_> {
             let (kind, payload) = answer("rejected", "reason", "tool not available");
             return self.step(kind, payload).await;
         };
-        if let Some(reason) = self.refusal(&spec) {
+        // A result already fetched by `prefetch` passed this check before it was.
+        if !self.ready.contains_key(&call.id)
+            && let Some(reason) = self.refusal(&spec)
+        {
             let (kind, payload) = answer("rejected", "reason", reason);
             return self.step(kind, payload).await;
         }
-        let arguments = if call.arguments.trim().is_empty() {
-            Ok(json!({}))
-        } else {
-            serde_json::from_str::<Value>(&call.arguments)
-        };
-        let Some(arguments) = arguments.ok().filter(Value::is_object) else {
+        let Some(arguments) = arguments_of(&call) else {
             let (kind, payload) = answer("tool_error", "message", "invalid arguments");
             return self.step(kind, payload).await;
         };
@@ -794,27 +959,15 @@ impl Ctx<'_> {
             return self.handle_memory(&call, &spec, &arguments).await;
         }
 
-        let mut conn = self.conn().await?;
-        let earlier = cases::repeated_call(
-            &mut conn,
-            self.case_id,
-            self.run_id,
-            &spec.source,
-            &spec.tool,
-            &arguments,
-        )
-        .await?;
-        drop(conn);
-        if let Some(id) = earlier {
-            return self
-                .step(
-                    "repeat",
-                    json!({ "call_id": call.id, "name": call.name, "evidence_id": id }),
-                )
-                .await;
-        }
-
-        let outcome = self.gateway(&spec, &arguments).await?;
+        let outcome = match self.ready.remove(&call.id) {
+            Some(outcome) => outcome,
+            None => {
+                if let Some(id) = self.collected(&spec, &arguments).await? {
+                    return self.already_collected(&call, id).await;
+                }
+                self.gateway(&spec, &arguments).await?
+            }
+        };
         match outcome {
             Outcome::Stored {
                 evidence_id,
@@ -872,10 +1025,26 @@ impl Ctx<'_> {
         }
     }
 
+    /// Point a repeated call at its evidence. A crash can leave evidence stored without its
+    /// `tool_result` step: the model has never read it, so it gets the result itself.
+    async fn already_collected(&mut self, call: &Call, id: i64) -> anyhow::Result<()> {
+        let shown = self
+            .steps()
+            .await?
+            .iter()
+            .any(|(kind, p)| kind == "tool_result" && p["evidence_id"] == id);
+        let kind = if shown { "repeat" } else { "tool_result" };
+        self.step(
+            kind,
+            json!({ "call_id": call.id, "name": call.name, "evidence_id": id }),
+        )
+        .await
+    }
+
     /// One source call through the cache, the source and the evidence store. The caller has
     /// already checked the toolset snapshot and `refusal`, and counts the request itself.
     /// A timestamp argument later than now is sent as now.
-    async fn gateway(&mut self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
+    async fn gateway(&self, spec: &ToolSpec, arguments: &Value) -> anyhow::Result<Outcome> {
         let arguments = &clamp_future(arguments, OffsetDateTime::now_utc());
         let server = self
             .p
@@ -979,7 +1148,7 @@ impl Ctx<'_> {
 
     /// Store an answer as evidence of this case.
     async fn store_evidence(
-        &mut self,
+        &self,
         spec: &ToolSpec,
         arguments: Value,
         answer: &Cached,
@@ -1692,7 +1861,7 @@ impl Ctx<'_> {
     }
 }
 
-/// JSON laid out for line search: a value whose compact form fits `SEARCH_LINE_CHARS` stays on
+/// JSON laid out for line search: a value whose compact form fits `SEARCH_FIT_CHARS` stays on
 /// one line, so a match shows a whole small record; a larger one opens like pretty-printing.
 fn search_layout(v: &Value) -> String {
     let mut out = String::new();
@@ -1706,7 +1875,7 @@ const SEARCH_MAX_DEPTH: usize = 64;
 
 fn layout_value(v: &Value, indent: &str, prefix: &str, depth: usize, out: &mut String) {
     let compact = v.to_string();
-    let fits = prefix.chars().count() + compact.chars().count() <= SEARCH_LINE_CHARS;
+    let fits = prefix.chars().count() + compact.chars().count() <= SEARCH_FIT_CHARS;
     match v {
         Value::Array(items) if !items.is_empty() && !fits && depth <= SEARCH_MAX_DEPTH => {
             let child = format!("{indent}  ");
@@ -1830,7 +1999,7 @@ fn search_page(
     let mut pages: Vec<Vec<String>> = Vec::new();
     let mut used = usize::MAX;
     for (at, line) in &hits {
-        let line: String = line.chars().take(SEARCH_LINE_CHARS).collect();
+        let line: String = line.chars().take(SEARCH_LINE_CHARS.min(max / 2)).collect();
         let line = format!("\n{}: {line}", at + 1);
         let cost = line.chars().count();
         let fits = pages
@@ -1866,25 +2035,40 @@ fn uncached_tokens(prompt: u64, cached: u64, completion: u64) -> u64 {
     (prompt - cached.min(prompt)).saturating_add(completion)
 }
 
-/// What the model reads for each piece of evidence of the case.
-async fn evidence_texts(
-    conn: &mut PgConnection,
-    case_id: Uuid,
-) -> anyhow::Result<HashMap<i64, String>> {
-    Ok(cases::evidence_summaries_for_case(conn, case_id)
-        .await?
-        .into_iter()
-        .map(|e| {
-            let id = e.id;
-            (
-                id,
-                format!(
-                    "Evidence E-{id} from {}/{}:\n{}",
-                    e.source, e.tool, e.compact
-                ),
+/// The arguments of a call; `None` when the model did not write a JSON object.
+fn arguments_of(call: &Call) -> Option<Value> {
+    if call.arguments.trim().is_empty() {
+        return Some(json!({}));
+    }
+    serde_json::from_str::<Value>(&call.arguments)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// What the model reads for one piece of evidence: the result itself, or its stored digest once
+/// the conversation is too long. A result above the cap is its digest and its first characters.
+struct EvidenceText {
+    full: String,
+    digest: String,
+}
+
+impl EvidenceText {
+    fn new(id: i64, e: &cases::Evidence, max: usize) -> Self {
+        let head = format!("Evidence E-{id} from {}/{}:\n", &*e.source, &*e.tool);
+        let (start, cut) = cap(&e.raw.0, max);
+        let full = if cut {
+            format!(
+                "{head}{}\nThe first {max} of {} raw characters follow; read the others with evidence_search.\n{start}",
+                e.compact.0, e.raw_chars.0
             )
-        })
-        .collect())
+        } else {
+            format!("{head}{start}")
+        };
+        Self {
+            full,
+            digest: format!("{head}{}", e.compact.0),
+        }
+    }
 }
 
 /// What the model reads for a failed tool. The server's own message ("query must start with a
@@ -2228,7 +2412,7 @@ mod tests {
 
     #[test]
     fn search_layout_stops_opening_past_the_depth_guard() {
-        let mut v = json!("x".repeat(SEARCH_LINE_CHARS + 1));
+        let mut v = json!("x".repeat(SEARCH_FIT_CHARS + 1));
         for _ in 0..100 {
             v = json!([v]);
         }

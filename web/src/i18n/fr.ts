@@ -329,11 +329,11 @@ export const fr: Messages = {
     range: (d: number, min: number, max: number) => `Défaut ${d} (de ${min} à ${max})`,
     invalid: (min: number, max: number) => `Saisissez un nombre entier de ${min} à ${max}.`,
     settings: {
-      digest_max_chars: { label: "Taille du résumé d'un résultat d'outil", help: "Nombre maximal de caractères d'un résumé de résultat d'outil envoyé au modèle." },
+      digest_max_chars: { label: "Taille du résumé d'un résultat d'outil", help: "Nombre maximal de caractères gardés d'un ancien résultat d'outil quand la conversation ne tient plus dans la fenêtre de contexte." },
       search_page_lines: { label: "Longueur d'une page de recherche", help: "Nombre maximal de lignes trouvées par page quand l'agent cherche dans les preuves brutes." },
       search_max_chars: { label: "Taille d'une page de recherche", help: "Nombre maximal de caractères par page quand l'agent cherche dans les preuves brutes." },
       run_max_tool_calls: { label: "Appels d'outils par exécution", help: "Nombre maximal d'appels d'outils dans une exécution d'enquête." },
-      run_max_tokens: { label: "Tokens par exécution", help: "Nombre maximal de tokens qu'une exécution d'enquête peut consommer avant de s'arrêter." },
+      context_tokens: { label: "Fenêtre de contexte du modèle", help: "Taille de la fenêtre de contexte du modèle, en tokens. Les anciens résultats d'outils sont raccourcis quand une conversation s'en approche." },
       run_max_seconds: { label: "Secondes par exécution", help: "Durée maximale d'une exécution d'enquête, en secondes." },
       discovery_max_tool_calls: { label: "Appels d'outils par découverte", help: "Nombre maximal d'appels d'outils par exécution de découverte." },
       source_cache_closed_seconds: { label: "Durée du cache, fenêtre close", help: "Durée de réutilisation, en secondes, d'un résultat d'outil pour une fenêtre de temps terminée." },
@@ -434,9 +434,6 @@ export const fr: Messages = {
     sending: "Envoi…",
     stop: "Arrêter",
     stopping: "Arrêt…",
-    full: "Analyse complète",
-    fullHint:
-      "Planifie, interroge toutes les sources utiles et rédige un rapport. Plus long. Envoyer répond vite, avec au plus quelques requêtes ciblées.",
     viewerOnly: "Les opérateurs posent les questions. Demandez à un opérateur de l'équipe de le faire ; vous pouvez lire les conversations de l'équipe dans l'historique.",
   },
   caseView: {
@@ -468,7 +465,7 @@ export const fr: Messages = {
     budgetHit: (limit: string) =>
       `Ce tour a atteint sa limite ${limit} : la réponse ci-dessus est partielle. Un administrateur peut relever la limite dans Avancé.`,
     mapEmpty: `La carte de l'environnement ne connaît aucun nom pour les sources de ce tour : l'enquêteur doit les découvrir, ce qui consomme des appels d'outils. Un administrateur peut lancer une découverte dans Carte.`,
-    budgetLimits: { tool_calls: "d'appels d'outils", tokens: "de tokens", seconds: "de durée" },
+    budgetLimits: { tool_calls: "d'appels d'outils", seconds: "de durée" },
     turnEnded: {
       failed: "Ce tour a échoué.",
       cancelled: "Ce tour a été arrêté.",

@@ -51,6 +51,19 @@ default.
 
 The filled files and the answers stay at work.
 
+## Basile without its limits, on the same question
+
+This branch unplugs the plan-and-fetch pipeline: every message runs one agent loop that calls the sources
+directly, several at a time, and reads the results themselves instead of a 1,500 character summary.
+
+1. Deploy this branch on a test instance. In the settings page, reset the values you changed before: a
+   stored value wins over the new defaults.
+2. Set **Model context window** to the real window of your model, in tokens (128,000 by default). Set
+   `LLM_MAX_TOKENS` if the model accepts less than 16,384 output tokens.
+3. Ask the same question, word for word, with the same sources enabled.
+4. If it fails, note where: a tool missing from its calls, an error it could not get past, a result it
+   misread, or a conclusion drawn too early.
+
 ## Score
 
 One line per question and per tool (Basile, opencode, HolmesGPT without and with knowledge):

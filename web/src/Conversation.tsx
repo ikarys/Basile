@@ -485,10 +485,9 @@ function SourcesPanel({
 }
 
 /** The first budget dimension the run reached; tool calls when none shows (the final answer is not counted). */
-function budgetLimit(run: RunView): "tool_calls" | "tokens" | "seconds" {
+function budgetLimit(run: RunView): "tool_calls" | "seconds" {
   const { used, budget } = run;
   if (used.tool_calls >= budget.max_tool_calls) return "tool_calls";
-  if (used.tokens >= budget.max_tokens) return "tokens";
   if (used.seconds >= budget.max_seconds) return "seconds";
   return "tool_calls";
 }
@@ -789,18 +788,18 @@ export default function Conversation({
   const length = Array.from(question.trim()).length;
   const valid = length >= 1 && length <= MAX_CHARS && canAsk && streamRun === null && available !== null && !closed;
 
-  const submit = async (full = false) => {
+  const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
     setError(null);
     const connectors = [...selected].sort();
     try {
       if (id === null) {
-        const opened = await openCase(me.csrf_token, teamId, question.trim(), connectors, full);
+        const opened = await openCase(me.csrf_token, teamId, question.trim(), connectors);
         setQuestion("");
         onOpen(`/cases/${encodeURIComponent(opened.id)}`);
       } else {
-        await followUp(me.csrf_token, id, question.trim(), connectors, full);
+        await followUp(me.csrf_token, id, question.trim(), connectors);
         setQuestion("");
         await refresh();
       }
@@ -999,24 +998,13 @@ export default function Conversation({
                     {cancelling ? t.ask.stopping : t.ask.stop}
                   </button>
                 ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void submit(true)}
-                      disabled={!valid || busy}
-                      title={t.ask.fullHint}
-                      className="rounded-md border border-rule px-4 py-1.5 text-sm text-fog hover:bg-deck disabled:opacity-50"
-                    >
-                      {t.ask.full}
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={!valid || busy}
-                      className="rounded-md bg-signal px-4 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50"
-                    >
-                      {busy ? t.ask.sending : t.ask.send}
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    disabled={!valid || busy}
+                    className="rounded-md bg-signal px-4 py-1.5 text-sm font-medium text-harbor hover:brightness-110 disabled:opacity-50"
+                  >
+                    {busy ? t.ask.sending : t.ask.send}
+                  </button>
                 )}
               </div>
               {error && (

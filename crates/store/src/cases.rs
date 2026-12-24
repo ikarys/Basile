@@ -625,7 +625,21 @@ pub async fn evidence_for_case(conn: &mut PgConnection, case_id: Uuid) -> Result
     .await
 }
 
-/// Evidence without its raw text, for the model's context and the case page.
+/// The case's evidence with an id above `after`, oldest first.
+pub async fn evidence_after(
+    conn: &mut PgConnection,
+    case_id: Uuid,
+    after: i64,
+) -> Result<Vec<Evidence>> {
+    raw::<_, Evidence>(
+        conn,
+        "SELECT * FROM evidence WHERE case_id = $1 AND id > $2 ORDER BY id",
+        vec![SqlValue::Uuid(case_id), SqlValue::BigInt(after)],
+    )
+    .await
+}
+
+/// Evidence without its raw text, for the case page.
 #[derive(Clone, Debug, Serialize)]
 pub struct EvidenceSummary {
     pub id: i64,

@@ -49,8 +49,8 @@ pub struct LlmTuning {
 impl Default for LlmTuning {
     fn default() -> Self {
         Self {
-            max_tokens: 4096,
-            timeout: std::time::Duration::from_secs(120),
+            max_tokens: 16_384,
+            timeout: std::time::Duration::from_secs(300),
             plan_effort: None,
         }
     }
@@ -59,11 +59,11 @@ impl Default for LlmTuning {
 impl LlmTuning {
     fn parse(get: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let max_tokens: u32 = get("LLM_MAX_TOKENS")
-            .unwrap_or_else(|| "4096".to_string())
+            .unwrap_or_else(|| "16384".to_string())
             .parse()
             .map_err(|e| anyhow::anyhow!("LLM_MAX_TOKENS must be an integer: {e}"))?;
         let timeout_secs: u64 = get("LLM_TIMEOUT_SECS")
-            .unwrap_or_else(|| "120".to_string())
+            .unwrap_or_else(|| "300".to_string())
             .parse()
             .ok()
             .filter(|secs| (1..=600).contains(secs))
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(llm.base_url, "https://llm.example");
         assert_eq!(llm.model, "model");
         assert_eq!(llm.api_key, None);
-        assert_eq!(llm.max_tokens, 4096);
+        assert_eq!(llm.max_tokens, 16_384);
         assert_eq!(llm.plan_effort, None);
     }
 
@@ -587,7 +587,7 @@ mod tests {
                 .expect("llm is configured")
                 .timeout
         };
-        assert_eq!(timeout(None), std::time::Duration::from_secs(120));
+        assert_eq!(timeout(None), std::time::Duration::from_secs(300));
         assert_eq!(timeout(Some("30")), std::time::Duration::from_secs(30));
 
         for value in ["0", "601", "abc"] {

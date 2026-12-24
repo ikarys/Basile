@@ -321,11 +321,11 @@ export const en = {
     range: (d: number, min: number, max: number) => `Default ${d} (allowed ${min} to ${max})`,
     invalid: (min: number, max: number) => `Enter a whole number from ${min} to ${max}.`,
     settings: {
-      digest_max_chars: { label: "Tool-result summary size", help: "Maximum characters of a tool-result summary sent to the model." },
+      digest_max_chars: { label: "Tool-result summary size", help: "Maximum characters kept of an older tool result once the conversation no longer fits the context window." },
       search_page_lines: { label: "Evidence search page length", help: "Maximum matching lines returned per page when the agent searches raw evidence." },
       search_max_chars: { label: "Evidence search page size", help: "Maximum characters returned per page when the agent searches raw evidence." },
       run_max_tool_calls: { label: "Tool calls per run", help: "Maximum tool calls in one investigation run." },
-      run_max_tokens: { label: "Tokens per run", help: "Maximum tokens one investigation run may use before it stops." },
+      context_tokens: { label: "Model context window", help: "Size of the model's context window, in tokens. Older tool results are shortened when a conversation gets close to it." },
       run_max_seconds: { label: "Seconds per run", help: "Maximum duration of one investigation run, in seconds." },
       discovery_max_tool_calls: { label: "Tool calls per discovery", help: "Maximum tool calls per discovery run." },
       source_cache_closed_seconds: { label: "Cache lifetime, closed time window", help: "How long a tool result for a time window that ended is reused, in seconds." },
@@ -426,9 +426,6 @@ export const en = {
     sending: "Sending…",
     stop: "Stop",
     stopping: "Stopping…",
-    full: "Full analysis",
-    fullHint:
-      "Plans, queries every relevant source and writes a report. Slower. Send answers quickly, with a few targeted queries at most.",
     viewerOnly: "Operators ask questions. Ask a team operator to run this for you; you can read the team's conversations in History.",
   },
   caseView: {
@@ -460,7 +457,7 @@ export const en = {
     budgetHit: (limit: string) =>
       `This turn reached its ${limit} limit: the answer above is partial. An administrator can raise the limit in Advanced.`,
     mapEmpty: `The environment map knows no name for the sources of this turn: the investigator has to discover them, which costs tool calls. An administrator can run a discovery in Map.`,
-    budgetLimits: { tool_calls: "tool call", tokens: "token", seconds: "time" },
+    budgetLimits: { tool_calls: "tool call", seconds: "time" },
     turnEnded: {
       failed: "This turn failed.",
       cancelled: "This turn was stopped.",

@@ -279,7 +279,7 @@ async fn run_tool_calls_setting_applies_to_the_next_run_only() {
     let followed_ok = status == StatusCode::CONFLICT || status == StatusCode::OK;
     reset(&state, &admin, "run_max_tool_calls").await;
     assert!(followed_ok, "{followed}");
-    assert_eq!(max_tool_calls(&state, &before).await, 40);
+    assert_eq!(max_tool_calls(&state, &before).await, 200);
     assert_eq!(max_tool_calls(&state, &after).await, 1);
 }
 
@@ -393,16 +393,7 @@ async fn digest_setting_applies_to_the_next_run() {
         .fetch_one(&state.pool)
         .await
         .expect("run");
-    // The digest is the tool loop's; the investigator reaches it only without its pipeline.
-    const TOOL_LOOP: &[basile_precinct::Declaration] = &[basile_precinct::Declaration {
-        pipeline: None,
-        ..basile_investigator::DECLARATION
-    }];
-    let precinct = basile_precinct::Precinct {
-        components: TOOL_LOOP,
-        ..state.precinct()
-    };
-    let ran = basile_precinct::run::execute(&precinct, run_id).await;
+    let ran = basile_precinct::run::execute(&state.precinct(), run_id).await;
     reset(&state, &admin, "digest_max_chars").await;
     ran.expect("execute");
     let compact: String = sqlx::query_scalar("SELECT compact FROM evidence WHERE case_id = $1")

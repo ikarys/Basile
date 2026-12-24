@@ -97,7 +97,7 @@ async fn review_files_a_justified_setting_change_that_approval_applies() {
             .fetch_one(&mut *conn)
             .await
             .expect("proposal");
-    assert_eq!(payload["current"], 40);
+    assert_eq!(payload["current"], 200);
     assert_eq!(payload["value"], 60);
     let response = request(
         state.clone(),

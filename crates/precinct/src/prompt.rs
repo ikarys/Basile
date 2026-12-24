@@ -4,7 +4,7 @@
 //! sorted: the request prefix must be byte-identical from turn to turn so the server's prompt
 //! cache keeps hitting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -29,29 +29,46 @@ ask the operator for it in one short question instead of guessing; a reply witho
 ends your turn.
 - File your lead and the selectors worth remembering in the same reply as your answer: a cited \
 answer sent with only those writes ends your turn.
-- Otherwise prefer one or two targeted source calls through the catalog, then answer. Never \
-sweep every source.
-- When the problem needs a broad sweep of several sources, or your budget is spent, answer with \
-what you have and suggest that the operator runs the full analysis; you cannot start it \
-yourself.";
+- Otherwise call the sources as often as the question needs, then answer.";
 
-/// The two meta tools that stand for every source tool; see [`native_tools`].
+/// The two meta tools that reach the source tools not sent natively; see [`split`].
 pub const MCP_TOOLS: &str = "mcp_tools";
 pub const MCP_CALL: &str = "mcp_call";
 
-/// A source above this many tools costs more prompt than one `mcp_tools` round trip.
-const FOLD_ABOVE: usize = 20;
+/// A source with more listed tools than this gets one catalog line instead of one per tool.
+const FOLD_ABOVE: usize = 300;
 
-/// The tools sent natively to the model: the internal ones, plus the two meta tools when the
-/// snapshot holds a source tool. Source tools reach the model only through [`catalog`].
-pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
+/// OpenAI-compatible APIs refuse a request above 128 tools; two are kept for the meta tools.
+const NATIVE_MAX_TOOLS: usize = 126;
+/// Tool definitions are sent on every turn; past this size they would crowd out the evidence.
+const NATIVE_MAX_CHARS: usize = 150_000;
+
+/// Split the run's tools in two: those sent natively to the model, and those that do not fit and
+/// are listed in the [`catalog`], reached through the two meta tools. Small sources go first, so
+/// one huge source never pushes the others out.
+pub fn split(specs: &[ToolSpec]) -> (Vec<ToolSpec>, Vec<ToolSpec>) {
+    let size = |source: &str| specs.iter().filter(|s| s.source == source).count();
+    let mut sources: Vec<&ToolSpec> = specs.iter().filter(|s| !s.source.is_empty()).collect();
+    sources.sort_by_cached_key(|s| (size(&s.source), s.source.clone(), s.tool.clone()));
+
     let mut tools: Vec<ToolSpec> = specs
         .iter()
         .filter(|s| s.source.is_empty())
         .cloned()
         .collect();
+    let mut listed = Vec::new();
+    let mut chars = 0;
+    for spec in sources {
+        let cost = spec.description.len() + spec.input_schema.to_string().len();
+        if tools.len() < NATIVE_MAX_TOOLS && chars + cost <= NATIVE_MAX_CHARS {
+            chars += cost;
+            tools.push(spec.clone());
+        } else {
+            listed.push(spec.clone());
+        }
+    }
 
-    if specs.iter().any(|s| !s.source.is_empty()) {
+    if !listed.is_empty() {
         tools.push(ToolSpec {
             name: MCP_TOOLS.to_string(),
             source: String::new(),
@@ -87,7 +104,7 @@ pub fn native_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
         });
     }
 
-    tools
+    (tools, listed)
 }
 
 /// One line per source tool, sorted, for the system prompt; a source above [`FOLD_ABOVE`] tools
@@ -101,7 +118,7 @@ pub fn catalog(specs: &[ToolSpec]) -> String {
     source_specs.sort_by(|a, b| a.source.cmp(&b.source).then_with(|| a.tool.cmp(&b.tool)));
 
     let mut lines = vec![
-        "Source tools. Call them with mcp_call; get a full input schema with mcp_tools. `?` marks an optional parameter. A source shown with a tool count lists its tools through mcp_tools with only `server`."
+        "More source tools, beyond those you can call directly. Call them with mcp_call; get a full input schema with mcp_tools. `?` marks an optional parameter. A source shown with a tool count lists its tools through mcp_tools with only `server`."
             .to_string(),
     ];
 
@@ -207,7 +224,22 @@ fn first_sentence(desc: &str) -> String {
     desc[..end].trim().chars().take(120).collect()
 }
 
-/// The OpenAI `tools` array. Sorted by name; `parameters` is the server's schema as declared.
+/// The schema in the only top-level form every OpenAI-compatible API accepts: an object with
+/// `properties` and no combinator. One refused schema would fail the whole request.
+fn parameters(schema: &Value) -> Value {
+    let mut map = schema.as_object().cloned().unwrap_or_default();
+    for key in ["anyOf", "oneOf", "allOf", "not", "enum"] {
+        map.remove(key);
+    }
+    map.insert("type".to_string(), json!("object"));
+    if !map.get("properties").is_some_and(Value::is_object) {
+        map.insert("properties".to_string(), json!({}));
+    }
+    Value::Object(map)
+}
+
+/// The OpenAI `tools` array. Sorted by name; `parameters` is the server's schema, see
+/// [`parameters`].
 pub fn tools_json(specs: &[ToolSpec]) -> Value {
     let mut sorted: Vec<&ToolSpec> = specs.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
@@ -220,7 +252,7 @@ pub fn tools_json(specs: &[ToolSpec]) -> Value {
                     "function": {
                         "name": spec.name,
                         "description": spec.description,
-                        "parameters": spec.input_schema,
+                        "parameters": parameters(&spec.input_schema),
                     },
                 })
             })
@@ -329,6 +361,53 @@ fn flush_open(open: &mut Vec<String>, out: &mut Vec<Value>) {
     }));
 }
 
+/// The evidence whose result is shown as its short digest so the conversation stays under `limit`
+/// characters. `size` gives the characters of an evidence in full and as a digest.
+///
+/// When a result passes the limit, the oldest ones fold until half of it is free; results the
+/// model has not read yet fold only as far as the limit itself requires. The outcome depends on
+/// the steps alone, so a resumed run rebuilds the same messages, and it changes only when the
+/// limit is passed again, so the prompt cache holds in between.
+// ponytail: only tool results fold; a run whose digests and own text alone pass the limit ends in
+// a model error. Summarising the oldest turns with the model is the next step if it happens.
+pub fn folded<'a>(
+    steps: impl Iterator<Item = &'a (String, Value)>,
+    size: impl Fn(i64) -> (usize, usize),
+    limit: usize,
+) -> HashSet<i64> {
+    let mut open: VecDeque<i64> = VecDeque::new();
+    let mut read = 0;
+    let mut total = 0;
+    let mut folded = HashSet::new();
+    for (kind, payload) in steps {
+        match kind.as_str() {
+            "tool_result" => {
+                let id = payload["evidence_id"].as_i64().unwrap_or_default();
+                total += size(id).0;
+                open.push_back(id);
+            }
+            _ => total += payload.to_string().len(),
+        }
+        if matches!(kind.as_str(), "assistant" | "conclusion") {
+            read = open.len();
+        }
+        if total <= limit {
+            continue;
+        }
+        while let Some(id) = open.front().copied() {
+            if total <= if read > 0 { limit / 2 } else { limit } {
+                break;
+            }
+            open.pop_front();
+            read = read.saturating_sub(1);
+            let (full, digest) = size(id);
+            total -= full.saturating_sub(digest);
+            folded.insert(id);
+        }
+    }
+    folded
+}
+
 /// Rebuild the conversation from `(kind, payload)` steps in order. `compact` maps an evidence id
 /// to the text the model reads for it; steps that only exist for the audit trail are skipped.
 pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Vec<Value> {
@@ -382,7 +461,7 @@ pub fn messages(steps: &[(String, Value)], compact: &HashMap<i64, String>) -> Ve
                 let id = payload["evidence_id"].as_i64().unwrap_or_default();
                 Some(tool_message(
                     payload,
-                    format!("Already collected as E-{id}; reuse that evidence."),
+                    format!("Already collected as E-{id}; reuse that evidence, or read its raw lines with evidence_search."),
                 ))
             }
             // The first round's brief is what the model reads after the question; a
@@ -503,32 +582,71 @@ mod tests {
     }
 
     #[test]
-    fn native_tools_hide_source_tools() {
-        let source = spec("source_tool");
-        let internal = ToolSpec {
-            name: "memory_search".into(),
-            source: String::new(),
-            tool: "memory_search".into(),
-            description: "d".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            read: true,
-        };
+    fn source_tools_are_native_until_they_no_longer_fit() {
+        let names =
+            |specs: &[ToolSpec]| -> Vec<String> { specs.iter().map(|s| s.name.clone()).collect() };
+        let (native, listed) = split(&[spec("b"), spec("a")]);
+        assert_eq!(names(&native), ["a", "b"], "no meta tool when all fit");
+        assert!(listed.is_empty());
 
-        let mut mixed: Vec<String> = native_tools(&[source.clone(), internal.clone()])
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        mixed.sort();
-        assert_eq!(mixed, vec!["mcp_call", "mcp_tools", "memory_search"]);
+        // One gateway exposing everything as a single source, beside a small one.
+        let mut specs = big_specs(200);
+        specs.push(spec("small"));
+        let (native, listed) = split(&specs);
+        assert_eq!(native.len(), 128, "the API limit, meta tools included");
+        assert!(names(&native).contains(&"small".to_string()));
+        assert!(names(&native).contains(&MCP_CALL.to_string()));
+        assert_eq!(native.len() - 2 + listed.len(), 201, "no tool is lost");
+        assert!(catalog(&listed).contains("  - t199("));
 
-        let only_internal = native_tools(&[internal]);
+        let mut wide = big_specs(3);
+        for spec in &mut wide {
+            spec.description = "d".repeat(NATIVE_MAX_CHARS / 2);
+        }
         assert_eq!(
-            only_internal
-                .iter()
-                .map(|s| s.tool.clone())
-                .collect::<Vec<_>>(),
-            vec!["memory_search"]
+            split(&wide).1.len(),
+            2,
+            "definitions are bounded in size too"
         );
+    }
+
+    #[test]
+    fn parameters_are_an_object_with_properties() {
+        assert_eq!(
+            parameters(&json!({ "type": "object" })),
+            json!({ "type": "object", "properties": {} })
+        );
+        let schema = json!({ "properties": { "q": {} }, "anyOf": [{ "required": ["q"] }] });
+        assert_eq!(
+            parameters(&schema),
+            json!({ "type": "object", "properties": { "q": {} } })
+        );
+    }
+
+    #[test]
+    fn old_results_fold_first_and_unread_ones_last() {
+        let result = |id: i64| step("tool_result", json!({ "evidence_id": id }));
+        let ask = || step("assistant", json!({}));
+        let size = |_| (100, 10);
+        let run = |steps: &[(String, Value)], limit| {
+            let mut ids: Vec<i64> = folded(steps.iter(), size, limit).into_iter().collect();
+            ids.sort_unstable();
+            ids
+        };
+        let mut steps = vec![result(1), ask(), result(2), ask(), result(3), ask()];
+        assert!(run(&steps, 350).is_empty());
+
+        // The fourth passes the limit: the read ones fold down to half, the new one stays whole.
+        steps.push(result(4));
+        assert_eq!(run(&steps, 350), [1, 2, 3]);
+
+        // The fold is stable: what comes next does not change it until the limit is passed again.
+        steps.extend([ask(), result(5)]);
+        assert_eq!(run(&steps, 350), [1, 2, 3]);
+
+        // A batch larger than the limit folds only what it must.
+        let batch = [ask(), result(1), result(2), result(3), result(4)];
+        assert_eq!(run(&batch, 350), [1]);
     }
 
     #[test]
@@ -581,9 +699,9 @@ mod tests {
     fn big_specs(count: usize) -> Vec<ToolSpec> {
         (0..count)
             .map(|i| ToolSpec {
-                name: format!("big__t{i:02}"),
+                name: format!("big__t{i:03}"),
                 source: "big".into(),
-                tool: format!("t{i:02}"),
+                tool: format!("t{i:03}"),
                 description: "d".into(),
                 input_schema: json!({ "type": "object" }),
                 read: false,
@@ -592,18 +710,18 @@ mod tests {
     }
 
     #[test]
-    fn twenty_tools_stay_listed() {
-        let text = catalog(&big_specs(20));
+    fn three_hundred_tools_stay_listed() {
+        let text = catalog(&big_specs(300));
         assert!(text.contains("- big:"));
-        assert!(text.contains("  - t00("));
-        assert!(!text.contains("20 tools"));
+        assert!(text.contains("  - t000("));
+        assert!(!text.contains("300 tools"));
     }
 
     #[test]
-    fn twenty_one_tools_fold_to_one_line() {
-        let text = catalog(&big_specs(21));
-        assert!(text.contains("- big: 21 tools (call mcp_tools with server only to list them)"));
-        assert!(!text.contains("  - t00("));
+    fn a_larger_source_folds_to_one_line() {
+        let text = catalog(&big_specs(301));
+        assert!(text.contains("- big: 301 tools (call mcp_tools with server only to list them)"));
+        assert!(!text.contains("  - t000("));
     }
 
     #[test]
@@ -611,7 +729,7 @@ mod tests {
         let answer = mcp_tools_answer(&big_specs(21), &json!({ "server": "big" }));
         let lines: Vec<&str> = answer.lines().collect();
         assert_eq!(lines.len(), 21);
-        assert!(lines[0].starts_with("  - t00("));
+        assert!(lines[0].starts_with("  - t000("));
     }
 
     #[test]
@@ -626,10 +744,10 @@ mod tests {
     fn mcp_tools_with_tools_returns_schemas() {
         let answer = mcp_tools_answer(
             &big_specs(21),
-            &json!({ "server": "big", "tools": ["t01", "zz"] }),
+            &json!({ "server": "big", "tools": ["t001", "zz"] }),
         );
         let parsed: Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(parsed[0]["name"], "t01");
+        assert_eq!(parsed[0]["name"], "t001");
         assert!(parsed[0]["input_schema"].is_object());
         assert_eq!(parsed[1]["error"], "unknown tool");
     }
@@ -696,7 +814,7 @@ mod tests {
         assert_eq!(out[3]["content"], "Error: timed out");
         assert_eq!(
             out[4]["content"],
-            "Already collected as E-7; reuse that evidence."
+            "Already collected as E-7; reuse that evidence, or read its raw lines with evidence_search."
         );
         assert_eq!(out[5]["content"], "Error: invalid arguments");
         assert_eq!(out[6]["content"], "Error: not available");

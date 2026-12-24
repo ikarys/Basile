@@ -46,38 +46,24 @@ impl RunStatus {
     }
 }
 
-/// Per-run limits.
+/// Per-run limits. Tokens are counted in [`Used`] but never stop a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Budget {
     pub max_tool_calls: u32,
-    /// Prompt plus completion tokens.
-    pub max_tokens: u64,
     /// Wall time.
     pub max_seconds: u64,
 }
 
 impl Budget {
-    /// 40 tool calls, 200 000 tokens, 600 s.
+    /// Safety nets, not targets: a run ends when the model answers.
     pub const DEFAULT: Self = Self {
-        max_tool_calls: 40,
-        max_tokens: 200_000,
-        max_seconds: 600,
+        max_tool_calls: 200,
+        max_seconds: 3600,
     };
-
-    /// A chat turn's budget: this one capped at 20 tool calls and 120 s, so a chat reply stays quick.
-    pub fn chat(self) -> Self {
-        Self {
-            max_tool_calls: self.max_tool_calls.min(20),
-            max_seconds: self.max_seconds.min(120),
-            ..self
-        }
-    }
 
     /// True when any limit is reached.
     pub const fn exhausted(&self, used: &Used) -> bool {
-        used.tool_calls >= self.max_tool_calls
-            || used.tokens >= self.max_tokens
-            || used.seconds >= self.max_seconds
+        used.tool_calls >= self.max_tool_calls || used.seconds >= self.max_seconds
     }
 }
 
@@ -99,24 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_budget_caps_calls_and_time() {
-        let b = Budget::DEFAULT.chat();
-        assert_eq!(b.max_tool_calls, 20);
-        assert_eq!(b.max_tokens, 200_000);
-        assert_eq!(b.max_seconds, 120);
-
-        let b = Budget {
-            max_tool_calls: 4,
-            max_tokens: 1_000,
-            max_seconds: 60,
-        }
-        .chat();
-        assert_eq!(b.max_tool_calls, 4);
-        assert_eq!(b.max_tokens, 1_000);
-        assert_eq!(b.max_seconds, 60);
-    }
-
-    #[test]
     fn budget_exhausted_on_any_limit() {
         let b = Budget::DEFAULT;
         assert!(!b.exhausted(&Used::default()));
@@ -124,10 +92,13 @@ mod tests {
             tool_calls: b.max_tool_calls,
             ..Used::default()
         }));
-        assert!(b.exhausted(&Used {
-            tokens: b.max_tokens,
-            ..Used::default()
-        }));
+        assert!(
+            !b.exhausted(&Used {
+                tokens: u64::MAX,
+                ..Used::default()
+            }),
+            "tokens are counted, never a reason to stop"
+        );
         assert!(b.exhausted(&Used {
             seconds: b.max_seconds,
             ..Used::default()
