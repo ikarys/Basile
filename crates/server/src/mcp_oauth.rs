@@ -17,7 +17,7 @@ use basile_domain::policy::{Action, Scope};
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
 use basile_store::mcp_oauth::{self, OAuthClient, PendingConnect};
 use basile_store::secret_box::SecretBox;
-use basile_store::{PgPool, mcp_servers, teams};
+use basile_store::{PgPool, mcp_servers, tool_policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -175,21 +175,17 @@ async fn authorize(
     }
     let team_ids: Vec<Uuid> = {
         let mut conn = basile_store::acquire(&state.pool).await?;
-        teams::list(&mut conn)
-            .await?
-            .into_iter()
-            .map(|team| team.id.0)
-            .collect()
+        tool_policy::teams_sharing(&mut conn, source).await?
     };
     let precinct = state.precinct();
     for team_id in team_ids {
         if !basile_domain::policy::can(&user.principal, Action::RunTool, Scope::Team(team_id)) {
             continue;
         }
-        let offered = basile_precinct::toolset::available_connectors(&precinct, team_id)
+        let offered = basile_precinct::toolset::offers(&precinct, team_id, source)
             .await
             .map_err(ApiError::Internal)?;
-        if offered.iter().any(|(id, _)| id == source) {
+        if offered {
             return Ok(());
         }
     }

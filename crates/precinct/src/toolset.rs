@@ -238,6 +238,11 @@ async fn effective_tools(
     Ok((!allowed.is_empty()).then_some(allowed))
 }
 
+/// Whether `team_id` may offer `source` to a turn. The server is not called.
+pub async fn offers(p: &Precinct, team_id: Uuid, source: &str) -> anyhow::Result<bool> {
+    Ok(effective_tools(p, team_id, source).await?.is_some())
+}
+
 /// The sources a team may offer a turn, as `(id, name)` sorted by name: those it shares with a
 /// non-empty effective tool set. The servers are not called.
 pub async fn available_connectors(

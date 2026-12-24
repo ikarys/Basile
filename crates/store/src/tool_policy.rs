@@ -149,6 +149,17 @@ pub async fn layer(
     .transpose()
 }
 
+/// The teams a source is shared with.
+pub async fn teams_sharing(conn: &mut PgConnection, source_id: &str) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT team_id FROM tool_policy WHERE source_id = $1 AND team_id IS NOT NULL ORDER BY team_id",
+    )
+    .bind(source_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)
+}
+
 /// Create or replace the rules of one scope for a source.
 pub async fn set_layer(
     conn: &mut PgConnection,
