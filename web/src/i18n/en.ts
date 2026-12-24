@@ -354,9 +354,9 @@ export const en = {
     correlationDone: (pairs: number, teams: number) =>
       `${pairs} ${pairs === 1 ? "pair" : "pairs"} found across ${teams} ${teams === 1 ? "team" : "teams"}.`,
     noSources: "No data sources are connected yet.",
-    notesTitle: "Notes per source",
-    noNote: "No note yet.",
-    notePlaceholder: "How to query this source: labels, naming conventions, traps.",
+    notesTitle: "Instructions per source",
+    noNote: "No instructions yet.",
+    notePlaceholder: "What the agent must know to query this source: index and label names, tenants, naming conventions, traps. It reads this at the start of every question, once confirmed.",
     aliasesTitle: "Aliases",
     filterSource: "Source",
     filterOrigin: "Origin",

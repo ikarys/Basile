@@ -51,6 +51,7 @@ evidence id to read the raw lines.";
 pub const DECLARATION: Declaration = Declaration {
     kind: "discovery",
     system_prompt: SYSTEM,
+    agent: false,
     pipeline: None,
     tool_kit: ToolKit::Discovery,
     writes: &[Write::Evidence, Write::Learned, Write::Proposal],

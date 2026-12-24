@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::Precinct;
 use crate::leads::{status_of, turn_section};
-use crate::toolset::{available_connectors, map_for, snapshot_toolset, with_memory_tools};
+use crate::toolset::{available_connectors, turn_setup};
 use crate::worker;
 
 /// Case kind of the alert analyst; the component crates are out of reach from here.
@@ -23,9 +23,9 @@ const QUESTION: &str = "Confirm or refute the leads the alert analysis left open
 /// leads still open and none supported. Only the case's latest run hands over, checked under the
 /// case lock, so a retried job or a second call adds nothing; a new alert batch gets its own.
 pub async fn after(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
-    let Some(investigator) = p.declaration(INVESTIGATION) else {
+    if p.declaration(INVESTIGATION).is_none() {
         return Ok(());
-    };
+    }
     let mut conn = basile_store::acquire(&p.pool).await?;
     let Some(run) = cases::get_run(&mut conn, run_id).await? else {
         return Ok(());
@@ -55,9 +55,7 @@ pub async fn after(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let toolset = snapshot_toolset(p, team_id, &connectors, None).await?;
-    let toolset = with_memory_tools(toolset, &connectors, investigator.tool_kit);
-    let map = map_for(p, &connectors).await?;
+    let (toolset, map) = turn_setup(p, INVESTIGATION, team_id, &connectors, None).await?;
 
     let mut tx = basile_store::begin(&p.pool).await?;
     cases::lock(&mut tx, case_id).await?;

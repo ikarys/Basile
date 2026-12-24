@@ -10,9 +10,7 @@ use basile_domain::alert::{Notification, question, recurrence};
 use basile_domain::correlation::{co_firing, render};
 use basile_domain::policy::{Action, Scope};
 use basile_forensics::{cap, digest, redact};
-use basile_precinct::toolset::{
-    available_connectors, map_for, snapshot_toolset, with_memory_tools,
-};
+use basile_precinct::toolset::{available_connectors, turn_setup};
 use basile_precinct::worker::KIND;
 use basile_store::alerts;
 use basile_store::audit::{self, AuditAction, NewAuditEvent, Outcome};
@@ -188,15 +186,16 @@ async fn ingest(
             .map(|(id, _name)| id)
             .collect::<Vec<String>>();
 
-        let toolset = snapshot_toolset(&state.precinct(), webhook.team_id, &connectors, None)
-            .await
-            .map_err(ApiError::Internal)?;
-        let toolset = with_memory_tools(toolset, &connectors, basile_analyst::DECLARATION.tool_kit);
+        let (toolset, map) = turn_setup(
+            &state.precinct(),
+            basile_analyst::DECLARATION.kind,
+            webhook.team_id,
+            &connectors,
+            None,
+        )
+        .await
+        .map_err(ApiError::Internal)?;
         let toolset = serde_json::to_value(toolset).map_err(|e| ApiError::Internal(e.into()))?;
-
-        let map = map_for(&state.precinct(), &connectors)
-            .await
-            .map_err(ApiError::Internal)?;
 
         Some((connectors, toolset, map))
     } else {

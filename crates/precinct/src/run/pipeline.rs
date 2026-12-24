@@ -1,5 +1,6 @@
 //! Pipeline mode of a run: plan, Limier round, brief, and the `limier_fetch` follow-up.
 
+use basile_agent::offer;
 use basile_connectors::mcp::FanOut;
 use basile_domain::memory::has_data;
 use basile_domain::plan::{self, Plan, PlanEntity, PlanRefusal, Signal, ToolCall, ToolSchema};
@@ -508,7 +509,7 @@ impl Ctx<'_> {
             .cloned()
             .collect::<Vec<_>>();
         tools.push(fetch_tool());
-        self.tools = prompt::tools_json(&tools);
+        self.tools = offer::tools_json(&tools);
         self.plan = Some(plan);
     }
 

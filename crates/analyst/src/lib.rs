@@ -106,6 +106,7 @@ pub const PIPELINE: Pipeline = Pipeline {
 pub const DECLARATION: Declaration = Declaration {
     kind: "alert",
     system_prompt: SYSTEM,
+    agent: false,
     pipeline: None,
     tool_kit: ToolKit::Alert,
     writes: &[

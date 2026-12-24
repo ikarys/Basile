@@ -1105,7 +1105,7 @@ def run_scenario(name: str, args) -> None:
     body = http_ok(
         "POST",
         f"{args.basile}/api/cases",
-        data={"team_id": team_id, "question": question, "connectors": scenario["sources"], "full": args.full},
+        data={"team_id": team_id, "question": question, "connectors": scenario["sources"]},
         headers=hdrs(),
         jar=jar,
     )
@@ -1126,7 +1126,7 @@ def run_scenario(name: str, args) -> None:
         time.sleep(5)
 
     print(case_id)
-    score_case(case_id, name, scenario, args.db, generic=args.generic, warm=args.warm, full=args.full)
+    score_case(case_id, name, scenario, args.db, generic=args.generic, warm=args.warm)
     if args.follow_up:
         follow_up(args, jar, hdrs(), case_id, scenario["sources"])
 
@@ -1152,7 +1152,7 @@ def follow_up(args, jar, headers: dict, case_id: str, sources: list) -> None:
     print(psql_query(args.db, f"select conclusion from run where id = '{run_id}'"))
 
 
-def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool = False, warm: bool = False, full: bool = False) -> None:
+def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool = False, warm: bool = False) -> None:
     case_id = validate_uuid(case_id)
     run_id = psql_query(db, f"select id from run where case_id = '{case_id}' order by created_at desc limit 1")
     if not run_id:
@@ -1228,7 +1228,7 @@ def score_case(case_id: str, name: str, scenario: dict, db: str, generic: bool =
     )
 
     seeded = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
-    record = {**result, "dirt": seeded.get("dirt", 0), "scale": seeded.get("scale", 0), "generic": generic, "warm": warm, "full": full, "scenario": name, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
+    record = {**result, "dirt": seeded.get("dirt", 0), "scale": seeded.get("scale", 0), "generic": generic, "warm": warm, "scenario": name, "case_id": case_id, "time": datetime.now(UTC).isoformat()}
     with RESULTS.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
 
@@ -1250,7 +1250,6 @@ def main() -> None:
     p_run.add_argument("--basile", default="http://127.0.0.1:8097")
     p_run.add_argument("--db", default="basile_sim")
     p_run.add_argument("--timeout", type=int, default=900)
-    p_run.add_argument("--full", action="store_true", help="ask for the full analysis instead of a chat turn")
     p_run.add_argument("--generic", action="store_true", help="hide the adapter tools to measure the generic path")
     p_run.add_argument("--warm", action="store_true", help="keep what earlier runs learned (the source cache is still cleared)")
     p_run.add_argument("--follow-up", help="ask this follow-up once the run ends and report its cost")

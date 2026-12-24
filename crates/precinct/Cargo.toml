@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+basile-agent = { path = "../agent" }
 basile-domain = { path = "../domain" }
 basile-forensics = { path = "../forensics" }
 basile-connectors = { path = "../connectors" }

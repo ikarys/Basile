@@ -362,9 +362,9 @@ export const fr: Messages = {
     correlationDone: (pairs: number, teams: number) =>
       `${pairs} ${pairs === 1 ? "paire trouvée" : "paires trouvées"} sur ${teams} ${teams === 1 ? "équipe" : "équipes"}.`,
     noSources: "Aucune source de données n'est encore connectée.",
-    notesTitle: "Notes par source",
-    noNote: "Pas encore de note.",
-    notePlaceholder: "Comment interroger cette source : labels, conventions de nommage, pièges.",
+    notesTitle: "Instructions par source",
+    noNote: "Pas encore d'instructions.",
+    notePlaceholder: "Ce que l'agent doit savoir pour interroger cette source : noms d'index et de labels, tenants, conventions de nommage, pièges. Il le lit au début de chaque question, une fois confirmé.",
     aliasesTitle: "Alias",
     filterSource: "Source",
     filterOrigin: "Origine",

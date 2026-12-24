@@ -12,6 +12,9 @@ use std::time::Instant;
 
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 
+use basile_agent::conversation::{Call, arguments_of, folded, pending_calls};
+use basile_agent::evidence::{error_text, extract_text};
+use basile_agent::{offer, uncached_tokens};
 use basile_domain::citations;
 use basile_domain::memory::{
     ENTITY_MAX_CHARS, EntityKind, NOTE_MAX_CHARS, PROPOSE_MAX_ENTRIES, ProofEvidence,
@@ -48,8 +51,6 @@ mod pipeline;
 
 /// Stored tool output is capped at this many characters.
 const RAW_MAX_CHARS: usize = 1_000_000;
-/// A tool's error message handed back to the model is cut at this many characters.
-const ERROR_MAX_CHARS: usize = 4_000;
 /// The most the model reads of one result, whatever the context window.
 const RESULT_MAX_CHARS: usize = 75_000;
 /// Characters per token, on the low side: metrics and logs are dense.
@@ -58,12 +59,6 @@ const CHARS_PER_TOKEN: usize = 3;
 const PARALLEL_CALLS: usize = 10;
 /// Seconds waited before each retry of a model call the gateway turned away.
 const MODEL_RETRY_SECS: [u64; 3] = [2, 8, 30];
-/// JSON whose compact form fits this many characters stays on one search line.
-const SEARCH_FIT_CHARS: usize = 300;
-/// One search line is cut at this many characters.
-const SEARCH_LINE_CHARS: usize = 2_000;
-/// Longest `evidence_search` query.
-const SEARCH_QUERY_MAX_CHARS: usize = 128;
 /// Archived cases a `memory_search` returns at most.
 const ARCHIVE_HITS: i64 = 5;
 const ARCHIVE_NOTE: &str = "Past cases of your team, closed and not checked against this incident; verify before relying on them.";
@@ -90,13 +85,6 @@ impl std::fmt::Display for RunEnded {
 
 impl std::error::Error for RunEnded {}
 
-#[derive(Clone, Debug, PartialEq)]
-struct Call {
-    id: String,
-    name: String,
-    arguments: String,
-}
-
 /// What the gateway got for one source call.
 enum Outcome {
     /// Stored as evidence. `cached_at` is set when the answer came from the source cache, so
@@ -110,7 +98,7 @@ enum Outcome {
     },
     /// No evidence. `by_source` is true when the source answered with `isError` (it refused the
     /// arguments), false when it could not be reached. `message` never holds source text other
-    /// than what `tool_error_message` keeps.
+    /// than what `error_text` keeps.
     Failed { message: String, by_source: bool },
 }
 
@@ -179,6 +167,19 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     let case = cases::get(&mut conn, case_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("case not found"))?;
+    let declaration = p
+        .declaration(run.component.as_deref().unwrap_or(&case.kind))
+        .ok_or_else(|| anyhow::anyhow!("no component for run"))?;
+    if declaration.agent {
+        drop(conn);
+        let host = basile_agent::Host {
+            pool: &p.pool,
+            llm: p.llm.clone(),
+            mcp: &p.mcp,
+        };
+        let system = declaration.system_prompt;
+        return basile_agent::execute(host, declaration.kind, system, run_id).await;
+    }
     let actor = users::get(&mut conn, case.created_by.0)
         .await?
         .map_or_else(|| "unknown".to_string(), |user| user.subject.to_string());
@@ -198,9 +199,6 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     }
     let settings = settings::load(&mut conn).await?;
     let recipes = recipe::active(&basile_store::recipes::list(&mut conn).await?);
-    let declaration = p
-        .declaration(run.component.as_deref().unwrap_or(&case.kind))
-        .ok_or_else(|| anyhow::anyhow!("no component for run"))?;
     let toolset: Vec<ToolSpec> = serde_json::from_value(run.toolset.0.clone())?;
     let sources = sources_of(&toolset);
     let unverified = unverified_selectors(
@@ -209,14 +207,14 @@ async fn drive(p: &Precinct, run_id: Uuid) -> anyhow::Result<()> {
     );
     drop(conn);
 
-    let (native, listed) = prompt::split(&toolset);
-    let catalog = prompt::catalog(&listed);
+    let (native, listed) = offer::split(&toolset);
+    let catalog = offer::catalog(&listed);
     let system = if catalog.is_empty() {
         declaration.system_prompt.to_string()
     } else {
         format!("{}\n\n{catalog}", declaration.system_prompt)
     };
-    let tools = prompt::tools_json(&native);
+    let tools = offer::tools_json(&native);
     let used: Used = serde_json::from_value(run.used.0.clone())?;
     let mut ctx = Ctx {
         kind: declaration.kind,
@@ -575,7 +573,7 @@ impl Ctx<'_> {
         let limit = self
             .context_chars
             .saturating_sub(self.system.len() + tools_chars);
-        let folded = prompt::folded(
+        let folded = folded(
             self.history.iter().flatten().chain(steps),
             |id| {
                 self.texts
@@ -871,7 +869,7 @@ impl Ctx<'_> {
     /// snapshot lookup of `handle_call` like a direct call, so no tool outside the run's snapshot
     /// is reachable this way.
     async fn resolve_meta(&mut self, call: Call) -> anyhow::Result<Option<Call>> {
-        if call.name != prompt::MCP_TOOLS && call.name != prompt::MCP_CALL {
+        if call.name != offer::MCP_TOOLS && call.name != offer::MCP_CALL {
             return Ok(Some(call));
         }
         let args = if call.arguments.trim().is_empty() {
@@ -879,7 +877,7 @@ impl Ctx<'_> {
         } else {
             serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null)
         };
-        if call.name == prompt::MCP_TOOLS && args.is_object() {
+        if call.name == offer::MCP_TOOLS && args.is_object() {
             let text = self.tool_schemas(&args);
             self.step(
                 "memory",
@@ -917,9 +915,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// The answer to an `mcp_tools` call; see [`prompt::mcp_tools_answer`].
+    /// The answer to an `mcp_tools` call; see [`offer::mcp_tools_answer`].
     fn tool_schemas(&self, args: &Value) -> String {
-        prompt::mcp_tools_answer(&self.toolset, args)
+        offer::mcp_tools_answer(&self.toolset, args)
     }
 
     async fn handle_call(&mut self, call: Call) -> anyhow::Result<()> {
@@ -1105,7 +1103,7 @@ impl Ctx<'_> {
         if result["isError"].as_bool().unwrap_or(false) {
             self.count_use(&spec.source, arguments, false).await;
             return Ok(Outcome::Failed {
-                message: tool_error_message(&result),
+                message: error_text(&extract_text(&result)),
                 by_source: true,
             });
         }
@@ -1262,56 +1260,8 @@ impl Ctx<'_> {
     /// Read the stored raw of one evidence row of this case. Plain text on success, the memory
     /// tools' `{"refused": ...}` otherwise; the query is hostile and only ever matched literally.
     async fn evidence_search(&self, args: &Value) -> anyhow::Result<String> {
-        let refuse = |message: &str| Ok(json!({ "refused": message }).to_string());
-        let query = match &args["query"] {
-            Value::Null => None,
-            Value::String(q)
-                if (1..=SEARCH_QUERY_MAX_CHARS).contains(&q.chars().count())
-                    && !q.chars().any(char::is_control) =>
-            {
-                Some(q.as_str())
-            }
-            _ => return refuse("query must be 1 to 128 characters without control characters."),
-        };
-        let page = match &args["page"] {
-            Value::Null => 0,
-            page => match page.as_u64().and_then(|p| usize::try_from(p).ok()) {
-                Some(page) => page,
-                None => return refuse("page must be an integer, 0 or more."),
-            },
-        };
-        let Some(id) = args["evidence_id"].as_i64() else {
-            return refuse("evidence_id must be an integer.");
-        };
         let mut conn = self.conn().await?;
-        let found = cases::get_evidence(&mut conn, id)
-            .await?
-            .filter(|e| e.case_id.0 == self.case_id);
-        let Some(evidence) = found else {
-            return refuse("No such evidence in this case.");
-        };
-        let filtered;
-        let raw = match &args["filter"] {
-            Value::Null => evidence.raw.0.as_str(),
-            Value::String(filter) if !filter.chars().any(char::is_control) => {
-                match jq_lines(&evidence.raw.0, filter) {
-                    Ok(lines) => {
-                        filtered = lines;
-                        filtered.as_str()
-                    }
-                    Err(message) => return refuse(&message),
-                }
-            }
-            _ => return refuse("filter must be a jq path without control characters."),
-        };
-        Ok(search_page(
-            raw,
-            query,
-            page,
-            id,
-            self.settings.search_page_lines,
-            self.settings.search_max_chars,
-        ))
+        basile_agent::evidence::search(&mut conn, self.case_id, args, &self.settings).await
     }
 
     async fn memory_run(&self, tool: &str, args: &Value) -> anyhow::Result<Value> {
@@ -1861,188 +1811,10 @@ impl Ctx<'_> {
     }
 }
 
-/// JSON laid out for line search: a value whose compact form fits `SEARCH_FIT_CHARS` stays on
-/// one line, so a match shows a whole small record; a larger one opens like pretty-printing.
-fn search_layout(v: &Value) -> String {
-    let mut out = String::new();
-    layout_value(v, "", "", 0, &mut out);
-    out
-}
-
-// Hostile nesting must not overflow the stack, so past this depth the compact form goes out
-// whatever its size.
-const SEARCH_MAX_DEPTH: usize = 64;
-
-fn layout_value(v: &Value, indent: &str, prefix: &str, depth: usize, out: &mut String) {
-    let compact = v.to_string();
-    let fits = prefix.chars().count() + compact.chars().count() <= SEARCH_FIT_CHARS;
-    match v {
-        Value::Array(items) if !items.is_empty() && !fits && depth <= SEARCH_MAX_DEPTH => {
-            let child = format!("{indent}  ");
-            out.push_str(indent);
-            out.push_str(prefix);
-            out.push_str("[\n");
-            for (i, item) in items.iter().enumerate() {
-                layout_value(item, &child, "", depth + 1, out);
-                if i + 1 < items.len() {
-                    out.push(',');
-                }
-                out.push('\n');
-            }
-            out.push_str(indent);
-            out.push(']');
-        }
-        Value::Object(entries) if !entries.is_empty() && !fits && depth <= SEARCH_MAX_DEPTH => {
-            let child = format!("{indent}  ");
-            out.push_str(indent);
-            out.push_str(prefix);
-            out.push_str("{\n");
-            for (i, (key, value)) in entries.iter().enumerate() {
-                let key = format!("{}: ", Value::String(key.clone()));
-                layout_value(value, &child, &key, depth + 1, out);
-                if i + 1 < entries.len() {
-                    out.push(',');
-                }
-                out.push('\n');
-            }
-            out.push_str(indent);
-            out.push('}');
-        }
-        // Compact whatever the size: a small record, or nesting past the depth guard.
-        _ => {
-            out.push_str(indent);
-            out.push_str(prefix);
-            out.push_str(&compact);
-        }
-    }
-}
-
-/// One page of the lines of `raw` that contain `query` (all lines when absent), numbered from 1.
-/// JSON, even after a line of prose or cut at capture, is laid out for line search first so a
-/// one-line answer still has lines. The query is a literal, never compiled; the result stays within `max` characters,
-/// header included.
-/// Records of a raw made of JSON lines (two or more non-empty lines, each a JSON value).
-fn json_lines(raw: &str) -> Option<Vec<Value>> {
-    let records = raw
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    (records.len() > 1).then_some(records)
-}
-
-/// The outputs of a jq path over a JSON raw, one compact value per line, as jq prints them:
-/// JSON lines are separate inputs, like a jq stream.
-fn jq_lines(raw: &str, filter: &str) -> Result<String, String> {
-    let inputs = json_lines(raw)
-        .or_else(|| {
-            serde_json::from_str::<Value>(raw)
-                .ok()
-                .or_else(|| basile_forensics::embedded_json(raw))
-                .or_else(|| basile_forensics::truncated_json(raw))
-                .map(|value| vec![value])
-        })
-        .ok_or("This evidence is not JSON; use query instead of filter.")?;
-    let mut out = String::new();
-    for input in &inputs {
-        for value in basile_forensics::jq_path(input, filter)? {
-            out.push_str(&value.to_string());
-            out.push('\n');
-        }
-    }
-    Ok(out)
-}
-
-fn search_page(
-    raw: &str,
-    query: Option<&str>,
-    page: usize,
-    id: i64,
-    lines: usize,
-    max: usize,
-) -> String {
-    // JSON lines (VictoriaLogs, Loki raw) are one record per line already; pretty-printing
-    // would keep only the first object.
-    let json_lines = json_lines(raw).is_some();
-    let pretty = (!json_lines)
-        .then(|| {
-            basile_forensics::embedded_json(raw)
-                .or_else(|| basile_forensics::truncated_json(raw))
-                .map(|v| search_layout(&v))
-        })
-        .flatten();
-    let text = pretty.as_deref().unwrap_or(raw);
-    let needle = query.map(str::to_lowercase);
-    let total = text.lines().count();
-    let hits: Vec<(usize, &str)> = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            needle
-                .as_ref()
-                .is_none_or(|needle| line.to_lowercase().contains(needle))
-        })
-        .collect();
-    // The allowance is sized for the widest page numbers, so page boundaries do not depend on
-    // which page is asked for.
-    let allowance = format!(
-        "[search] evidence {id}: {} matching lines of {total}; page {} of {}.",
-        hits.len(),
-        usize::MAX,
-        usize::MAX
-    )
-    .chars()
-    .count();
-    // Greedy pages: each ends at `lines` lines or when the next would exceed `max`, and holds at
-    // least one line, so every matching line appears on exactly one page.
-    let mut pages: Vec<Vec<String>> = Vec::new();
-    let mut used = usize::MAX;
-    for (at, line) in &hits {
-        let line: String = line.chars().take(SEARCH_LINE_CHARS.min(max / 2)).collect();
-        let line = format!("\n{}: {line}", at + 1);
-        let cost = line.chars().count();
-        let fits = pages
-            .last()
-            .is_some_and(|p| p.len() < lines && used + cost <= max);
-        if !fits {
-            pages.push(Vec::new());
-            used = allowance;
-        }
-        used += cost;
-        pages.last_mut().expect("page just pushed").push(line);
-    }
-    let mut out = format!(
-        "[search] evidence {id}: {} matching lines of {total}; page {page} of {}.",
-        hits.len(),
-        pages.len().max(1)
-    );
-    for line in pages.get(page).into_iter().flatten() {
-        out.push_str(line);
-    }
-    out
-}
-
 const STORE_FAILED: &str = "The map is unavailable right now.";
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args[key].as_str().unwrap_or("")
-}
-
-/// Billable tokens of one call. The figures come from the provider, so the sum saturates
-/// instead of overflowing.
-fn uncached_tokens(prompt: u64, cached: u64, completion: u64) -> u64 {
-    (prompt - cached.min(prompt)).saturating_add(completion)
-}
-
-/// The arguments of a call; `None` when the model did not write a JSON object.
-fn arguments_of(call: &Call) -> Option<Value> {
-    if call.arguments.trim().is_empty() {
-        return Some(json!({}));
-    }
-    serde_json::from_str::<Value>(&call.arguments)
-        .ok()
-        .filter(Value::is_object)
 }
 
 /// What the model reads for one piece of evidence: the result itself, or its stored digest once
@@ -2069,67 +1841,6 @@ impl EvidenceText {
             digest: format!("{head}{}", e.compact.0),
         }
     }
-}
-
-/// What the model reads for a failed tool. The server's own message ("query must start with a
-/// stream filter") lets it fix its arguments instead of retrying blind; it is scrubbed and
-/// redacted like any tool output.
-fn tool_error_message(result: &Value) -> String {
-    let (text, _) = cap(
-        &redact(&cases::scrub(&extract_text(result))),
-        ERROR_MAX_CHARS,
-    );
-    match text.trim() {
-        "" => "tool failed".to_string(),
-        text => format!("tool failed: {text}"),
-    }
-}
-
-/// The text blocks of an MCP result; anything else is kept as its JSON so nothing is lost.
-fn extract_text(result: &Value) -> String {
-    let texts: Vec<&str> = result["content"]
-        .as_array()
-        .map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect())
-        .unwrap_or_default();
-    if texts.is_empty() {
-        result.to_string()
-    } else {
-        texts.join("\n")
-    }
-}
-
-/// Calls of the last assistant step that have no answer step yet.
-fn pending_calls(steps: &[(String, Value)]) -> Vec<Call> {
-    let Some(at) = steps.iter().rposition(|(kind, _)| kind == "assistant") else {
-        return Vec::new();
-    };
-    let answered: Vec<&str> = steps[at + 1..]
-        .iter()
-        .filter(|(kind, _)| {
-            matches!(
-                kind.as_str(),
-                "tool_result" | "tool_error" | "rejected" | "repeat" | "memory" | "brief"
-            )
-        })
-        .filter_map(|(_, payload)| payload["call_id"].as_str())
-        .collect();
-    steps[at].1["tool_calls"]
-        .as_array()
-        .map(|calls| {
-            calls
-                .iter()
-                .filter_map(|c| {
-                    let id = c["id"].as_str()?;
-                    Some(Call {
-                        id: id.to_string(),
-                        name: c["name"].as_str().unwrap_or_default().to_string(),
-                        arguments: c["arguments"].as_str().unwrap_or_default().to_string(),
-                    })
-                })
-                .filter(|call| !answered.contains(&call.id.as_str()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn sources_of(toolset: &[ToolSpec]) -> Vec<String> {
@@ -2293,197 +2004,5 @@ mod tests {
         assert_eq!(write_of(&spec("", "memory_propose")), Some(Write::Learned));
         assert_eq!(write_of(&spec("", "propose_label")), Some(Write::Proposal));
         assert_eq!(write_of(&spec("", "memory_unknown")), Some(Write::Learned));
-    }
-
-    fn numbered(n: usize) -> String {
-        (1..=n)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    #[test]
-    fn search_pages_and_numbers_lines() {
-        let raw = numbered(5);
-        let first = search_page(&raw, None, 0, 7, 2, 3000);
-        assert_eq!(
-            first,
-            "[search] evidence 7: 5 matching lines of 5; page 0 of 3.\n1: line 1\n2: line 2"
-        );
-        let last = search_page(&raw, None, 2, 7, 2, 3000);
-        assert!(last.ends_with("\n5: line 5"), "{last}");
-        let some = search_page(&raw, Some("LINE 4"), 0, 7, 2, 3000);
-        assert!(some.starts_with("[search] evidence 7: 1 matching lines of 5; page 0 of 1."));
-        assert!(some.ends_with("\n4: line 4"), "{some}");
-    }
-
-    #[test]
-    fn jq_lines_reads_documents_and_json_line_streams() {
-        let doc = r#"{"items":[{"name":"a"},{"name":"b"}]}"#;
-        assert_eq!(
-            jq_lines(doc, ".items[].name").as_deref(),
-            Ok("\"a\"\n\"b\"\n")
-        );
-        let stream = "{\"level\":\"info\"}\n\n{\"level\":\"error\"}";
-        assert_eq!(
-            jq_lines(stream, ".level").as_deref(),
-            Ok("\"info\"\n\"error\"\n")
-        );
-        let embedded = "HTTP 200\n{\"up\":true}";
-        assert_eq!(jq_lines(embedded, ".up").as_deref(), Ok("true\n"));
-        assert!(
-            jq_lines("plain text", ".a")
-                .unwrap_err()
-                .contains("not JSON")
-        );
-        assert!(
-            jq_lines(doc, ".items | length")
-                .unwrap_err()
-                .contains("unexpected character")
-        );
-    }
-
-    #[test]
-    fn search_reads_every_json_line() {
-        let raw = r#"{"_msg":"first","_time":"t1"}
-{"_msg":"ERROR: mirror failed","_time":"t2"}
-{"_msg":"third","_time":"t3"}"#;
-        let out = search_page(raw, Some("mirror failed"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 3"), "{out}");
-        assert!(
-            out.ends_with(r#"2: {"_msg":"ERROR: mirror failed","_time":"t2"}"#),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn search_is_literal_not_regex() {
-        let raw = "a1b\naXXb\na.*b";
-        let out = search_page(raw, Some("a.*b"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 3"), "{out}");
-        assert!(out.ends_with("\n3: a.*b"), "{out}");
-    }
-
-    #[test]
-    fn search_keeps_small_json_on_one_line() {
-        let out = search_page(r#"{"a":{"b":"needle"}}"#, Some("needle"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 1"), "{out}");
-        assert!(out.ends_with("\n1: {\"a\":{\"b\":\"needle\"}}"), "{out}");
-    }
-
-    #[test]
-    fn search_pretty_prints_json_after_prose() {
-        let raw = "Found 2 indices:\n[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]";
-        let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of 1"), "{out}");
-        assert!(
-            out.ends_with("[{\"index\":\"app-a\"},{\"index\":\"app-b\"}]"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn search_pretty_prints_json_cut_at_capture() {
-        let raw = r#"[{"index":"app-a"},{"index":"app-b"},{"ind"#;
-        let out = search_page(raw, Some("app-b"), 0, 1, 30, 3000);
-        assert!(out.contains("app-b"), "{out}");
-        assert!(out.contains("1 matching lines"), "{out}");
-    }
-
-    #[test]
-    fn search_shows_metric_name_with_its_value() {
-        let result: Vec<Value> = (0..40)
-            .map(|i| {
-                let name = format!("m_{i}");
-                let value = i.to_string();
-                json!({"metric": {"__name__": name, "job": "j"}, "value": [1700000000, value]})
-            })
-            .collect();
-        let raw = json!({
-            "status": "success",
-            "data": {"resultType": "vector", "result": result}
-        })
-        .to_string();
-        let out = search_page(&raw, Some("m_17\""), 0, 1, 30, 3000);
-        assert!(out.contains("1 matching lines of"), "{out}");
-        assert!(out.contains("m_17"), "{out}");
-        assert!(out.contains("\"17\"]"), "{out}");
-    }
-
-    #[test]
-    fn search_layout_stops_opening_past_the_depth_guard() {
-        let mut v = json!("x".repeat(SEARCH_FIT_CHARS + 1));
-        for _ in 0..100 {
-            v = json!([v]);
-        }
-        let deepest = search_layout(&v)
-            .lines()
-            .map(|l| l.len() - l.trim_start().len())
-            .max()
-            .unwrap();
-        assert_eq!(deepest, 2 * (SEARCH_MAX_DEPTH + 1));
-    }
-
-    #[test]
-    fn search_pages_lose_no_line() {
-        let raw = (1..=60)
-            .map(|i| format!("{i:03}{}", "x".repeat(197)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let first = search_page(&raw, None, 0, 1, 30, 3000);
-        let q: usize = first
-            .lines()
-            .next()
-            .and_then(|h| h.rsplit(" of ").next())
-            .and_then(|n| n.trim_end_matches('.').parse().ok())
-            .expect("page count");
-        let mut seen = Vec::new();
-        for p in 0..q {
-            let out = search_page(&raw, None, p, 1, 30, 3000);
-            assert!(out.chars().count() <= 3000, "page {p}");
-            seen.extend(
-                out.lines()
-                    .skip(1)
-                    .map(|l| l.split(':').next().unwrap().parse::<usize>().unwrap()),
-            );
-        }
-        assert_eq!(seen, (1..=60).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn search_page_past_the_end_is_empty() {
-        let out = search_page(&numbered(40), None, 9, 1, 30, 3000);
-        assert_eq!(
-            out,
-            "[search] evidence 1: 40 matching lines of 40; page 9 of 2."
-        );
-    }
-
-    #[test]
-    fn search_respects_max_chars() {
-        let raw = (0..50)
-            .map(|_| "x".repeat(100))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let out = search_page(&raw, None, 0, 1, 30, 1000);
-        assert!(out.chars().count() <= 1000, "{}", out.chars().count());
-        assert!(out.lines().count() > 3);
-        let cut = search_page(&"y".repeat(5000), None, 0, 1, 30, 1000);
-        assert!(cut.chars().count() <= 1000);
-    }
-
-    #[test]
-    fn hostile_usage_figures_saturate() {
-        assert_eq!(uncached_tokens(u64::MAX, 0, u64::MAX), u64::MAX);
-        assert_eq!(uncached_tokens(10, 99, 5), 5);
-        assert_eq!(
-            Used {
-                tokens: u64::MAX,
-                ..Used::default()
-            }
-            .tokens
-            .saturating_add(uncached_tokens(1, 0, 1)),
-            u64::MAX
-        );
     }
 }

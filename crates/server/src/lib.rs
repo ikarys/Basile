@@ -293,7 +293,9 @@ mod tests {
     fn system_prompts_mention_evidence_search() {
         for declaration in COMPONENTS {
             let prompt = declaration.system_prompt;
-            assert!(prompt.contains("evidence_search") && prompt.contains("[digest]"));
+            assert!(prompt.contains("evidence_search"));
+            // `basile_agent` shows raw results, never a digest.
+            assert_ne!(prompt.contains("[digest]"), declaration.agent);
         }
     }
 

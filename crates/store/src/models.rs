@@ -419,7 +419,7 @@ pub struct EntityRelation {
 pub struct SourceNote {
     #[field(primary_key)]
     pub source: FieldVarchar<1, 64>,
-    pub body: FieldVarchar<0, 2000>,
+    pub body: FieldVarchar<0, 8000>,
     pub origin: FieldVarchar<1, 16>,
     pub status: FieldVarchar<1, 16>,
     pub updated_by: Option<FieldUuid>,

@@ -299,8 +299,8 @@ function NoteRow({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={m.notePlaceholder}
-            rows={4}
-            maxLength={2000}
+            rows={8}
+            maxLength={8000}
             className="w-full rounded-md border border-rule bg-harbor px-3 py-2 text-sm text-fog focus:border-signal"
           />
           <div className="mt-2 flex gap-2">

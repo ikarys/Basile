@@ -1,0 +1,2 @@
+ALTER TABLE "source_note" ALTER COLUMN "body" TYPE VARCHAR(8000) USING "body"::VARCHAR(8000);
+

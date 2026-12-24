@@ -4,7 +4,8 @@ basile is a self-hosted SRE/Ops platform with a Rust workspace and a React web U
 `crates/domain` defines roles, group-to-role mapping, and the single authorization policy.
 `crates/store` provides Postgres persistence, sessions, audit, AI usage ledger, and a job queue.
 `crates/connectors` provides outbound LLM and MCP clients.
-`crates/precinct` is the agent engine: toolset, run loop, job worker and lead tools.
+`crates/agent` is the agent engine questions run on: one loop where the model calls the source tools until it answers.
+`crates/precinct` holds the toolset, the job worker and the previous engine, which alert analysis and discovery still run on.
 `crates/investigator`, `crates/discovery` and `crates/analyst` are component crates: a system prompt and a `Declaration` each.
 `crates/superintendent` is the platform review component: a system prompt, the brief and the proposal parser, without a run.
 A component crate depends only on `domain`, `forensics` and `precinct`; `just deps-check` enforces it.

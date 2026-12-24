@@ -33,9 +33,7 @@ use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
 use basile_precinct::leads::{snapshot, turn_section};
-use basile_precinct::toolset::{
-    available_connectors, map_for, snapshot_toolset, with_memory_tools,
-};
+use basile_precinct::toolset::{available_connectors, turn_setup};
 use basile_precinct::worker;
 
 const QUESTION_MAX_CHARS: usize = 4_000;
@@ -75,9 +73,6 @@ struct OpenBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
-    /// Plan and fetch before answering, for a component with a pipeline; ignored without one.
-    #[serde(default)]
-    full: bool,
 }
 
 #[derive(Deserialize)]
@@ -88,9 +83,6 @@ struct FollowUpBody {
     /// Minutes east of UTC on the asker's clock; places a time the question gives without a zone.
     #[serde(default)]
     utc_offset: Option<i16>,
-    /// Plan and fetch before answering, for a component with a pipeline; ignored without one.
-    #[serde(default)]
-    full: bool,
 }
 
 /// The asker's UTC offset, if it is one a real clock can show (UTC-14:00 to UTC+14:00).
@@ -172,23 +164,15 @@ async fn open(
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
-    let toolset = snapshot_toolset(
+    let (toolset, map) = turn_setup(
         &state.precinct(),
+        basile_investigator::DECLARATION.kind,
         body.team_id,
         &connectors,
         Some(user.user_id),
     )
     .await
     .map_err(ApiError::Internal)?;
-    let toolset = with_memory_tools(
-        toolset,
-        &connectors,
-        basile_investigator::DECLARATION.tool_kit,
-    );
-
-    let map = map_for(&state.precinct(), &connectors)
-        .await
-        .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
     let budget = settings::load(&mut tx).await?.budget();
     let (case, run) = cases::create(
@@ -201,7 +185,7 @@ async fn open(
         serde_json::to_value(&toolset).map_err(|e| ApiError::Internal(e.into()))?,
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
-        !body.full,
+        false,
     )
     .await?;
     jobs::enqueue(
@@ -256,18 +240,15 @@ async fn follow_up(
         .await
         .map_err(ApiError::Internal)?;
     let connectors = checked_connectors(&available, body.connectors, state.mcp.snapshot().len())?;
-    let toolset = snapshot_toolset(&state.precinct(), team_id, &connectors, Some(user.user_id))
-        .await
-        .map_err(ApiError::Internal)?;
-    let toolset = with_memory_tools(
-        toolset,
+    let (toolset, map) = turn_setup(
+        &state.precinct(),
+        basile_investigator::DECLARATION.kind,
+        team_id,
         &connectors,
-        basile_investigator::DECLARATION.tool_kit,
-    );
-
-    let map = map_for(&state.precinct(), &connectors)
-        .await
-        .map_err(ApiError::Internal)?;
+        Some(user.user_id),
+    )
+    .await
+    .map_err(ApiError::Internal)?;
     let mut tx = basile_store::begin(&state.pool).await?;
     let leads = turn_section(&mut tx, id)
         .await
@@ -283,7 +264,7 @@ async fn follow_up(
         serde_json::to_value(budget).map_err(|e| ApiError::Internal(e.into()))?,
         &map,
         &leads,
-        !body.full,
+        false,
         Some(user.user_id),
     )
     .await?
@@ -292,6 +273,8 @@ async fn follow_up(
         AddRun::Busy => return Err(ApiError::Conflict("run_in_progress")),
         AddRun::Closed => return Err(ApiError::Conflict("case_closed")),
     };
+    // A person's question goes to the investigator, on an alert case too.
+    cases::set_component(&mut tx, run.id.0, basile_investigator::DECLARATION.kind).await?;
     jobs::enqueue(
         &mut tx,
         worker::KIND,

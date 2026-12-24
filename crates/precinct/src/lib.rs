@@ -56,6 +56,9 @@ pub struct Declaration {
     /// The `case.kind` this component runs.
     pub kind: &'static str,
     pub system_prompt: &'static str,
+    /// Run this kind on `basile_agent`, which offers the source tools and nothing else; the
+    /// fields below then have no effect.
+    pub agent: bool,
     /// The prompts of pipeline mode; `None` keeps this kind on the tool loop.
     pub pipeline: Option<Pipeline>,
     /// The internal tools a run of this kind is offered.

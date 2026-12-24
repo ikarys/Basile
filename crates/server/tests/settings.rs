@@ -258,7 +258,7 @@ async fn run_tool_calls_setting_applies_to_the_next_run_only() {
     let admin = admin(&state).await;
     let team_id = team(&state).await;
     let open = || async {
-        let body = json!({ "team_id": team_id, "question": "why?", "full": true }).to_string();
+        let body = json!({ "team_id": team_id, "question": "why?" }).to_string();
         let (status, body) = send(&state, &admin, Method::POST, "/api/cases", Some(&body)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["id"].as_str().expect("id").to_string()
@@ -267,7 +267,7 @@ async fn run_tool_calls_setting_applies_to_the_next_run_only() {
     let (status, _) = put(&state, &admin, "run_max_tool_calls", r#"{"value":1}"#).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let after = open().await;
-    let body = json!({ "question": "again?", "full": true }).to_string();
+    let body = json!({ "question": "again?" }).to_string();
     let (status, followed) = send(
         &state,
         &admin,
@@ -401,10 +401,5 @@ async fn digest_setting_applies_to_the_next_run() {
         .fetch_one(&state.pool)
         .await
         .expect("compact");
-    assert!(compact.starts_with("[digest]"), "{compact}");
-    assert!(
-        compact.chars().count() <= 500,
-        "{}",
-        compact.chars().count()
-    );
+    assert_eq!(compact.chars().count(), 500, "{compact}");
 }

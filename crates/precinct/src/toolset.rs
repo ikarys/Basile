@@ -12,12 +12,12 @@ use basile_domain::proposal::RULE_CHANGES;
 use basile_domain::tools::{self, Layer, Switches, ToolCategory, ToolInfo};
 use basile_store::tool_policy::ToolRow;
 use basile_store::{map, relations, tool_policy};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::Precinct;
+pub use basile_agent::offer::ToolSpec;
 
 /// Names of the tools usable under the given layers, for the agent runtime.
 ///
@@ -61,22 +61,6 @@ pub fn closed() -> Layer {
 /// Separates the source id from the tool name in the name the model sees. Source ids never
 /// contain an underscore, so the first `__` splits unambiguously.
 const SEPARATOR: &str = "__";
-
-/// One tool a run may call, frozen at case start.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    /// Name offered to the model: `<source>__<tool>`.
-    pub name: String,
-    pub source: String,
-    pub tool: String,
-    pub description: String,
-    /// JSON Schema of the arguments, as the (untrusted) server declared it.
-    pub input_schema: serde_json::Value,
-    /// A read tool, whose answers the source cache may serve. Snapshots stored before the
-    /// cache existed lack it and are never cached.
-    #[serde(default)]
-    pub read: bool,
-}
 
 /// A listed tool is untrusted input that is sent to the model on every turn, so its size is capped.
 const DESCRIPTION_MAX_CHARS: usize = 4_000;
@@ -440,20 +424,7 @@ pub fn memory_tools(kit: ToolKit) -> Vec<ToolSpec> {
         },
         "required": ["entity", "kind", "source", "selector", "evidence_id"],
     });
-    let evidence = memory_spec(
-        "evidence_search",
-        "Read the raw lines of one piece of evidence of this case. With a query, only the lines containing it (literal text, case-insensitive); without, every line. On JSON evidence, filter is a jq path (.key, .\"key\", [N], [] only, e.g. .items[].metadata.name) and the lines are its outputs, before the query applies. Pages count from 0.",
-        json!({
-            "type": "object",
-            "properties": {
-                "evidence_id": { "type": "integer" },
-                "query": { "type": "string", "minLength": 1, "maxLength": 128 },
-                "filter": { "type": "string", "minLength": 1, "maxLength": basile_forensics::JQ_PATH_MAX_CHARS },
-                "page": { "type": "integer", "minimum": 0 },
-            },
-            "required": ["evidence_id"],
-        }),
-    );
+    let evidence = basile_agent::evidence::spec();
     let relate = memory_spec(
         "memory_relate",
         "Records a relation between two entities of the map, read \"from <relation> to\"; for named_by the from is the job and the to is the app. signal content means the two names appear together in the cited evidence (the platform recounts it); signal name means similar names; cite the evidence of the listing that showed them.",
@@ -624,6 +595,65 @@ pub fn with_memory_tools(
         toolset.sort_by(|a, b| a.name.cmp(&b.name));
     }
     toolset
+}
+
+/// What a turn of `kind` on `connectors` starts with: its frozen toolset, and what the platform
+/// tells the model about those sources. `requester` as in [`snapshot_toolset`].
+pub async fn turn_setup(
+    p: &Precinct,
+    kind: &str,
+    team_id: Uuid,
+    connectors: &[String],
+    requester: Option<Uuid>,
+) -> anyhow::Result<(Vec<ToolSpec>, String)> {
+    let toolset = snapshot_toolset(p, team_id, connectors, requester).await?;
+    let declaration = p
+        .declaration(kind)
+        .ok_or_else(|| anyhow::anyhow!("no component for {kind}"))?;
+    if declaration.agent {
+        return Ok((toolset, source_instructions(p, connectors).await?));
+    }
+    Ok((
+        with_memory_tools(toolset, connectors, declaration.tool_kit),
+        map_for(p, connectors).await?,
+    ))
+}
+
+/// What people wrote about how to query `connectors`, and the argument values that split a
+/// source's data. Notes proposed by a model are left out until someone confirms them: they
+/// come from tool output, and would instruct every later run.
+async fn source_instructions(p: &Precinct, connectors: &[String]) -> anyhow::Result<String> {
+    let notes = {
+        let mut conn = basile_store::acquire(&p.pool).await?;
+        map::notes(&mut conn, connectors).await?
+    };
+    let servers = p.mcp.snapshot();
+    let mut out = String::new();
+    for id in connectors {
+        let note = notes
+            .iter()
+            .find(|n| n.source == *id && n.status == "confirmed")
+            .map(|n| n.body.trim().to_string());
+        let split = servers
+            .iter()
+            .find(|s| s.id == *id)
+            .and_then(|s| s.fan_out())
+            .map(|f| {
+                format!(
+                    "The argument `{}` selects separate data: {}. Query every one of them before you call something absent.",
+                    f.argument,
+                    f.values.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", ")
+                )
+            });
+        let lines: Vec<String> = note.into_iter().chain(split).collect();
+        if !lines.is_empty() {
+            out.push_str(&format!("\n\n### {id}\n{}", lines.join("\n")));
+        }
+    }
+    if !out.is_empty() {
+        out.insert_str(0, "How the team wants its sources queried:");
+    }
+    Ok(out)
 }
 
 /// The environment map of `connectors` rendered for the prompt: confirmed and learned selectors

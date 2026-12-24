@@ -799,7 +799,7 @@ async fn hostile_map_input_is_a_400() {
     }
     let note = format!("/api/map/notes/{}", fx.source);
     for body in [
-        json!({ "body": "n".repeat(2001) }),
+        json!({ "body": "n".repeat(8001) }),
         json!({ "body": 5 }),
         json!({ "status": "proposed" }),
         json!({}),

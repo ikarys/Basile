@@ -7,7 +7,7 @@ pub const EVICT_AFTER_MISSES: i64 = 3;
 pub const ENTITY_MAX_CHARS: usize = 64;
 pub const SELECTOR_MAX_CHARS: usize = 512;
 pub const SELECTOR_MIN_CHARS: usize = 3;
-pub const NOTE_MAX_CHARS: usize = 2000;
+pub const NOTE_MAX_CHARS: usize = 8000;
 pub const QUERY_MAX_CHARS: usize = 128;
 pub const REASON_MAX_CHARS: usize = 500;
 pub const SEARCH_LIMIT: usize = 50;
@@ -155,7 +155,7 @@ impl Refusal {
             Self::ControlCharacter => {
                 "Entity names and selectors cannot contain line breaks or other control characters."
             }
-            Self::NoteLength => "The note must be 1 to 2000 characters.",
+            Self::NoteLength => "The note must be 1 to 8000 characters.",
             Self::UnknownKind => {
                 "Unknown kind: use service, namespace, app, team, host, database, cluster, job, index, alert_rule or other."
             }
@@ -638,8 +638,11 @@ mod tests {
 
     #[test]
     fn note_checks() {
-        assert_eq!(check_note(&"a".repeat(2001)), Err(Refusal::NoteLength));
-        assert_eq!(check_note(&"a".repeat(2000)), Ok(()));
+        assert_eq!(
+            check_note(&"a".repeat(NOTE_MAX_CHARS + 1)),
+            Err(Refusal::NoteLength)
+        );
+        assert_eq!(check_note(&"a".repeat(NOTE_MAX_CHARS)), Ok(()));
     }
 
     #[test]
