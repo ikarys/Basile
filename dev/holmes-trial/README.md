@@ -86,6 +86,22 @@ local model `glimmer`: HolmesGPT without runbook scored 9/9 in 2 runs out of 2. 
 chat 0 and 1/10, full analysis 10/10 twice. Do not read Basile's full analysis score as a real-life result:
 it was tuned on this scenario and has recipes for these two sources, and at work it found nothing relevant.
 
-The new agent scored 10/10 in its first run on the same data and model (68 calls, 447 s), told of the two log
-tenants as HolmesGPT is; the previous engine scored 3/10 in 2 runs out of 2 without being told. One run on
-one scenario: a direction, not a result.
+The new agent against HolmesGPT, same data and model, all graded by `grade.py` (maximum 9):
+
+| Scenario | Agent | Scores | Source calls | Seconds |
+|---|---|---|---|---|
+| `kopia-timeout` | Basile | 9, 9, 9 | 68, 34, 33 | 447, 222, 68 |
+| `kopia-timeout` | HolmesGPT, two runs without and two with a runbook | 9, 9, 9, 9 | 32, 36, 44, 27 | not compared |
+| `immich-disk-full` | Basile | 9, 7, 9 | 43, 59, 55 | 47, 66, 66 |
+| `immich-disk-full` | HolmesGPT | 7, 9, 7 | 46, 54, 45 | 67, 67, 56 |
+
+- Every run found the cause. A 7 on `immich-disk-full` means the answer does not name the library scan that
+  started as the disk began to fill: both agents miss it at times.
+- `sim.py` gave the second `kopia-timeout` run 5/10: it wants the word "systemd" in the summary or root cause
+  section, where `grade.py` reads the whole answer. The answer does give the 6 h timeout during the Proton copy.
+- One Basile answer on `immich-disk-full` says there is no disk metric, when the volume metrics exist: it had
+  searched for "disk" and "filesystem" only.
+- The previous engine scored 3/10 in 2 runs out of 2 on `kopia-timeout`, without being told of the two log tenants.
+
+Two simulated scenarios and few runs: the new agent is level with HolmesGPT here, which says nothing yet about
+real sources.
