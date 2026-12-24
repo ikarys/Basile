@@ -51,18 +51,22 @@ default.
 
 The filled files and the answers stay at work.
 
-## Basile without its limits, on the same question
+## Basile's new agent, on the same question
 
-This branch unplugs the plan-and-fetch pipeline: every message runs one agent loop that calls the sources
-directly, several at a time, and reads the results themselves instead of a 1,500 character summary.
+On this branch a question runs on a new, small loop (`crates/agent`): the model calls the sources directly,
+several at a time, and reads what they return.
 
-1. Deploy this branch on a test instance. In the settings page, reset the values you changed before: a
-   stored value wins over the new defaults.
+1. Deploy this branch on a test instance, migrations included (`0028` is new). In the settings page, reset
+   the values you changed before: a stored value wins over the defaults.
 2. Set **Model context window** to the real window of your model, in tokens (128,000 by default). Set
    `LLM_MAX_TOKENS` if the model accepts less than 16,384 output tokens.
-3. Ask the same question, word for word, with the same sources enabled.
-4. If it fails, note where: a tool missing from its calls, an error it could not get past, a result it
-   misread, or a conclusion drawn too early.
+3. On the **Sources** page, check that the read tools of each source are enabled. A tool whose gateway drops
+   the `readOnlyHint` annotation is classed as a write tool, and the agent never sees it.
+4. On the **Map** page, under **Instructions per source**, write a few lines for each source: index and
+   label names, tenants, environments, traps. Only confirmed instructions are read.
+5. Ask the question that failed, word for word, with the same sources enabled.
+6. If it fails, note where: a tool missing from its calls, an error it could not get past, a result it
+   misread, or a conclusion drawn too early or too late.
 
 ## Score
 
@@ -81,3 +85,7 @@ Results on 2026-12-24, `kopia-timeout` with bad labels and 200 unrelated service
 local model `glimmer`: HolmesGPT without runbook scored 9/9 in 2 runs out of 2. Basile, same data and model:
 chat 0 and 1/10, full analysis 10/10 twice. Do not read Basile's full analysis score as a real-life result:
 it was tuned on this scenario and has recipes for these two sources, and at work it found nothing relevant.
+
+The new agent scored 10/10 in its first run on the same data and model (68 calls, 447 s), told of the two log
+tenants as HolmesGPT is; the previous engine scored 3/10 in 2 runs out of 2 without being told. One run on
+one scenario: a direction, not a result.

@@ -1,6 +1,6 @@
 # Status
 
-Where the work stands, to pick it up on another machine. Updated 2026-12-12.
+Where the work stands, to pick it up on another machine. Updated 2026-12-24.
 
 ## Done recently (on `main`)
 
@@ -42,7 +42,6 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-12.
 
   - Before: one run missed the stall entirely and one invented a mirror-side lead; 12 of 23 refusals were the generic "at most 8 objects" message. After: 2 of 5 still overstate ("nothing ran at all") although the snapshots ran; see item 1 below.
   - Five runs per side on one question: a direction, not a magnitude.
-  - `just test` does not end on this machine: two tests of `crates/server/tests/mcp_oauth.rs` hang (`connect_discovers_registers_and_exchanges_with_pkce_s256`, `csrf_state_of_another_user_is_refused_and_plants_no_token`), with or without this change. Cause not found yet.
 
 - Enquête, silent series (branch `feat/search-quality`): for each entity asked for `activity` on a metrics source, one more query lists the series with no sample in the window, with the time and value of their last sample, and counts per metric the series of the same search that still report. The brief renders it as a `silent series` block. Declared in the recipe (`silent:` in `victoriametrics.yaml`); the query is evaluated 60 s before the window's end, because VictoriaMetrics hides its newest points.
   - Tests: `silent_*` in `crates/forensics/src/reduce.rs`, `crates/precinct/src/limier.rs` and `crates/precinct/src/recipe.rs`; `pipeline_reports_series_that_stopped_before_the_window` in `crates/server/tests/detective.rs`.
@@ -66,11 +65,12 @@ Where the work stands, to pick it up on another machine. Updated 2026-12-12.
 
 ## Next, in order
 
-Enquête reliability. Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs:
+Judge every change on correct conclusions against a known ground truth first and on cost second, measured on real runs. Work goes on branch `chore/holmes-trial`; the reason for the new engine is in [ADR 0007](adr/0007-own-agent-loop.md).
 
-1. **Read what still reports**: the `silent series` block names the metrics that still report, but 3 of 5 runs conclude without reading them. Chat mode still reads an empty window as "does not exist".
-2. **Follow-up repair**: a call without `tool` is still refused (2 of 6 refusals); the refusal names the read tools and the model fixes it on the next try, at the cost of one round.
-3. Free notes in the Limier.
+1. **The real question at work**: the one the old engine failed, on the real sources, with a few lines of instructions per source. The simulator proves the mechanism only.
+2. **Skills and runbooks**: a list of names and descriptions in the prompt, and a tool that opens one. Built-in ones for the query languages and common failures, the team's own from files, Git and Confluence. A built-in one stays only if it improves answers.
+3. **Expert profiles per team**, then production supervision.
+4. Move alert analysis and discovery to `crates/agent`, then delete the previous engine: plan, Limier, digests, chat mode.
 
 ## Loose ends
 
