@@ -1,0 +1,38 @@
+# HolmesGPT on the real sources: the MCP servers Basile already uses, with read-only accounts.
+# Replace every <...>. Keys stay in environment variables, never in this file.
+# Keep the `-mcp` suffix: a server named like a built-in toolset (azure, victorialogs, elasticsearch/data...)
+# is replaced by that toolset without any error, and its data is missing from every investigation.
+mcp_servers:
+  victoriametrics-mcp:
+    description: "Metrics (VictoriaMetrics, MetricsQL)"
+    config:
+      url: "<MCP URL set in Basile>"
+      mode: streamable-http
+      headers:
+        Authorization: "Bearer {{ env.VM_MCP_TOKEN }}"
+    llm_instructions: "Use for metrics: list metric names and labels first, then query."
+  elk-mcp:
+    description: "Application and system logs (Elasticsearch)"
+    config:
+      url: "<MCP URL set in Basile>"
+      mode: streamable-http
+      headers:
+        Authorization: "Bearer {{ env.ELK_MCP_TOKEN }}"
+    llm_instructions: "Use for logs: list the indices and their fields first, then search around the incident."
+  azure-mcp:
+    description: "Azure resources, their state and their changes"
+    config:
+      url: "<MCP URL set in Basile>"
+      mode: streamable-http
+      headers:
+        Authorization: "Bearer {{ env.AZURE_MCP_TOKEN }}"
+    llm_instructions: "Use for the state, configuration and recent changes of Azure resources. Read only."
+custom_skill_paths:
+  - "<absolute path of the skills folder>"
+toolsets:
+  # No shell command is approved in advance; the README runs refuse all of them.
+  bash:
+    enabled: true
+    config:
+      builtin_allowlist: "none"
+  docker/core: { enabled: false }

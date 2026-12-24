@@ -1,0 +1,25 @@
+# HolmesGPT against the scenario simulator (dev/sim): same MCP servers as dev/sim/mcp.yaml.
+# Names must differ from the built-in toolsets (victorialogs, elasticsearch/data...), or the server is silently not loaded.
+mcp_servers:
+  vm-mcp:
+    description: "Metrics (VictoriaMetrics, MetricsQL)"
+    config:
+      url: "http://127.0.0.1:18793/mcp"
+      mode: streamable-http
+    llm_instructions: "Use for metrics: list metric names and labels first, then query."
+  vl-mcp:
+    description: "Logs (VictoriaLogs, LogsQL)"
+    config:
+      url: "http://127.0.0.1:18792/mcp"
+      mode: streamable-http
+    # Basile queries both tenants by itself, so HolmesGPT is told they exist.
+    llm_instructions: "Use for logs. There are two tenants, 0:0 and 0:1: check both with the `tenant` argument."
+toolsets:
+  bash:
+    enabled: true
+    config:
+      builtin_allowlist: "none"
+  kubernetes/core: { enabled: false }
+  kubernetes/logs: { enabled: false }
+  internet: { enabled: false }
+  docker/core: { enabled: false }
